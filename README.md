@@ -36,6 +36,7 @@ streaming and without a virtual machine.
 - Supports sound, networking and a Pinyin keyboard.
 
 The App Store, iCloud, push notifications, the microphone, external keyboards and game controllers are not supported.
+The TV app opens, but it [cannot play films protected by FairPlay](docs/vision/apps.md#apples-apps).
 
 ## Requirements
 

@@ -20,9 +20,11 @@ class MadeUpTracking(unittest.TestCase):
             tool = os.path.join(t, "made-up-tracking")
             subprocess.run([os.environ.get("CC", "cc"), "-O2", "-o", tool, os.path.join(ROOT, "tools/made-up-tracking.c"), "-lm"], check=True)
             server = socket.create_server(("127.0.0.1", 0))
+            self.addCleanup(server.close)
             with subprocess.Popen([tool, str(server.getsockname()[1]), "20"], stdout=subprocess.PIPE, text=True) as sender:
                 try:
                     link, _ = server.accept()
+                    self.addCleanup(link.close)
                     self.talk(link)
                 finally:
                     sender.kill()

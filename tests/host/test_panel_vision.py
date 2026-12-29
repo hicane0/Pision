@@ -3,6 +3,7 @@
 import contextlib
 import io
 import os
+import signal
 import socket
 import struct
 import subprocess
@@ -36,10 +37,9 @@ def run(*argv):
     return sent
 
 
-# A device that is this computer: what is pushed goes to a directory here, and its shell is the one here. With the file
-# "stop" there, the player stands still for 0.5 s in the middle.
+# A device that is this computer: what is pushed goes to a directory here, and its shell is the one here.
 ADB = r'''#!/usr/bin/env python3
-import os, shutil, subprocess, sys, threading, time
+import os, shutil, subprocess, sys
 d, a = os.path.dirname(os.path.abspath(__file__)), sys.argv[1:]
 open(d + "/adb.log", "a").write(" ".join(a) + "\n")
 if a == ["forward", "--list"]:
@@ -47,12 +47,11 @@ if a == ["forward", "--list"]:
 elif a[:3] == ["-s", "HEADSET", "push"]:
     shutil.copy(a[3], d + "/" + os.path.basename(a[4]))
 elif a[:3] == ["-s", "HEADSET", "shell"]:
-    r = subprocess.Popen(["sh", "-c", a[3].replace("/data/local/tmp", d)])
-    if os.path.exists(d + "/stop"):
-        for s, wait in (("STOP", 0.3), ("CONT", 0.5)):
-            time.sleep(wait)
-            subprocess.run(["pkill", "-" + s, "-f", "^" + d + "/panel-play"])
-    sys.exit(r.wait())
+    # Give the test its own group to pause, before the shell starts the player.
+    os.setsid()
+    with open(d + "/group", "w") as group:
+        print(os.getpgrp(), file=group)
+    sys.exit(subprocess.call(["sh", "-c", a[3].replace("/data/local/tmp", d)]))
 else:
     sys.exit("adb: " + " ".join(a))
 '''
@@ -73,6 +72,7 @@ class Device(unittest.TestCase):
         self.addCleanup(self.server.close)
         (self.d / "port").write_text(str(self.server.getsockname()[1]))
         self.came = []
+        self.hold = False
         for p in (patch.object(panel, "player", return_value=str(program)),
                   patch.dict(os.environ, {"PATH": f"{self.d}:{os.environ['PATH']}", "IDROID_PANEL_PORT": "27142"})):
             p.start()
@@ -90,6 +90,14 @@ class Device(unittest.TestCase):
         writer.start()
         while data := s.recv(88, socket.MSG_WAITALL):
             self.came.append((time.monotonic(), struct.unpack(RECORDS[len(data)], data)))
+            if self.hold and len(self.came) == 1:
+                # Only the first record proves the player's clock has started. Launch can take longer than a pinch.
+                group = int((self.d / "group").read_text())
+                os.killpg(group, signal.SIGSTOP)
+                try:
+                    time.sleep(0.5)
+                finally:
+                    os.killpg(group, signal.SIGCONT)
         over.set()
         writer.join()
         s.close()
@@ -98,9 +106,11 @@ class Device(unittest.TestCase):
         guest = threading.Thread(target=self.ikernel, daemon=True)
         guest.start()
         said = io.StringIO()
-        with contextlib.redirect_stdout(said):
-            panel.main(list(argv))
-        guest.join(5)
+        try:
+            with contextlib.redirect_stdout(said):
+                panel.main(list(argv))
+        finally:
+            guest.join(5)
         self.assertFalse(guest.is_alive())
         return said.getvalue()
 
@@ -117,7 +127,7 @@ class Device(unittest.TestCase):
         self.assertEqual(list(self.d.glob("panel-play*")), [])
 
     def test_a_pinch_that_was_held_up_does_not_count(self):
-        (self.d / "stop").touch()
+        self.hold = True
         with self.assertRaises(SystemExit) as caught:
             self.play("pinch", "0.4", "0.55")
         self.assertIn("held up", str(caught.exception))
