@@ -67,3 +67,7 @@ Remember-the-layout-an-imported-drawable-returns-in.patch
 Back-tile-colours-with-images-that-permit-the-copies.patch
 Restore-the-colour-mask-of-a-saved-store-only-pipeli.patch
 Track-the-first-amplification-of-each-draw-in-the-pu.patch
+Keep-compact-Private-units-within-the-host-budget.patch
+Count-live-and-idle-transient-image-backing-separate.patch
+Compare-initial-XR-mapping-with-mapping-on-first-use.patch
+Sample-image-shapes-and-texture-paths-beside-the-pas.patch

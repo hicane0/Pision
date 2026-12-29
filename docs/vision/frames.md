@@ -181,6 +181,20 @@ Counts and times only: none of these logs holds a pose or a pixel.
 - `files/vision/gpu-host.args`: `-v`, `--trace-frames`, `--env` and `M2V_TRACE_PASSES=1`, one to a line.
   `files/vision/ikernel.args`: `--log`, `frames`. Take them out afterwards.
 - `gpu/perf/frame_chain.py`: pictures a second, intervals in ticks, each part of a round, a typical and a slow round step by step.
+- `python3 gpu/perf/pass_cost.py gpu-host.log` groups passes by target, sample count, attachment operations and whether
+  rendering restarted. `--draws` separates different sets of draw names. `--begin` and `--end` select a range of `commit`
+  times in nanoseconds, end excluded. After `>` the load is 0 for load, 1 for clear and 2 for discard. After `+` the store
+  is 0 for store and 1 for discard, including late changes. Counts cover the labelled attachments once per aspect.
+  A restart can store and reload them again. Timings include stalls and overlap where a render pass includes tile work
+  and dispatches. For fragment counts, add `--env` and `M2V_TRACE_RUNS=1` on a separate run. Queries cost time and
+  may run out, so compare counts only where draws and reports match.
+- With the pass trace, `M2V_TRACE_RESOURCES=251` samples every 251st traced draw and independently every 251st direct
+  dispatch. `m2v-resources` shows the extended-range map, texture variant bits, render inputs and up to eight direct
+  bindings. Image fields give dimensions, Metal and Vulkan formats, usage in hex, view format count, home layout,
+  backing and bytes. Compute bindings include the slot and whether it writes. They do not include indirect handles.
+  Compare with `M2V_XR_MAP_ON_DEMAND=1` to start lowerable pipelines without the general map even after a coded texture
+  has lived. Uses that need it still select the mapped variant. Allow for the first use to build another pipeline.
+  Both switches are off by default.
 - `gpu/perf/pace_rule.py`: the loop's rule over a log; `--waits` reads an `ikernel` started with `--trace-waits backboardd`.
 - `gpu/perf/gpu_account.py`, `gpu_batches.py`, `frame_sched.py` read perfetto traces: whose work the GPU did, what a pass waited
   for, what a thread did. The configuration is in each script.

@@ -1,0 +1,173 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Cane <13256051+hicane0@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 03:43:43 +0800
+Subject: [PATCH] Leave oversized uploads out of Shared pool headroom
+
+A single upload larger than the entire headroom could replace
+all the ordinary reserve pieces, stay mapped indefinitely and
+take small allocations that pin it after upload. Retire oversized
+pieces on the normal delay. Prefer normal pieces for small takes
+while retaining the original fallback when nothing else fits.
+
+Upstream-Status: Pending
+Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
+---
+ crates/reims-vgpu/src/pool.rs       | 19 ++++++++++++-------
+ crates/reims-vgpu/src/pool/takes.rs | 27 +++++++++++++++++----------
+ crates/reims-vgpu/src/pool/tests.rs | 19 +++++++++++++++++++
+ 3 files changed, 48 insertions(+), 17 deletions(-)
+
+diff --git a/crates/reims-vgpu/src/pool.rs b/crates/reims-vgpu/src/pool.rs
+index 5ba166905b809e7c273a2459e001bebed43143eb..105c0c315739dff168ca5418a819a30bdaa6388c 100644
+--- a/crates/reims-vgpu/src/pool.rs
++++ b/crates/reims-vgpu/src/pool.rs
+@@ -38,8 +38,7 @@
+ //! the pool asks for a block more for each piece short ([`State::keep_headroom`]). It keeps them
+ //! from the moment the guest's driver takes the pool (`PoolLedger::keep_headroom`), before any
+ //! take, so the guest's first takes find pieces made and mapped. The headroom is the lowest empty
+-//! pieces the guest may use, each one whose empty pieces below it hold fewer than [`HEADROOM`]
+-//! bytes ([`State::empties`]). An empty piece above them that stays empty for [`RELEASE_DELAY`]
++//! pieces no larger than the reserve, up to that many bytes ([`State::empties`]). Any other piece that stays empty for [`RELEASE_DELAY`]
+ //! goes back to the source ([`BlockSource::release_block`]), as the release below says, and the
+ //! source keeps the block ready or frees it. The delay rides out churn, where a guest empties and
+ //! fills a piece again within seconds. None goes back while the device is quiesced for a save or a
+@@ -273,7 +272,7 @@ pub const HEADROOM: u64 = 64 << 20;
+ /// one), and the next piece starts at the first multiple of it past the piece ([`first_fit`]).
+ pub const PIECE_ALIGN: u64 = 2 << 20;
+ 
+-/// How long a piece stays empty, with a lower piece empty too, before its block goes back to the
++/// How long a piece outside the headroom stays empty before its block goes back to the
+ /// source (the module doc's "Headroom and giving blocks back").
+ pub const RELEASE_DELAY: Duration = Duration::from_secs(5);
+ 
+@@ -898,7 +897,9 @@ impl State {
+     /// hold fewer than [`HEADROOM`] bytes, asks for a block of [`BLOCK_LEN`] for each piece short,
+     /// so they hold that many: whether it asked.
+     fn keep_headroom(&mut self) -> bool {
+-        let empty = (self.empties()).fold(0, |all: u64, (_, p, _)| all.saturating_add(p.block.len));
++        let empty = (self.empties())
++            .filter(|&(_, _, headroom)| headroom)
++            .fold(0, |all: u64, (_, p, _)| all.saturating_add(p.block.len));
+         let asked =
+             (self.asks.iter()).fold(self.serving, |all: u64, a| all.saturating_add(a.length));
+         let taken = (self.ahead.iter()).fold(asked, |all: u64, b| all.saturating_add(b.len));
+@@ -912,14 +913,18 @@ impl State {
+     }
+ 
+     /// The empty pieces the guest may use, lowest address first, each with whether it is of the
+-    /// headroom: each one whose empty pieces below it hold fewer than [`HEADROOM`] bytes.
++    /// headroom. A piece larger than the entire reserve cannot be part of it.
+     fn empties(&self) -> impl Iterator<Item = (u64, &Piece, bool)> {
+         let mut below: u64 = 0;
+         (self.pieces.iter())
+             .filter(|(_, p)| p.usable() && p.empty_since.is_some())
+             .map(move |(&at, p)| {
+-                let headroom = below < HEADROOM;
+-                below = below.saturating_add(p.block.len);
++                // A single upload can exceed the entire reserve. Leave it
++                // eligible for release even when it has the lowest address.
++                let headroom = p.block.len <= HEADROOM && below < HEADROOM;
++                if headroom {
++                    below = below.saturating_add(p.block.len);
++                }
+                 (at, p, headroom)
+             })
+     }
+diff --git a/crates/reims-vgpu/src/pool/takes.rs b/crates/reims-vgpu/src/pool/takes.rs
+index 8245e7e76cc2316bc0e4b4a54fc6781a065bf18f..a001625125667385e4816f6b941b7453bf2bbf54 100644
+--- a/crates/reims-vgpu/src/pool/takes.rs
++++ b/crates/reims-vgpu/src/pool/takes.rs
+@@ -812,12 +812,15 @@ impl State {
+         }
+     }
+ 
+-    /// Where `len` bytes of a carve go, first fit: the live piece with room for them at the
++    /// Where `len` bytes of a carve go, first fit within a size class: the live piece at the
+     /// lowest address, and the lowest address in it where they overlap no carve. `Err(true)`
+     /// where they overlap the zeroer's claimed chunk, whose write the take waits for, a later take
+     /// maybe carved there before it (the module doc, "Zeros ahead"); `Err(false)` where no piece
+     /// has room.
+     fn spot(&self, len: u64) -> Result<(u64, u64), bool> {
++        // Prefer normal pieces to pinning an entire upload for one small
++        // carve. Keep the old fit as a fallback when no normal piece fits.
++        let mut fallback = None;
+         for (&start, p) in &self.pieces {
+             if p.mapped != Mapped::Live || p.block.len < len {
+                 continue;
+@@ -833,9 +836,13 @@ impl State {
+                     && start.saturating_add(r.start) < at.saturating_add(len)
+                     && at < start.saturating_add(r.end)
+             });
+-            return if claimed { Err(true) } else { Ok((start, at)) };
++            let fit = if claimed { Err(true) } else { Ok((start, at)) };
++            if p.block.len <= super::HEADROOM || len > super::HEADROOM {
++                return fit;
++            }
++            fallback.get_or_insert(fit);
+         }
+-        Err(false)
++        fallback.unwrap_or(Err(false))
+     }
+ 
+     /// The lowest address from `from` where `len` bytes fit below `end` with no carve over
+@@ -921,12 +928,11 @@ impl State {
+     }
+ 
+     /// The address of the headroom's highest piece, where the headroom has one: of the lowest
+-    /// empty pieces the guest may use, the last that is of the headroom ([`State::empties`], the
+-    /// pool's module doc). Every empty piece the guest may use at that address or below it is of
+-    /// the headroom.
++    /// empty pieces small enough for the reserve, the last that is of the headroom
++    /// ([`State::empties`], the pool's module doc).
+     fn headroom_top(&self) -> Option<u64> {
+         (self.empties())
+-            .take_while(|&(_, _, headroom)| headroom)
++            .filter(|&(_, _, headroom)| headroom)
+             .last()
+             .map(|(at, _, _)| at)
+     }
+@@ -1514,10 +1520,11 @@ pub(super) fn spawn_zeroer(shared: &Arc<Shared>) {
+ 
+ /// Whether the zeroer zeroes the piece `p` at `at` (the module doc's "Zeros ahead"), where `top`
+ /// is the address of the headroom's highest piece ([`State::headroom_top`]): a piece the guest may
+-/// use, with a mapping of the host's, that holds a carve or is of the headroom, an empty piece at
+-/// `top` or below it.
++/// use, with a mapping of the host's, that holds a carve or fits the headroom at or below `top`.
+ fn zeroes_ahead(at: u64, p: &Piece, top: Option<u64>) -> bool {
+-    let headroom = p.empty_since.is_some() && top.is_some_and(|top| at <= top);
++    let headroom = p.block.len <= super::HEADROOM
++        && p.empty_since.is_some()
++        && top.is_some_and(|top| at <= top);
+     p.usable() && p.block.contents.is_some() && (p.carves > 0 || headroom)
+ }
+ 
+diff --git a/crates/reims-vgpu/src/pool/tests.rs b/crates/reims-vgpu/src/pool/tests.rs
+index 8cdb860eb4c3b204a9aa68c614a472dbedc28817..77f50c241a52054b710ba9e392c72a61e1331566 100644
+--- a/crates/reims-vgpu/src/pool/tests.rs
++++ b/crates/reims-vgpu/src/pool/tests.rs
+@@ -755,6 +755,25 @@ fn an_empty_piece_above_the_headroom_goes_back_after_the_delay() {
+     assert_eq!(host.calls().len(), n + 1);
+ }
+ 
++#[test]
++fn a_large_empty_upload_does_not_hold_the_headroom_or_take_small_carves() {
++    let host = Arc::new(Host::default());
++    let (pool, _blocks) = pool(range(128), &host, LONG);
++    let upload = HEADROOM + BLOCK_LEN;
++    pool.grow(upload);
++    host.wait_for(1);
++    pool.added(BASE).unwrap();
++    pool.grow(BLOCK_LEN);
++    host.wait_for(2);
++    pool.added(BASE + upload).unwrap();
++    let st = pool.shared.state.lock();
++    assert_eq!(st.empties().map(|(_, _, kept)| kept).collect::<Vec<_>>(), [false, true]);
++    drop(st);
++    let ledger = pool.ledger();
++    assert_eq!(answer(&take(&ledger, 1, TAKE_ALIGN)), Some((upload, TAKE_ALIGN)));
++    assert_eq!(answer(&take(&ledger, 2, upload)), Some((0, upload)));
++}
++
+ #[test]
+ fn the_lowest_empty_pieces_stay_as_headroom() {
+     let delay = Duration::from_millis(50);

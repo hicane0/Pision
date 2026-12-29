@@ -40,6 +40,9 @@ So an experiment that fills memory stops at 2300 available when worn, 3100 when 
 - **`gpu-host.log`** (`files/vision/`): `graphics memory` (all that Vulkan allocated), `graphics balance` (what the kernel driver
   counts against what Vulkan knows), `rt clients` and `rt shapes` (by guest program and by size), `surface RAM`. The detailed
   gauges are on with `IDROID_VULKAN_HIDE_EXTENSIONS=VK_PISION_none` and `REIMS_VGPU_LOG=info,reims_vgpu::rt_gauges=debug`.
+  `rt gauges` separates held texture blocks, used Private units and staging. `rt large piece` counts allocations still
+  using each oversized Shared piece. `rt transient` splits live from idle lazy images. Live requested bytes can exceed
+  backing, and `live_full` counts only backing known to be full. Idle MSAA bytes are part of idle bytes.
 - **`dumpsys gpu --gpumem`** counts a shared picture once for every program that has it. `/sys/class/kgsl/kgsl/proc/PID/kernel`
   and `imported_mem` tell them apart.
 - A picture's memory shows as `Shmem` and `Unevictable`, a dma-buf's in no process at all, only as `DMABUF` in `/proc/meminfo`.
@@ -59,6 +62,12 @@ So an experiment that fills memory stops at 2300 available when worn, 3100 when 
   (`CAREEnableSyncManager`), and a first heap of 32 for the render graph before anything asks. A Private heap's memory is taken when it
   is made. The first is now made for a texture of 64 by 64, the second not at all; CoreRE makes heaps by itself when a texture
   finds no room (`tools/fwprep/vision.go`). With the setting on, the first heap needs its size again.
+- **The Shared pool** keeps 64 MiB ready. A piece larger than that can serve another large upload during its five-second
+  grace period. Small requests prefer ordinary pieces so they do not keep a large upload mapped. The pool returns an empty
+  oversized piece once the delay and its outstanding uses have ended.
+- **Private memory** uses 16 MiB units and one free reserve unit with the app's tight budget (`M2V_IDLE_LONG_MIB=64`).
+  Large textures already have blocks of their own on this setting. The standard 64 MiB unit packs several large render
+  targets together on hosts with a larger budget.
 - **The staging buffer** for uploads comes in up to four pieces of 16, because a single one keeps two buffers of 26 that are empty
   most of the time. An idle piece of 64 or more is given back after one second (`M2V_IDLE_LONG_MIB`).
 - **The app draws its copy of a picture.** `vkCmdCopyImage` from a UNORM to an sRGB image costs 105 for each command buffer in PICO's
