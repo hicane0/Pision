@@ -12,11 +12,11 @@ Upstream-Status: Pending
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
 ---
- .../src/rt_platform/fault.rs                  | 48 +++++++++++++++++++
- 1 file changed, 48 insertions(+)
+ .../src/rt_platform/fault.rs                  | 49 +++++++++++++++++++
+ 1 file changed, 49 insertions(+)
 
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/fault.rs b/crates/reims-vgpu-vulkan/src/rt_platform/fault.rs
-index 9514c748abdc26ab2f4797e59aa7f46f7cd00070..f909f7a3d7965e25571dc154b57e86715373dae2 100644
+index 9514c748abdc26ab2f4797e59aa7f46f7cd00070..8851874e8fc938e660ca16fe5325e775a8b17551 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/fault.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/fault.rs
 @@ -801,6 +801,36 @@ pub fn name_compute_pipeline(state: &RtObj<RtComputePipeline>, id: u64) {
@@ -56,7 +56,7 @@ index 9514c748abdc26ab2f4797e59aa7f46f7cd00070..f909f7a3d7965e25571dc154b57e8671
  }
  
  /// One command buffer of rt's record of a queue's last command buffers committed (rt's
-@@ -3284,6 +3314,24 @@ mod tests {
+@@ -3284,6 +3314,25 @@ mod tests {
          );
      }
  
@@ -66,6 +66,7 @@ index 9514c748abdc26ab2f4797e59aa7f46f7cd00070..f909f7a3d7965e25571dc154b57e8671
 +        let facts = rt::FragmentFacts {
 +            per_sample: true,
 +            reads_color: true,
++            blends_fetch: false,
 +            words: 1234,
 +        };
 +        assert_eq!(

@@ -12,11 +12,11 @@ Upstream-Status: Pending
 Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 ---
- .../src/rt_platform/fault.rs                  | 23 +++++++++++++++----
- 1 file changed, 19 insertions(+), 4 deletions(-)
+ .../src/rt_platform/fault.rs                  | 22 +++++++++++++++----
+ 1 file changed, 18 insertions(+), 4 deletions(-)
 
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/fault.rs b/crates/reims-vgpu-vulkan/src/rt_platform/fault.rs
-index f909f7a3d7965e25571dc154b57e86715373dae2..a0a6b69fa24241910d45bd3dd5235231d9a8805f 100644
+index 8851874e8fc938e660ca16fe5325e775a8b17551..a0a6b69fa24241910d45bd3dd5235231d9a8805f 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/fault.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/fault.rs
 @@ -822,10 +822,10 @@ fn pipeline_line(
@@ -34,14 +34,7 @@ index f909f7a3d7965e25571dc154b57e86715373dae2..a0a6b69fa24241910d45bd3dd5235231
      };
      format!(
          "gpu-pipeline tag={id:x} {names} samples={samples} runs-per={runs}{reads} words={}\n",
-@@ -3320,12 +3320,27 @@ mod tests {
-         let facts = rt::FragmentFacts {
-             per_sample: true,
-             reads_color: true,
-+            blends_fetch: false,
-             words: 1234,
-         };
-         assert_eq!(
+@@ -3327,6 +3327,20 @@ mod tests {
              pipeline_line(0x600_0000_0009, names(), 4, facts),
              "gpu-pipeline tag=60000000009 vsA/fsB samples=4 runs-per=sample reads-color words=1234\n"
          );
