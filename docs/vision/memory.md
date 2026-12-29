@@ -80,7 +80,9 @@ So an experiment that fills memory stops at 2300 available when worn, 3100 when 
 - **Memoryless multisampled targets** are counted whole by Vulkan although the driver backs only a part, 107 to 211. Frames in
   flight can share a large colour image even before submission. The first surviving user moves it to its home layout.
   Attachments in the same pass stay separate. The bundle reuses combined memoryless depth and stencil scratch within
-  a command buffer. At completion the host alone caches its backing, so it can release it under memory pressure.
+  a command buffer. At completion the host alone caches its backing. On a tight budget the host releases an isolated
+  multisample depth allocation above the idle limit. A second such return within 250 ms goes into the usual cache,
+  so sustained use can reuse the same backing.
   The driver allocates such an image once *per thread* that uses it first at the same moment, and loses the extra
   copies. A patch in `gpu/patches/` lets one thread do it. `graphics balance` shows such copies as the difference between the kernel's
   count and Vulkan's.

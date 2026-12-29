@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Cane <13256051+hicane0@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 05:56:56 +0800
+Subject: [PATCH] Keep the shared colour transition test independent of tracing
+
+After the first layout change a later user still shares the image and must not record a second transition. Check this directly when the temporary attachment probe goes away.
+
+Upstream-Status: Pending
+Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
+---
+ crates/metal2vulkan-runtime/src/tests/memoryless.rs | 2 +-
+ crates/metal2vulkan-runtime/src/texture.rs          | 4 ++--
+ crates/metal2vulkan-runtime/src/transient.rs        | 4 ++++
+ 3 files changed, 7 insertions(+), 3 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/src/tests/memoryless.rs b/crates/metal2vulkan-runtime/src/tests/memoryless.rs
+index 8528dde49325fcdc9f967f97905374e0d4ec3cbe..7f14ca66a662adb517b20247672f4895a76a5bdc 100644
+--- a/crates/metal2vulkan-runtime/src/tests/memoryless.rs
++++ b/crates/metal2vulkan-runtime/src/tests/memoryless.rs
+@@ -593,7 +593,7 @@ mod on_device {
+     }
+ 
+     /// A large multisampled `Memoryless` target made while another of its form lives takes its
+-    /// image, once a submission moved that home: frames in flight on the two, committed with no
++    /// image even before the first submission. Frames in flight on the two, committed with no
+     /// wait between them and two in one command buffer, resolve what each drew. A target of
+     /// another form or below its size limit shares none. The image outlives the
+     /// texture that made it while the other holds it, and is idle once both are gone. Two in one
+diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
+index 48640196841b3d39be716e1e66cf5029dc610527..2aaf130914cd6504218ce92e7830128ef55052c0 100644
+--- a/crates/metal2vulkan-runtime/src/texture.rs
++++ b/crates/metal2vulkan-runtime/src/texture.rs
+@@ -3583,8 +3583,8 @@ impl Device {
+             let end = planed_end.unwrap_or(bytes).max(bytes);
+             Placement::new(heap, at, at.saturating_add(end), Some(moved))
+         });
+-        // Nor does an upload move the image another transient target holds: one moved it before
+-        // (`crate::transient`).
++        // An earlier submission may already have moved this shared target home. Otherwise
++        // each alias queues a weak reference. The first surviving one records the transition.
+         let (moved, commitment) = if is_transient {
+             let (moved, state) = core.transients.state(image);
+             (moved, Some(state))
+diff --git a/crates/metal2vulkan-runtime/src/transient.rs b/crates/metal2vulkan-runtime/src/transient.rs
+index f75b2be5c7bf039a21e0346daabe9c556921bf98..37b1deb2ab04d8d2bbcc8f838b96888dd05977db 100644
+--- a/crates/metal2vulkan-runtime/src/transient.rs
++++ b/crates/metal2vulkan-runtime/src/transient.rs
+@@ -510,6 +510,10 @@ fn layered_msaa_before_submission_has_one_home_move_and_one_backing() {
+     assert!(targets.forget(image), "the original texture can go first");
+     assert!(targets.move_home(peer.image));
+     assert!(!targets.move_home(peer.image));
++    let later = targets.take(&form).expect("a frame after submission");
++    assert!(later.shared);
++    assert!(!targets.move_home(later.image));
++    assert!(targets.forget(later.image));
+     assert_eq!(targets.usage(), [1, 96 << 20, 0, 0, 0, 0]);
+     targets.part(peer.image);
+     assert!(targets.take(&form).is_none(), "same-pass conflict");

@@ -70,5 +70,5 @@ Track-the-first-amplification-of-each-draw-in-the-pu.patch
 Keep-compact-Private-units-within-the-host-budget.patch
 Count-live-and-idle-transient-image-backing-separate.patch
 Share-large-memoryless-colours-before-the-first-subm.patch
-Probe-depth-reuse-and-the-compression-of-sampled-col.patch
-Distinguish-pre-submission-colour-reuse-in-the-attac.patch
+Release-isolated-multisample-depth-spills-above-the-.patch
+Keep-the-shared-colour-transition-test-independent-o.patch
