@@ -1,0 +1,106 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Cane <13256051+hicane0@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 03:49:02 +0800
+Subject: [PATCH] Compare initial XR mapping with mapping on first use
+
+M2V_XR_MAP_ON_DEMAND=1 lets lowerable pipelines start without
+a general decode path after an unrelated coded texture has lived.
+Keep the preparation and binding checks in charge of slots and
+handles that need decoding. Leave the comparison off normally.
+
+Upstream-Status: Pending
+Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
+---
+ crates/metal2vulkan-runtime/src/device.rs     | 26 +++++++++++++++++++
+ crates/metal2vulkan-runtime/src/kernel_map.rs |  2 +-
+ crates/metal2vulkan-runtime/src/render.rs     |  2 +-
+ 3 files changed, 28 insertions(+), 2 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
+index 029c0bcbcdb4e04178b0daadd3089072e4a8017f..d28b0542946b0a7934281e468cb8bccf843ed516 100644
+--- a/crates/metal2vulkan-runtime/src/device.rs
++++ b/crates/metal2vulkan-runtime/src/device.rs
+@@ -829,6 +829,7 @@ pub(crate) struct Core {
+     /// map of extended-range textures (`TextureInner::holds_codes`): set at the making, never
+     /// cleared ([`Core::extended`]).
+     pub(crate) extended_textures: AtomicBool,
++    map_on_demand: bool,
+     /// The runtime's own kernels made so far (`crate::own`).
+     pub(crate) own: crate::own::OwnKernels,
+     /// The translator's decodes and specialized entries of the functions the device's pipeline
+@@ -1600,6 +1601,10 @@ impl Device {
+         eprintln!("metal2vulkan: REIMS_VGPU_OLD_EYE_PUSH={}", u8::from(old_eye_push));
+         let old_stores = std::env::var_os("REIMS_VGPU_OLD_STORES").is_some_and(|v| v == "1");
+         eprintln!("metal2vulkan: REIMS_VGPU_OLD_STORES={}", u8::from(old_stores));
++        let map_on_demand = std::env::var_os("M2V_XR_MAP_ON_DEMAND").is_some_and(|v| v == "1");
++        if map_on_demand {
++            eprintln!("metal2vulkan: M2V_XR_MAP_ON_DEMAND=1");
++        }
+         let separate_input_stores = capabilities
+             .driver_bugs
+             .contains(&DriverBug::InputAttachmentReads);
+@@ -1842,6 +1847,7 @@ impl Device {
+             unwritten: crate::stage::Unwritten::default(),
+             kernels: KernelMap::new(),
+             extended_textures: AtomicBool::new(false),
++            map_on_demand,
+             own: crate::own::OwnKernels::default(),
+             entries: metal2vulkan::pipeline::StageEntries::new(),
+             closed: AtomicBool::new(false),
+@@ -3055,6 +3061,13 @@ impl Core {
+         !lowers || self.extended_textures.load(Ordering::Relaxed)
+     }
+ 
++    /// Only the initial content changes in the comparison. Preparation still
++    /// builds the mapped variant and draws and dispatches still select it for
++    /// coded slots and reachable handles.
++    pub(crate) fn initial_extended(&self, lowers: bool) -> bool {
++        initial_map(lowers, self.extended(lowers), self.map_on_demand)
++    }
++
+     /// The home layout of an image whose use's own layout is `wanted`: the general layout where
+     /// device creation enabled unified image layouts ([`unified_layouts`](Self::unified_layouts)),
+     /// in which every use of the image is as fast as in its own (Vulkan's `unifiedImageLayouts`);
+@@ -3444,3 +3457,16 @@ impl Drop for Core {
+         self.counters.fall_by(Gauge::RingBlocks, ring_blocks as u64);
+     }
+ }
++
++fn initial_map(lowers: bool, ordinary: bool, on_demand: bool) -> bool {
++    ordinary && (!lowers || !on_demand)
++}
++
++#[test]
++fn only_relowerable_stages_can_defer_the_extended_map() {
++    for on_demand in [false, true] {
++        assert!(initial_map(false, true, on_demand));
++        assert!(!initial_map(true, false, on_demand));
++        assert_eq!(initial_map(true, true, on_demand), !on_demand);
++    }
++}
+diff --git a/crates/metal2vulkan-runtime/src/kernel_map.rs b/crates/metal2vulkan-runtime/src/kernel_map.rs
+index c088e03ed39e41359ff72e7112ee0b50ac20fc9b..c3da74486cf07bbf4a1767d603f46b27c6b30985 100644
+--- a/crates/metal2vulkan-runtime/src/kernel_map.rs
++++ b/crates/metal2vulkan-runtime/src/kernel_map.rs
+@@ -85,7 +85,7 @@ impl KernelKey {
+             words: 0,
+             arrays: 0,
+             chroma: Chroma::own(
+-                core.extended(matches!(descriptor.kernel, crate::StageSource::Function(_))),
++                core.initial_extended(matches!(descriptor.kernel, crate::StageSource::Function(_))),
+             ),
+             rows: false,
+             amplified: None,
+diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
+index 4cc2abdb5356b869d964c151abec27d5e5d03647..e066a0107d5d1436c457d7742403c09989c47e3c 100644
+--- a/crates/metal2vulkan-runtime/src/render.rs
++++ b/crates/metal2vulkan-runtime/src/render.rs
+@@ -1909,7 +1909,7 @@ impl crate::Device {
+             0,
+             0,
+             &Aliases::default(),
+-            Chroma::own(core.extended(lowers)), None,
++            Chroma::own(core.initial_extended(lowers)), None,
+         );
+         render_pipeline_state(core, descriptor, made_for, Asked::default(), sampler_ids)
+             .map_err(|error| error.of_stages(stages()))

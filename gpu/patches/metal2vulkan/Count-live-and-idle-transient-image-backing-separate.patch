@@ -1,0 +1,77 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Cane <13256051+hicane0@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 03:47:57 +0800
+Subject: [PATCH] Count live and idle transient image backing separately
+
+Expose the existing retirement and first-use bookkeeping without
+asking the driver for commitment or counting shared images twice.
+
+Upstream-Status: Pending
+Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
+---
+ crates/metal2vulkan-runtime/src/device.rs    |  7 ++++++
+ crates/metal2vulkan-runtime/src/transient.rs | 24 ++++++++++++++++++++
+ 2 files changed, 31 insertions(+)
+
+diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
+index 208be403785808ba0f7ac3f5eb77d04e8def25f0..029c0bcbcdb4e04178b0daadd3089072e4a8017f 100644
+--- a/crates/metal2vulkan-runtime/src/device.rs
++++ b/crates/metal2vulkan-runtime/src/device.rs
+@@ -2237,6 +2237,13 @@ impl Device {
+         core.unretired.name(core, after)
+     }
+ 
++    /// Diagnostic counts for transient images. Live image count, requested bytes,
++    /// known fully backed bytes, idle image count, idle backed bytes and the
++    /// multisampled part of those idle bytes. No driver calls.
++    pub fn transient_usage(&self) -> [u64; 6] {
++        self.core().transients.usage()
++    }
++
+     /// Temporarily stop admitting commits and submitting groups while the display
+     /// changes hands. Wait up to `drain` for already assigned GPU work, outside
+     /// the work lock. Guest event waits with no assigned value do not block the
+diff --git a/crates/metal2vulkan-runtime/src/transient.rs b/crates/metal2vulkan-runtime/src/transient.rs
+index 01a2799a11db533277ba10a59af6c35cdb78ceaa..668c7a4e1f4fe9aca032ce540d6881ae02d7003d 100644
+--- a/crates/metal2vulkan-runtime/src/transient.rs
++++ b/crates/metal2vulkan-runtime/src/transient.rs
+@@ -405,6 +405,28 @@ impl Targets {
+         }
+     }
+ 
++    /// Report only counts and bytes. A shared image occurs once. The first-use
++    /// guard may not have observed a commitment yet, so live_full is a lower bound.
++    pub(crate) fn usage(&self) -> [u64; 6] {
++        let state = lock(&self.0);
++        let mut sizes = [0; 6];
++        for h in state.held.values() {
++            sizes[0] += 1;
++            sizes[1] += h.size;
++            if h.commitment.full() {
++                sizes[2] += h.size;
++            }
++        }
++        for t in &state.idle {
++            sizes[3] += 1;
++            sizes[4] += t.committed;
++            if t.form.samples != vk::SampleCountFlags::TYPE_1 {
++                sizes[5] += t.committed;
++            }
++        }
++        sizes
++    }
++
+     /// For the device tests: the idle targets, their committed bytes, and how often a texture took
+     /// one.
+     #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
+@@ -442,8 +464,10 @@ fn commitment_follows_shared_target_but_not_recycled_handles() {
+     assert!(Arc::ptr_eq(&original, &shared));
+     crate::commitment::guard(std::iter::once((&*original, ())), |_| true, || {});
+     assert!(shared.full());
++    assert_eq!(targets.usage(), [1, 8 << 20, 8 << 20, 0, 0, 0]);
+     assert!(targets.forget(image));
+     assert!(!targets.forget(alias.image));
++    assert_eq!(targets.usage(), [0; 6]);
+ 
+     targets.made(image, memory, form, 8 << 20);
+     assert!(!targets.state(image).1.full());

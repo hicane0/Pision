@@ -40,6 +40,9 @@ So an experiment that fills memory stops at 2300 available when worn, 3100 when 
 - **`gpu-host.log`** (`files/vision/`): `graphics memory` (all that Vulkan allocated), `graphics balance` (what the kernel driver
   counts against what Vulkan knows), `rt clients` and `rt shapes` (by guest program and by size), `surface RAM`. The detailed
   gauges are on with `IDROID_VULKAN_HIDE_EXTENSIONS=VK_PISION_none` and `REIMS_VGPU_LOG=info,reims_vgpu::rt_gauges=debug`.
+  `rt gauges` separates held texture blocks, used Private units and staging. `rt large piece` counts allocations still
+  using each oversized Shared piece. `rt transient` splits live from idle lazy images. Live requested bytes can exceed
+  backing, and `live_full` counts only backing known to be full. Idle MSAA bytes are part of idle bytes.
 - **`dumpsys gpu --gpumem`** counts a shared picture once for every program that has it. `/sys/class/kgsl/kgsl/proc/PID/kernel`
   and `imported_mem` tell them apart.
 - A picture's memory shows as `Shmem` and `Unevictable`, a dma-buf's in no process at all, only as `DMABUF` in `/proc/meminfo`.

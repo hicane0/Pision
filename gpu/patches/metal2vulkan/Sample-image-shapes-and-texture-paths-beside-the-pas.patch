@@ -1,0 +1,123 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Cane <13256051+hicane0@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 03:49:02 +0800
+Subject: [PATCH] Sample image shapes and texture paths beside the pass trace
+
+Pass timings alone cannot distinguish a changed resource from a
+changed shader variant. Sample metadata only when requested.
+
+Upstream-Status: Pending
+Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
+---
+ crates/metal2vulkan-runtime/src/encoder.rs    | 12 +++++++++++
+ crates/metal2vulkan-runtime/src/pass_trace.rs | 14 +++++++++++++
+ .../src/render_encoder.rs                     | 15 +++++++++++++
+ crates/metal2vulkan-runtime/src/texture.rs    | 21 +++++++++++++++++++
+ 4 files changed, 62 insertions(+)
+
+diff --git a/crates/metal2vulkan-runtime/src/encoder.rs b/crates/metal2vulkan-runtime/src/encoder.rs
+index ee99151429cd696044895eeaba0dea0456ea56a0..75defc3837b505b7c1801c660ca3665f5f00d15d 100644
+--- a/crates/metal2vulkan-runtime/src/encoder.rs
++++ b/crates/metal2vulkan-runtime/src/encoder.rs
+@@ -2226,6 +2226,18 @@ impl ComputeCommandEncoder {
+         let align = core.bases;
+         let recorded = match (direct, grid) {
+             (Some((threads, groups, ragged)), _) => {
++                if crate::pass_trace::resources(true) {
++                    let textures: Vec<_> = interface.textures.iter()
++                        .filter_map(|&(slot, access)| {
++                            let t = self.textures.get(slot as usize)?.as_deref()?;
++                            Some((slot, access.writes(), t.resource_shape()))
++                        }).take(8).collect();
++                    let kinds = self.facts.chroma.kinds;
++                    eprintln!(
++                        "m2v-resources C{groups:?} local={local:?} map={} kinds={} bindings={textures:?}",
++                        kinds.maps(), kinds.raw(),
++                    );
++                }
+                 // A count past the device's limit on an axis is split, and so is one whose slots
+                 // of the private arena pass its budget (`crate::arena`): each piece starts at its
+                 // first threadgroup in Metal's grid, which its region carries.
+diff --git a/crates/metal2vulkan-runtime/src/pass_trace.rs b/crates/metal2vulkan-runtime/src/pass_trace.rs
+index 0d405fd0c8f37b415f8a76ac42a878e1125d2d1b..a2b93e12973c7886f2e0de143df3c1bc021c5218 100644
+--- a/crates/metal2vulkan-runtime/src/pass_trace.rs
++++ b/crates/metal2vulkan-runtime/src/pass_trace.rs
+@@ -369,6 +369,20 @@ fn sampled() -> Option<bool> {
+     watches().then_some(true)
+ }
+ 
++/// Sample direct texture bindings without copying shader code or image data.
++/// Separate sequences keep frequent draws from crowding out dispatches.
++pub(crate) fn resources(compute: bool) -> bool {
++    static STEP: OnceLock<usize> = OnceLock::new();
++    static NEXT: [AtomicUsize; 2] = [const { AtomicUsize::new(0) }; 2];
++    let step = *STEP.get_or_init(|| {
++        std::env::var("M2V_TRACE_RESOURCES")
++            .ok()
++            .and_then(|v| v.parse().ok())
++            .unwrap_or(0)
++    });
++    step != 0 && NEXT[compute as usize].fetch_add(1, Ordering::Relaxed).is_multiple_of(step)
++}
++
+ /// Whether the environment asks for the count of fragment shader runs of a sample's draws.
+ pub(crate) fn counts_runs() -> bool {
+     static ASKED: OnceLock<bool> = OnceLock::new();
+diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
+index 857cf059ad5138dafa5e9c58e771e77d5efc58e1..4217bbd8a4105fff2cee345bf489e506b104e543 100644
+--- a/crates/metal2vulkan-runtime/src/render_encoder.rs
++++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
+@@ -7279,6 +7279,21 @@ impl RenderCommandEncoder {
+                 let draws = draws * amplifications;
+                 let vertices = vertices.map(|v| v * instances * amplifications);
+                 let name = state.map_or("?", |state| state.traced_name());
++                if crate::pass_trace::resources(false) {
++                    let targets: Vec<_> = self.pass.targets()
++                        .map(|t| TextureObject::object(&t.texture).resource_shape()).collect();
++                    let textures: Vec<_> = state.into_iter()
++                        .flat_map(|s| &s.inner.compiled.draws.textures)
++                        .filter_map(|&(table, slot, _)| self.tables[table].texture(slot))
++                        .take(8).map(|t| t.resource_shape()).collect();
++                    let inputs = self.pass.objects.as_ref()
++                        .is_some_and(|p| p.inputs() && !p.deferred_inputs);
++                    eprintln!(
++                        "m2v-resources R{:?} s{} {name} map={} kinds={} inputs={inputs} in_place={} targets={targets:?} bindings={textures:?}",
++                        self.pass.reach, self.pass.samples.as_raw(), self.chroma.kinds.maps(),
++                        self.chroma.kinds.raw(), self.in_place.reads(),
++                    );
++                }
+                 runs = trace.draw(name, draws, vertices);
+             }
+             // The count of the draws' fragment shader runs lies in the pass around them: nothing
+diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
+index 48640196841b3d39be716e1e66cf5029dc610527..e1fc4703d237a4d6e6fe05eec91d53cb2e8c3675 100644
+--- a/crates/metal2vulkan-runtime/src/texture.rs
++++ b/crates/metal2vulkan-runtime/src/texture.rs
+@@ -8913,6 +8913,27 @@ impl TextureInner {
+         Some(image)
+     }
+ 
++    /// Vulkan allocation metadata only. No resource handles, addresses or contents.
++    pub(crate) fn resource_shape(&self) -> String {
++        let Some(i) = self.image_of() else {
++            return "texels".into();
++        };
++        let d = &self.descriptor;
++        let backing = match i.backing {
++            Backing::Placed(_) => "placed",
++            Backing::Own(..) => "own",
++            Backing::Import(..) => "import",
++            Backing::OverImport(_) => "linear",
++            Backing::InBlock => "block",
++            Backing::Drawable => "drawable",
++        };
++        format!(
++            "{}x{}:{:?}/{}:u{:x}:views{}:home{}:{backing}:{}",
++            d.width, d.height, d.pixel_format, i.format.as_raw(),
++            i.usage.as_raw(), i.view_formats.len(), i.home.as_raw(), i.bytes,
++        )
++    }
++
+     /// Its image: its own, or a view's parent's; `None` for a texture buffer.
+     fn image_of(&self) -> Option<&Arc<Image>> {
+         match &self.body {
