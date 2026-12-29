@@ -244,6 +244,8 @@ fi
 # loader. Without it the app has nothing to show visionOS with (XrActivity).
 if [ -f build/xr/libpisionxr.so ] && [ -f build/xr/libopenxr_loader.so ]; then
   cp build/xr/libpisionxr.so build/xr/libopenxr_loader.so "$O/lib/arm64-v8a/"
+  # Pision: a test nobody wears ends as soon as the headset is moved (app/xr/tests/unworn_guard.c).
+  [ "$PISION_UNWORN_TEST" != 1 ] || cp build/xr/unworn/libpisionxr.so "$O/lib/arm64-v8a/"
   (cd "$O" && zip -q base.apk lib/arm64-v8a/libpisionxr.so lib/arm64-v8a/libopenxr_loader.so)
   # All of the app's native code is there now: does each method find its function?
   scripts/check-jni-names.py "$O/classes" "$O/lib/arm64-v8a" "$(dirname "$CC")/llvm-nm"

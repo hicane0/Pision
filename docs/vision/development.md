@@ -188,6 +188,7 @@ These run on the computer and read a log or a trace. How to get one: [frames.md]
 - **Keep the display awake for the whole start.** If `ikernel.log` does not begin within 10 s, PICO's guardian holds the activity back: put
   the display to sleep, wake it, start again. A time from the press contains the guardian's; one from `backboardd` does not.
 - **The Home View moves after a wake.** Look, check the place in a fresh picture, then pinch; or open an app by its name.
+- **The test package ends as soon as the headset is moved**, and says `guard: moved`.
 - Only the package with PICO's MR safety starts without a confirmed boundary ([full-vr.md](full-vr.md), "The boundary").
 
 ## The clean-install test

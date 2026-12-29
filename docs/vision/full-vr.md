@@ -134,6 +134,18 @@ warning takes 225 MiB that do not come back while Pision is in front.
 **A test package has that entry**, since a boundary can only be confirmed by a wearer:
 `PISION_UNWORN_TEST=1 scripts/build-apk.sh`. **Do not wear it.** The log of each start says which package it is.
 
+**The guard of a test nobody wears.** Such a package ends itself, with visionOS and `gpu-host`, as soon as somebody moves the headset. Its
+host is `app/xr/tests/unworn_guard.c`, from `scripts/build-xr.sh`. A cloth over PICO's two wear sensors makes both say "worn", so they do
+not tell a person.
+
+- It looks at the head's direction at the start of every XR frame, from the first one on, also while visionOS starts or stands still. More
+  than 10 degrees a second, or 3 degrees of tilt, in five of nine frames ends it. A headset that lay still was below 10 degrees a second in
+  every frame its log counted **[M]**; a person who puts it on is not.
+- Without a direction for 5 s it ends too.
+- Each second it logs `guard: it lies still`. A script that starts such a test ends the package when that line stays away: before
+  the session runs, and when the XR loop itself hangs, nothing else guards.
+- `app/xr/tests/guard_test.c` holds the cases. A real lift on the headset was not tried.
+
 ## The crown
 
 PICO keeps the turns of the headset's own crown for itself; an app does not get them. So the board has a field **Immersion**: look at
@@ -169,14 +181,14 @@ runtime, Vulkan driver and visionOS (`fake_runtime.h`). What needs the headset, 
 [development.md](development.md).
 
 `app/xr/tests/unworn_turn.c` is a host in which the head turns by itself, for comparisons without a wearer. It is built in place of
-`libpisionxr.so`. Do not wear it:
+`build/xr/unworn/libpisionxr.so`, with the same guard. Do not wear it:
 
 ```sh
 L=work/openxr/1.1.65
 CC="$ANDROID_NDK/toolchains/llvm/prebuilt/darwin-x86_64/bin/aarch64-linux-android29-clang"
 "$CC" -O2 -shared -fPIC -fvisibility=hidden -I "$L/prefab/modules/headers/include" \
-  app/xr/tests/unworn_turn.c -Wl,--wrap=xrLocateSpace -L build/xr -lopenxr_loader \
-  -lvulkan -landroid -llog -ldl -lm -Wl,-z,max-page-size=16384 -o build/xr/libpisionxr.so
+  app/xr/tests/unworn_turn.c -Wl,--wrap=xrLocateSpace,--wrap=xrWaitFrame -L build/xr -lopenxr_loader \
+  -lvulkan -landroid -llog -ldl -lm -Wl,-z,max-page-size=16384 -o build/xr/unworn/libpisionxr.so
 PISION_UNWORN_TEST=1 scripts/build-apk.sh
 ```
 

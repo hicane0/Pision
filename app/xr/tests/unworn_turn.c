@@ -3,9 +3,11 @@
 // Test binary only. Never wear a headset running this build. See docs/vision/full-vr.md.
 // Use one path for the display time, tracking records and the predictor's independent 200 Hz samples.
 // A separate panel sender would interleave two heads, with a jump between them.
-#include "../jni/xr_host.c"
+#include <openxr/openxr.h>
 
 XrResult __real_xrLocateSpace(XrSpace space, XrSpace base, XrTime time, XrSpaceLocation* location);
+#define GUARD_LOCATE __real_xrLocateSpace
+#include "unworn_guard.c"
 
 XrResult __wrap_xrLocateSpace(XrSpace space, XrSpace base, XrTime time, XrSpaceLocation* location) {
   XrResult result = __real_xrLocateSpace(space, base, time, location);

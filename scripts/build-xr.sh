@@ -64,6 +64,8 @@ cc -O1 -Wall -o "$O/marker_test" app/xr/tests/marker_test.c
 "$O/marker_test"
 cc -O1 -Wall -o "$O/slow_test" app/xr/tests/slow_test.c
 "$O/slow_test"
+cc -O1 -Wall -o "$O/guard_test" app/xr/tests/guard_test.c -lm
+"$O/guard_test"
 cc -std=gnu11 -O1 -Wall -o "$O/directoffertest" tests/host/directoffertest.c
 "$O/directoffertest"
 cc -std=gnu11 -O1 -Wall -o "$O/displayslowtest" tests/host/displayslowtest.c
@@ -79,12 +81,18 @@ cp "$L/jni/arm64-v8a/libopenxr_loader.so" "$O/"
   -I "$L/prefab/modules/headers/include" -o "$O/libpisionxr.so" app/xr/jni/xr_host.c \
   -L "$O" -lopenxr_loader -lvulkan -landroid -llog -ldl -lm \
   -Wl,-z,max-page-size=16384
+# The same for tests nobody wears (PISION_UNWORN_TEST=1 of build-apk.sh): it ends as soon as the headset is moved.
+mkdir -p "$O/unworn"
+"$CC" -O2 -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -shared -fPIC -fvisibility=hidden \
+  -I "$L/prefab/modules/headers/include" -o "$O/unworn/libpisionxr.so" app/xr/tests/unworn_guard.c \
+  -Wl,--wrap=xrWaitFrame -L "$O" -lopenxr_loader -lvulkan -landroid -llog -ldl -lm \
+  -Wl,-z,max-page-size=16384
 {
   echo "== Khronos OpenXR loader for Android $VERSION (libopenxr_loader.so)"
   cat "$L/META-INF/LICENSE"
   echo
 } > "$O/LICENSES.txt"
 rm -f "$O/ray_test" "$O/vision_test" "$O/buttons_test" "$O/sync_test" "$O/wait_test" "$O/split_test" "$O/room_test" "$O/scene_test" "$O/gaze_check_test" \
-  "$O/directoffertest" "$O/marker_test" "$O/hang_test" "$O/slow_test" "$O/displayslowtest" "$O/displayslowwaittest" \
+  "$O/directoffertest" "$O/marker_test" "$O/hang_test" "$O/slow_test" "$O/guard_test" "$O/displayslowtest" "$O/displayslowwaittest" \
   "$O/host_test"
 ls -l "$O"
