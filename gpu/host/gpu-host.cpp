@@ -506,7 +506,6 @@ class Host {
       } else {
         ram_base_ = at;
         ram_size_ = surface_ram_bytes;
-        ram_base_ = static_cast<const uint8_t*>(at);
         ram_range.physical_address = kSurfaceRamBase;
         ram_range.physical_length = surface_ram_bytes;
         ram_range.host_address = at;
@@ -5642,7 +5641,6 @@ class Host {
   int ram_fd_ = -1;        // the surface RAM's file
   void* ram_base_ = nullptr;  // its permanent mmap in gpu-host
   uint64_t ram_size_ = 0;  // its bytes, 0 for none
-  const uint8_t* ram_base_ = nullptr;  // where it is mapped here
   bool surfaces_in_place_ = false;
   std::mutex surface_lock_;  // all below; before lock_, and held over no wait for the device
   std::condition_variable surface_changed_;
