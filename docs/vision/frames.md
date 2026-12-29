@@ -191,6 +191,7 @@ Counts and times only: none of these logs holds a pose or a pixel.
 - `M2V_PROBE_ATTACHMENTS=1` in gpu-host checks large sampled sRGB colour targets. `m2v-attachment` gives
   width, height, layers, Vulkan format and usage, then bytes and compression flags for the real image and unbound
   reference images with a fixed format and, where supported, compression disabled. `None` means unavailable.
+  `m2v-early-shared` names each multisample shape first shared before submission, up to 32 shapes.
   A default flag does not measure a compression ratio. The same switch tests reuse of multisample depth backing
   larger than the host's idle limit. `m2v-depth` reports up to eight returns without caching. A ninth means the driver
   keeps allocating backing and normal caching resumes. Off by default.
