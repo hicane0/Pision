@@ -39,24 +39,41 @@ python3 scripts/check-log-values.py
 python3 tests/host/log_tags_test.py
 python3 scripts/check-log-tags.py
 # The host's pointing and frame waits, checked on this computer first.
-cc -O1 -Wall -o "$O/ray_test" app/xr/tests/ray_test.c -lm && "$O/ray_test"
-cc -O1 -Wall -o "$O/vision_test" app/xr/tests/vision_test.c -lm && "$O/vision_test"
-cc -O1 -Wall -o "$O/buttons_test" app/xr/tests/buttons_test.c -lm && "$O/buttons_test"
-cc -O1 -Wall -o "$O/room_test" app/xr/tests/room_test.c -lm && "$O/room_test"
-cc -O1 -Wall -o "$O/scene_test" app/xr/tests/scene_test.c -lm && "$O/scene_test"
-cc -O1 -Wall -o "$O/hang_test" app/xr/tests/hang_test.c -lm && "$O/hang_test"
-cc -O1 -Wall -o "$O/gaze_check_test" app/xr/tests/gaze_check_test.c -lm && "$O/gaze_check_test"
-cc -O1 -Wall -o "$O/sync_test" app/xr/tests/sync_test.c -lpthread && "$O/sync_test"
-cc -O1 -Wall -o "$O/wait_test" app/xr/tests/wait_test.c && "$O/wait_test"
-cc -O1 -Wall -o "$O/split_test" app/xr/tests/split_test.c && "$O/split_test"
-cc -O1 -Wall -o "$O/marker_test" app/xr/tests/marker_test.c && "$O/marker_test"
-cc -O1 -Wall -o "$O/slow_test" app/xr/tests/slow_test.c && "$O/slow_test"
-cc -std=gnu11 -O1 -Wall -o "$O/directoffertest" tests/host/directoffertest.c && "$O/directoffertest"
-cc -std=gnu11 -O1 -Wall -o "$O/displayslowtest" tests/host/displayslowtest.c && "$O/displayslowtest"
-c++ -std=c++17 -O1 -Wall -o "$O/displayslowwaittest" tests/host/displayslowwaittest.cpp -lpthread && "$O/displayslowwaittest"
+# Keep each compile on its own: set -e does not catch a failure on the left of &&.
+cc -O1 -Wall -o "$O/ray_test" app/xr/tests/ray_test.c -lm
+"$O/ray_test"
+cc -O1 -Wall -o "$O/vision_test" app/xr/tests/vision_test.c -lm
+"$O/vision_test"
+cc -O1 -Wall -o "$O/buttons_test" app/xr/tests/buttons_test.c -lm
+"$O/buttons_test"
+cc -O1 -Wall -o "$O/room_test" app/xr/tests/room_test.c -lm
+"$O/room_test"
+cc -O1 -Wall -o "$O/scene_test" app/xr/tests/scene_test.c -lm
+"$O/scene_test"
+cc -O1 -Wall -o "$O/hang_test" app/xr/tests/hang_test.c -lm
+"$O/hang_test"
+cc -O1 -Wall -o "$O/gaze_check_test" app/xr/tests/gaze_check_test.c -lm
+"$O/gaze_check_test"
+cc -O1 -Wall -o "$O/sync_test" app/xr/tests/sync_test.c -lpthread
+"$O/sync_test"
+cc -O1 -Wall -o "$O/wait_test" app/xr/tests/wait_test.c
+"$O/wait_test"
+cc -O1 -Wall -o "$O/split_test" app/xr/tests/split_test.c
+"$O/split_test"
+cc -O1 -Wall -o "$O/marker_test" app/xr/tests/marker_test.c
+"$O/marker_test"
+cc -O1 -Wall -o "$O/slow_test" app/xr/tests/slow_test.c
+"$O/slow_test"
+cc -std=gnu11 -O1 -Wall -o "$O/directoffertest" tests/host/directoffertest.c
+"$O/directoffertest"
+cc -std=gnu11 -O1 -Wall -o "$O/displayslowtest" tests/host/displayslowtest.c
+"$O/displayslowtest"
+c++ -std=c++17 -O1 -Wall -o "$O/displayslowwaittest" tests/host/displayslowwaittest.cpp -lpthread
+"$O/displayslowwaittest"
 # The whole host, against a runtime and a visionOS that are none (Android's headers from the NDK).
 cc -O1 -Wall -Wno-availability -idirafter "$NDK/toolchains/llvm/prebuilt/$(ls "$NDK/toolchains/llvm/prebuilt" | head -1)/sysroot/usr/include" \
-  -I "$L/prefab/modules/headers/include" -o "$O/host_test" app/xr/tests/host_test.c -lm -lpthread && "$O/host_test"
+  -I "$L/prefab/modules/headers/include" -o "$O/host_test" app/xr/tests/host_test.c -lm -lpthread
+"$O/host_test"
 cp "$L/jni/arm64-v8a/libopenxr_loader.so" "$O/"
 "$CC" -O2 -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -shared -fPIC -fvisibility=hidden \
   -I "$L/prefab/modules/headers/include" -o "$O/libpisionxr.so" app/xr/jni/xr_host.c \
