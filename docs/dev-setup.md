@@ -195,8 +195,7 @@ again, or run the tests on a Mac.
 | `scripts/test-gpu-patches.sh series` | | 1 min, and the time to clone the sources |
 
 The tests that `scripts/test-host.sh build` makes run on arm64 Linux: `IDROID_TARGET=local scripts/test-host.sh` there, or with
-a headset connected without that word. Where the kernel does not let an ordinary process filter a TCP socket, `socktest` skips the
-checks that need it and says so ([development.md](vision/development.md)).
+a headset connected without that word.
 
 `check-content.py` looks for keys, home directories, private addresses, mail addresses, files of a firmware or an app, and binary files
 that are not listed. It does not see what has no form of its own: a serial number, a person's name or a piece of Apple's text.

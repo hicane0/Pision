@@ -42,15 +42,18 @@ add_executable(ikernel
   kernel/bsd_proc.cpp
   kernel/bsd_fs.cpp
   kernel/sysv_sem.cpp
+  kernel/sysv_shm.cpp
   kernel/bsd_net.cpp
   kernel/bsd_if.cpp
   kernel/bsd_misc.cpp
   kernel/event_watch.cpp
   kernel/fileport.cpp
+  kernel/fsevents.cpp
   kernel/codesign.cpp
   kernel/mach.cpp
   kernel/mig.cpp
   kernel/ipc.cpp
+  kernel/kcdata.cpp
   kernel/iosurface.cpp
   kernel/vision_input.cpp
   kernel/vision_pose.cpp
@@ -77,6 +80,7 @@ add_executable(ikernel
   kernel/vision_tracking.cpp
   kernel/vision_imu.cpp
   kernel/battery.cpp
+  kernel/cellular.cpp
   kernel/bluetooth.cpp
   kernel/bluetooth_audio.cpp
   kernel/sensors.cpp

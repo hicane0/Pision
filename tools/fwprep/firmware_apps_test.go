@@ -38,7 +38,7 @@ func TestFirmwareApps(t *testing.T) {
 		t.Helper()
 		src := filepath.Join(root, "new", app)
 		writeTestApp(t, src, id, "1")
-		if err := stageIntoBundleContainer(src, bundles, id, map[string]string{}, false); err != nil {
+		if err := stageIntoBundleContainer(src, bundles, id, map[string]string{}); err != nil {
 			t.Fatal(err)
 		}
 		return container(id)

@@ -110,7 +110,8 @@ everything in every frame.
 
 ## A visionOS that hangs
 
-`xr_hang.h` and `VisionHang` end it and start it again.
+`xr_hang.h` and `VisionHang` end it and start it again. A `gpu-host` that ends is another case: iDroid's `Kernel.watchDisplay` sees that at
+once and starts visionOS anew, without waiting for missing pictures.
 
 - **A sign of life** is a picture drawn for another pose of the head than the one before.
 - **The verdict:** 10 s without any picture, or 30 s of pictures without a sign. Only time counts in which the headset is worn,

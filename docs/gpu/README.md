@@ -22,11 +22,11 @@ drivers). For build instructions, architecture overview, and test commands, see
   causes, including the Qualcomm FlexRender single-subpass bug), the four-part fix in
   `gpu/patches/metal2vulkan`, ruled-out alternatives (such as
   `VK_KHR_dynamic_rendering_local_read`), compatibility invariants, and performance notes.
-- [The Adreno 740 through Mesa's Turnip](https://github.com/tiann/iDroid/blob/f24c02b3/docs/gpu/adreno-740-turnip.md) — why Qualcomm's driver for the
+- [The Adreno 740 through Mesa's Turnip](https://github.com/tiann/iDroid/blob/4303b0f1/docs/gpu/adreno-740-turnip.md) — why Qualcomm's driver for the
   Snapdragon 8 Gen 2 is below metal2vulkan's floor, how `gpu-host --driver` loads Turnip through
   libadrenotools, the optional calibrated timestamps, and the `TP_UBWC_FLAG_HINT` mismatch behind
   diamond-shaped black dots.
-- [ARM Mali through Mesa's PanVK](https://github.com/tiann/iDroid/blob/f24c02b3/docs/gpu/mali-panvk.md) — the bundled PanVK driver built from
+- [ARM Mali through Mesa's PanVK](https://github.com/tiann/iDroid/blob/4303b0f1/docs/gpu/mali-panvk.md) — the bundled PanVK driver built from
   JimVulkan/mali-panvk, Auto offering it on Mali's kbase and falling back to it when the system
   driver does not take (or the user chooses it), hidden device extensions, and the PanVK present
   wait ceiling.
@@ -39,7 +39,7 @@ drivers). For build instructions, architecture overview, and test commands, see
 - [Stretched Photos thumbnails on the Adreno 750](adreno-narrow-unsigned-to-float.md) — the
   Qualcomm compiler fold of `float(narrow load) >= c` behind the Photos grid's lost aspect fill
   (#915), its probe, and why metal2vulkan converts a narrow unsigned integer as signed.
-- [Frame rate on PowerVR C-Series (Pixel 11 Pro, Tensor G6)](https://github.com/tiann/iDroid/blob/f24c02b3/docs/gpu/powervr.md) — measuring without
+- [Frame rate on PowerVR C-Series (Pixel 11 Pro, Tensor G6)](https://github.com/tiann/iDroid/blob/4303b0f1/docs/gpu/powervr.md) — measuring without
   root, `gpu-host`'s performance hint session (83–93 frames a second on a Home Screen drag
   without it, 100–109 with it), the fewer bytes synced and copied in per frame (announced
   host writes), and the D-Series on the Pixel 10 Pro (101–109 on the same drags).

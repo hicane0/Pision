@@ -39,14 +39,15 @@ RULES: list[tuple[str, tuple[str, ...]]] = [(rf'(?:{pattern})', jobs) for patter
     # kernel/*.cpp, gpu-host.cpp and guest/dns, or compile a header.
     (r'kernel/.*', KERNEL + ('tests',)),
     (r'app/.*|scripts/.*|docker/.*|fw/.*|tools/.*', ('tests',)),
-    (r'guest/(arkit|dns|vision)/.*', ('tests',)),
+    (r'guest/(arkit|dns|share|vision)/.*', ('tests',)),
+    (r'docs/contracts/numbers\.toml|gpu/env\.sh', ('tests',)),  # the numbers of the links, compared with the code
     (r'gpu/(host|perf)/.*|gpu/bundle/gpu_end_clock\.h', ('tests',)),
     (r'tests/(android|host)/.*\.(java|py)|tests/host/xrhoststub\.c', ('tests',)),
 
     # ikernel, and its tests: they include code of the app, the GPU's host and the guest's programs, and one runs triage-log.sh.
     (r'CMakeLists\.txt|scripts/(build|test-host|vision-host-tests|device|release-paths|triage-log)\.sh|tests/host/triagelogtest\.sh', KERNEL),
     (r'tests/host/[^/]*\.(c|cpp|h)', KERNEL + ('tests',)),
-    (r'app/jni/.*|app/xr/jni/xr_(direct_vk|draw)\.h|gpu/host/.*|guest/(arkit|carplay|installer|vision)/.*\.h', KERNEL),
+    (r'app/jni/.*|app/xr/jni/xr_(direct_vk|draw)\.h|gpu/host/.*|guest/(arkit|carplay|hooks|installer|vision)/.*\.h', KERNEL),
 
     (r'tools/fwprep/.*', ('fwprep',)),
 
@@ -60,8 +61,8 @@ RULES: list[tuple[str, tuple[str, ...]]] = [(rf'(?:{pattern})', jobs) for patter
     (r'gpu/host/(create_parts|ring_place)\.hpp|tests/host/test_gpu_create_parts\.py', ('gpu-series',)),
 
     # No job builds or reads these: they need the headset, a Mac with Xcode, or iDroid's other systems.
-    (r'guest/(airplay|audio|camera|carplay|clipboard|gamepad|location|maps|panel|share)/.*', ()),
-    (r'gpu/(bundle|record|tests)/.*|spikes/.*|tests/(abi|guest|perf)/.*', ()),
+    (r'guest/(airdrop|airplay|audio|camera|carplay|cellular|clipboard|daemon|gamepad|hooks|location|maps|panel|stopwatch)/.*', ()),
+    (r'gpu/(bundle|record|tests)/.*|spikes/.*|tests/(abi|companion|guest|perf)/.*', ()),
     (r'tests/host/(testapphands|trackingmeter)/.*|tests/host/(?!VisionInstall)\w+\.m|tests/host/(docker-headers|install-ipa)\.sh', ()),
     (r'Dockerfile|docker-compose\.yml|\.dockerignore', ()),
 ]]

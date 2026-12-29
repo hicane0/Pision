@@ -126,13 +126,13 @@ void services_table() {
   timespec t;
   clock_gettime(CLOCK_MONOTONIC, &t);
   const int64_t now = t.tv_sec * 1'000'000'000LL + t.tv_nsec;
-  fprintf(f, "pid\thost\tname\tstate\tstate_s\tturns\tcpu_s\tidle_s\tmemory_kb\tswapped_kb\ttables_kb\tpath\n");
+  fprintf(f, "pid\thost\tname\tstate\tclean_s\tcpu_s\tidle_s\tmemory_kb\tswapped_kb\ttables_kb\tpath\n");
   const int n = proc::procs_matching(1, 0, all, proc::kMaxProcs);
   for (int i = 0; i < n; ++i) {
     const int32_t host = all[i].exited ? 0 : proc::host_pid_of(all[i].pid);
     MemoryUse use;
     StartTicks ticks;
-    idle_exit::State idle{};
+    proc::DirtyState idle{};
     char path[path::kMax] = "";
     if (!use_of(host, &use) || !ticks_of(host, &ticks) || !proc::idle_state(all[i].pid, &idle)) continue;
     proc::path_of(all[i].pid, path, sizeof path);
@@ -144,10 +144,10 @@ void services_table() {
     }
     if (at < 0 || seen[at].cpu != cpu) seen[at < 0 ? at = free : at] = {host, looks, cpu, now};
     seen[at].look = looks;
-    const char* state = !(idle.flags & idle_exit::kTrack) ? "-" : idle.busy() ? "dirty" :
-                        idle.flags & idle_exit::kAllowIdleExit ? "clean" : "clean, stays";
-    fprintf(f, "%d\t%d\t%s\t%s\t%lld\t%u\t%.2f\t%lld\t%lld\t%lld\t%lld\t%s\n", all[i].pid, host, all[i].comm, state,
-            idle.flags ? static_cast<long long>((now - idle.since_ns) / 1'000'000'000) : 0LL, idle.turns, cpu,
+    const char* state = !(idle.flags & proc::DirtyState::kTracked) ? "-" : idle.dirty() ? "dirty" :
+                        idle.flags & proc::DirtyState::kIdleExit ? "clean" : "clean, stays";
+    fprintf(f, "%d\t%d\t%s\t%s\t%lld\t%.2f\t%lld\t%lld\t%lld\t%lld\t%s\n", all[i].pid, host, all[i].comm, state,
+            idle.flags && !idle.dirty() ? static_cast<long long>((now - idle.clean_at_ns) / 1'000'000'000) : 0LL, cpu,
             static_cast<long long>((now - seen[at].since) / 1'000'000'000), static_cast<long long>(use.anon),
             static_cast<long long>(use.swap), static_cast<long long>(use.tables), path);
   }

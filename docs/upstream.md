@@ -23,12 +23,12 @@ Our repository has no such branch. The script makes it in your clone when a rele
 - **A repair of a severe fault** may be taken by itself in between, as a commit that names iDroid's (`git cherry-pick -x`, or iDroid's
   commit in the message where it had to be written anew).
 
-**Next.** After 0.1.0 the next big piece of work is the move to iDroid's next release, GPU sources included. Until then our GPU
-patches get repairs only, no new features: each one more has to be carried over.
+**Next.** After each move our GPU patches get repairs only until the move to iDroid's next release, no new features: each one more has
+to be carried over.
 
 ## Deleted here on purpose
 
-13 of iDroid's documents: its README, known issues, agents' guide and list of documents, and nine about phones and other systems. `GONE` in
+14 of iDroid's documents: its README, known issues, agents' guide and list of documents, and ten about phones and other systems. `GONE` in
 `scripts/upstream.sh` names them and keeps them out of `upstream`, so a merge neither brings them back nor stops at them. Links to them
 lead to iDroid at the commit below; a merge moves those links to the new release.
 
@@ -37,6 +37,7 @@ lead to iDroid at the commit below; a merge moves those links to the new release
 | Pision | iDroid | GPU sources |
 | --- | --- | --- |
 | 0.1.0 | 0.12.0 and the 67 commits after it, to f24c02b3 of 23 December 2026 | the commits that 0.12.0 names in `gpu/sources.lock` |
+| 0.2.0 | 0.13.0 (4303b0f1) | the commits that 0.13.0 names there |
 
 **Each release of Pision has its row here,** and the front pages ([README.md](../README.md), [README.zh.md](../README.zh.md)) name the base of
 the present one in a line. Whoever merges a release of iDroid's changes both in the same pull request. The first row is not a release of

@@ -68,7 +68,7 @@ final class DisplayLink {
         SurfaceControl parent = surface != null && target != null && Build.VERSION.SDK_INT >= 34
                 ? target.getSurfaceControl() : null;
         setDisplayP3(Device.current(view.getContext()) == Device.VISION);  // Pision: visionOS draws for one
-        setSurface(surface, parent != null && parent.isValid() ? parent : null);
+        setSurface(surface, parent != null && parent.isValid() ? parent : null, WatchActivity.companion);
     }
 
     /** The panel's rectangle on that surface, its quarter-turn rotation from portrait, and whether it is on. */
@@ -120,6 +120,11 @@ final class DisplayLink {
         return LOADED && view == owner && onScreenNative();
     }
 
+    /** The row-major 3x3 display colour matrix baked into the GPU layer's current frame, or null. */
+    static synchronized float[] bakedColor(PanelView view) {
+        return LOADED && view == owner ? bakedColorNative() : null;
+    }
+
     /** The physical display's live presented refresh rate (bounded by its active mode), for ADPF targets. */
     static void displayRefreshRate(int displayId, float modeHz, float liveHz, boolean capped) {
         if (LOADED && (modeHz > 0f || liveHz > 0f)) setDisplayRefreshRate(displayId, modeHz, liveHz, capped);
@@ -141,6 +146,25 @@ final class DisplayLink {
         PanelView view = owner;
         if (view != null) view.post(view::onLayerShown);
     }
+
+    /** Called when GPU display-colour ownership changes on the active layer (API 29-33 fallback). */
+    private static void onColorApplied() {
+        PanelView view = owner;
+        if (view != null) view.post(view::syncColorTransform);
+    }
+
+    /**
+     * Called synchronously on the display-link thread (API 34+) when colour ownership or the baked
+     * matrix changes so parent SurfaceControl colour/corner-radius changes commit atomically with
+     * the incoming GPU buffer or visibility transaction.
+     */
+    private static boolean applyWithColor(float[] baked, long nativeCtx) {
+        PanelView view = owner;
+        if (view == null) return false;
+        return view.applyWithColor(baked, nativeCtx);
+    }
+
+    static native boolean commitNativeTx(long nativeCtx, SurfaceControl.Transaction tx);
 
     /** How many pictures a second the layer gets at most: what it asks the screen to refresh at. */
     static synchronized void frameRate(PanelView view, float hz) {
@@ -174,7 +198,7 @@ final class DisplayLink {
 
     private static native void setPacing(long periodNanos, long durationNanos, boolean drag);
 
-    private static native void setSurface(Surface surface, SurfaceControl parent);
+    private static native void setSurface(Surface surface, SurfaceControl parent, boolean companion);
     static native boolean handoff(int milliseconds);
 
     private static native void setDisplayP3(boolean p3);
@@ -188,6 +212,8 @@ final class DisplayLink {
     private static native long frameSizeNative();
 
     private static native boolean onScreenNative();
+
+    private static native float[] bakedColorNative();
 
     private static native boolean listeningNative(String path);
 

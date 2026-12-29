@@ -124,7 +124,7 @@ public final class VisionAppsActivity extends Activity {
     /** Files shared with Pision or opened with it. */
     private void shared(Intent intent) {
         if (intent == null || (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return;
-        ArrayList<Uri> files = InstallActivity.files(intent);
+        ArrayList<Uri> files = SharedFiles.files(intent);
         files.removeIf(u -> !"content".equals(u.getScheme()));
         if (files.isEmpty()) return;
         // Whoever handed them over is another app, and the page is open to all of them: so it is asked each time.

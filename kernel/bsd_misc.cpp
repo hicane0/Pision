@@ -18,13 +18,14 @@
 #include "darwin.h"
 #include "device_id.h"
 #include "fileport.h"
+#include "fsevents.h"
 #include "identity.h"
 #include "ipc.h"
 #include "kevent.h"
 #include "loader.h"
 #include "log.h"
-#include "memorystatus.h"
 #include "path.h"
+#include "persona.h"
 #include "mig.h"
 #include "proc.h"
 #include "shm.h"
@@ -187,7 +188,7 @@ PersonaTable* personas() {
       // kpersona_palloc when id 1000 already exists; containermanagerd validates queries by it.
       persona_fill(g_personas->info[0], 1000, 5 /*PERSONA_DEFAULT*/, 501,
                    "FEEDEEEE-DDDD-CCCC-BBBB-0000000001F5");
-      persona_fill(g_personas->info[1], 1001, 6 /*PERSONA_SYSTEM_PROXY*/, 0, "systemproxy");
+      persona_fill(g_personas->info[1], kPresetProxyPersona, 6 /*PERSONA_SYSTEM_PROXY*/, 0, "systemproxy");
       g_personas->n = 2;
       g_personas->next_id = 2;
       // A watch's launchd spawns nothing into a persona, and its daemons still ask for the
@@ -230,16 +231,19 @@ Sys fileport_makeport(int fd, uint64_t name_out) {
 Sys fileport_makefd(uint32_t name) {
   uint64_t key;
   if (ipc::kobject_of(name, &key) != mig::Kobj::kFileport) return Sys::fail(d::EINVAL_);
-  int fd = fileport::copy(key);
+  bool duplicated = false;
+  int fd = fileport::copy(key, &duplicated);
   if (fd < 0) {
     int error = errno;
     ILOG(kMissing, "fileport_makefd: %s", strerror(error));
     return Sys::fail(d::err(error));
   }
+  if (!duplicated) net_fd_received(fd);
+  fsevents::fd_received(fd);
   return Sys::ok(static_cast<uint64_t>(fd));
 }
 
-Sys persona_call(const uint64_t* a) {
+Sys persona_call(Ctx& c, const uint64_t* a) {
   // persona(operation, flags, kpersona_info* info, uid_t* id, size_t* idlen, char* path)
   uint32_t op = static_cast<uint32_t>(a[0]);
   PersonaTable* t = personas();
@@ -249,6 +253,17 @@ Sys persona_call(const uint64_t* a) {
   if (op == 6 && a[3] && !copy_in(&about, a[3], 4)) return Sys::fail(d::EFAULT_);
   if (op == 10 && a[3] && !copy_in(&about, a[3] + 20, 4)) return Sys::fail(d::EFAULT_);
   uint32_t current = proc::persona_of_pid(about);
+  // XNU current_persona_get_id(): GET (4) and INFO (5, id == 0) observe the calling
+  // thread's adopted voucher persona before falling back to the process persona, while
+  // PIDINFO (6, 10) always reports the target process's persona.
+  if (op == 4 || op == 5) {
+    ThreadHost* th = c.th ? c.th : self_thread();
+    uint64_t key = th ? __atomic_load_n(&th->thread_port_key, __ATOMIC_ACQUIRE) : 0;
+    if (!key && th && th->thread_port) key = ipc::kobject_key(th->thread_port, mig::Kobj::kThread);
+    uint32_t vp = proc::kNoPersona;
+    if (key && ipc::thread_voucher_persona_by_key(key, &vp) && vp != proc::kNoPersona)
+      current = vp;
+  }
   auto id_of_buf = [](const uint8_t* buf) { uint32_t v; memcpy(&v, buf + 4, 4); return v; };
   auto type_of_buf = [](const uint8_t* buf) { int32_t v; memcpy(&v, buf + 8, 4); return v; };
   switch (op) {
@@ -321,23 +336,47 @@ Sys persona_call(const uint64_t* a) {
       if (a[2] && !copy_out(a[2], snap, sizeof snap)) return Sys::fail(d::EFAULT_);
       return Sys::ok(0);
     }
-    case 7: case 9: {  // FIND (by name/uid in info), FIND_BY_TYPE (info->persona_type)
-      int32_t want_type = -1;
-      if (op == 9 && a[2] && !copy_in(&want_type, a[2] + 8, 4)) return Sys::fail(d::EFAULT_);
+    case 7: case 9: {  // FIND (by name/id/type in info), FIND_BY_TYPE (info->persona_type)
+      // XNU kpersona_find_syscall / persona_find_all: both ops pass kpersona_info v1 (344 bytes)
+      // and filter by every supplied criterion (non-empty name, persona_id != PERSONA_ID_NONE,
+      // persona_type in 1..PERSONA_TYPE_MAX). Always writes *idlen; returns ESRCH when 0 match.
+      if (!a[2] || !a[4]) return Sys::fail(d::EFAULT_);
       uint64_t cap = 0;
-      if (a[4] && !copy_in(&cap, a[4], 8)) return Sys::fail(d::EFAULT_);
-      uint32_t ids[64];
+      if (!copy_in(&cap, a[4], sizeof cap)) return Sys::fail(d::EFAULT_);
+      uint8_t in[344];
+      if (!copy_in(in, a[2], sizeof in)) return Sys::fail(d::EFAULT_);
+      uint32_t ver = 0, want_id = 0xffffffffu;
+      int32_t want_type = 0;
+      char want_name[256] = {};
+      memcpy(&ver, in, 4);
+      memcpy(&want_id, in + 4, 4);
+      memcpy(&want_type, in + 8, 4);
+      memcpy(want_name, in + 88, 255);
+      want_name[255] = '\0';
+      const bool by_name = want_name[0] != '\0';
+      const bool by_id = want_id != 0xffffffffu;
+      const bool by_type = want_type > 0 && want_type <= 8;
+      if ((ver != 1 && ver != 2) || (want_type != 0 && !by_type) || (!by_name && !by_id && !by_type)) {
+        uint64_t zero = 0;
+        (void)copy_out(a[4], &zero, sizeof zero);
+        return Sys::fail(d::EINVAL_);
+      }
+      uint32_t matched[64];
       uint64_t found = 0;
       {
         shm::Hold h(t->lock);
         for (int i = 0; i < t->n; ++i) {
-          if (op == 9 && type_of_buf(t->info[i]) != want_type) continue;
-          ids[found++] = id_of_buf(t->info[i]);
+          if (by_name && strncmp(reinterpret_cast<const char*>(t->info[i] + 88), want_name, 256) != 0)
+            continue;
+          if (by_id && id_of_buf(t->info[i]) != want_id) continue;
+          if (by_type && type_of_buf(t->info[i]) != want_type) continue;
+          matched[found++] = id_of_buf(t->info[i]);
         }
       }
-      uint64_t to_copy = found < cap ? found : cap;
-      if (a[3] && to_copy && !copy_out(a[3], ids, to_copy * 4)) return Sys::fail(d::EFAULT_);
-      if (a[4] && !copy_out(a[4], &found, 8)) return Sys::fail(d::EFAULT_);
+      if (!copy_out(a[4], &found, sizeof found)) return Sys::fail(d::EFAULT_);
+      if (found == 0) return Sys::fail(d::ESRCH_);
+      const uint64_t ncopy = found < cap ? found : cap;
+      if (ncopy && (!a[3] || !copy_out(a[3], matched, ncopy * 4))) return Sys::fail(d::EFAULT_);
       return Sys::ok(0);
     }
     default:
@@ -349,6 +388,15 @@ Sys persona_call(const uint64_t* a) {
 
 
 }  // namespace
+
+uint32_t received_persona(uint32_t sent) {
+  const uint32_t own = proc::self_persona();
+  if (own == sent) return sent;
+  PersonaTable* t = personas();
+  if (!t) return sent;
+  shm::Hold h(t->lock);
+  return persona_for_receiver(t->info, t->n, own, sent);
+}
 
 int32_t audit_auid_of(int32_t asid) {
   auto* t = audit_table();
@@ -409,124 +457,9 @@ bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
     }
     case B_memorystatus_control: {
       // (command, pid, flags, buffer, buffersize)
-      const uint32_t cmd = static_cast<uint32_t>(a[0]);
-      const int32_t pid = static_cast<int32_t>(a[1]);
-      const uint32_t flags = static_cast<uint32_t>(a[2]);
-      const uint64_t buffer = a[3], size = a[4];
-      const auto check_priv = [&]() -> bool {
-        if (proc::entitled({"com.apple.private.memorystatus"})) return true;
-        *out = Sys::fail(d::EPERM_);
-        return false;
-      };
-      const int32_t def_mb = static_cast<int32_t>(mig::task_limit_bytes() >> 20);
-      const int32_t mem_mb = static_cast<int32_t>(mig::memsize_bytes() >> 20);
-      switch (cmd) {
-        case memorystatus::kCmdGetPriorityList: {
-          if (pid > 0 && buffer && size == sizeof(memorystatus::PriorityEntry)) {
-            if (!check_priv()) return true;
-            memorystatus::State st{};
-            if (!proc::get_memorystatus(pid, &st)) { *out = Sys::fail(d::ESRCH_); return true; }
-            memorystatus::PriorityEntry entry{};
-            entry.pid = pid;
-            entry.priority = st.priority_set ? st.priority : 0;
-            entry.user_data = st.user_data;
-            entry.limit = memorystatus::resolve_stored_mb(st.active_mb, def_mb, mem_mb);
-            entry.state = 0;
-            *out = copy_out(buffer, &entry, sizeof entry) ? Sys::ok(sizeof entry) : Sys::fail(d::EFAULT_);
-            return true;
-          }
-          *out = Sys::ok(0);
-          return true;
-        }
-        case memorystatus::kCmdGetSnapshot:
-          *out = Sys::ok(0);
-          return true;
-        case memorystatus::kCmdSetPriorityProperties: {
-          if (!check_priv()) return true;
-          if (pid <= 0 || !buffer || size != sizeof(memorystatus::PriorityProperties)) {
-            *out = Sys::fail(d::EINVAL_);
-            return true;
-          }
-          memorystatus::PriorityProperties props{};
-          if (!copy_in(&props, buffer, sizeof props)) { *out = Sys::fail(d::EFAULT_); return true; }
-          const bool ok = proc::set_jetsam_priority(pid, props.priority, props.user_data);
-          ILOG(kTrap, "  memorystatus_control cmd 2 pid %d prio %d ok=%d", pid, props.priority, ok);
-          *out = ok ? Sys::ok(0) : Sys::fail(d::ESRCH_);
-          return true;
-        }
-        case memorystatus::kCmdSetHighWaterMark: {
-          if (!check_priv()) return true;
-          const int32_t mb = static_cast<int32_t>(flags);
-          if (pid <= 0 || buffer || size || mb < -1) { *out = Sys::fail(d::EINVAL_); return true; }
-          const bool ok = proc::set_memlimit(pid, mb, mb);
-          ILOG(kTrap, "  memorystatus_control cmd 6 pid %d hwm=%d ok=%d", pid, mb, ok);
-          *out = ok ? Sys::ok(0) : Sys::fail(d::ESRCH_);
-          return true;
-        }
-        case memorystatus::kCmdSetMemlimitProperties: {
-          if (!check_priv()) return true;
-          if (pid <= 0 || !buffer || (size != 16 && size != 24)) { *out = Sys::fail(d::EINVAL_); return true; }
-          memorystatus::MemlimitProperties props{};
-          if (!copy_in(&props, buffer, sizeof props)) { *out = Sys::fail(d::EFAULT_); return true; }
-          if (props.active_mb < -1 || props.inactive_mb < -1) { *out = Sys::fail(d::EINVAL_); return true; }
-          // Stored non-fatal: enforcement stays off because processes carry ikernel's own mappings.
-          const bool ok = proc::set_memlimit(pid, props.active_mb, props.inactive_mb);
-          ILOG(kTrap, "  memorystatus_control cmd 7 pid %d active=%d inactive=%d ok=%d", pid, props.active_mb,
-               props.inactive_mb, ok);
-          *out = ok ? Sys::ok(0) : Sys::fail(d::ESRCH_);
-          return true;
-        }
-        case memorystatus::kCmdGetMemlimitProperties:
-        case memorystatus::kCmdGetMemlimitExcess: {
-          // A process's limit, and how far it is above it. As XNU (bsd/kern/kern_memorystatus.c,
-          // memorystatus_control and its two commands; the layouts are bsd/sys/kern_memorystatus.h's):
-          // for root or the entitlement only (EPERM), then EINVAL for no pid, no buffer or a size
-          // that is not the answer's, ESRCH for no such process. Answers the per-process limits set
-          // by launchd/runningboardd (falling back to kern.max_task_pmem), with attributes 0
-          // (non-fatal) as nothing here ends a process for crossing its limit.
-          const bool excess = cmd == memorystatus::kCmdGetMemlimitExcess;
-          if (!check_priv()) return true;
-          if (pid == 0 || !buffer || (excess ? size != 8 || flags != 0 : size != 16 && size != 24)) {
-            *out = Sys::fail(d::EINVAL_);
-            return true;
-          }
-          const int32_t host = pid == proc::self_pid() ? 0 : pid > 0 ? proc::host_pid_of(pid) : -1;
-          memorystatus::State st{};
-          if (host < 0 || !proc::get_memorystatus(pid, &st)) { *out = Sys::fail(d::ESRCH_); return true; }
-          const int32_t act_mb = memorystatus::resolve_stored_mb(st.active_mb, def_mb, mem_mb);
-          const int32_t inact_mb = memorystatus::resolve_stored_mb(st.inactive_mb, def_mb, mem_mb);
-          bool ok;
-          if (excess) {
-            const uint64_t limit = static_cast<uint64_t>(inact_mb) << 20;
-            const uint64_t used = mig::task_footprint_bytes(host);
-            const uint64_t over = used > limit ? used - limit : 0;
-            ILOG(kTrap, "  memorystatus_control cmd 13 pid %d limit=%d MiB over=%llu", pid, inact_mb,
-                 static_cast<unsigned long long>(over));
-            ok = copy_out(buffer, &over, sizeof over);
-          } else {
-            const int32_t answer[6] = {act_mb, 0, inact_mb, 0, 0, 0};
-            ILOG(kTrap, "  memorystatus_control cmd 8 pid %d active=%d inactive=%d", pid, act_mb, inact_mb);
-            ok = copy_out(buffer, answer, size);
-          }
-          *out = ok ? Sys::ok(0) : Sys::fail(d::EFAULT_);
-          return true;
-        }
-        case memorystatus::kCmdConvertMemlimitMb: {
-          if (!check_priv()) return true;
-          const int32_t raw = static_cast<int32_t>(flags);
-          if (pid <= 0 || buffer || size || raw < -1) { *out = Sys::fail(d::EINVAL_); return true; }
-          memorystatus::State st{};
-          if (!proc::get_memorystatus(pid, &st)) { *out = Sys::fail(d::ESRCH_); return true; }
-          const int32_t mb = memorystatus::convert_xnu_mb(raw, def_mb, mem_mb);
-          ILOG(kTrap, "  memorystatus_control cmd 28 pid %d raw=%d -> %d MiB", pid, raw, mb);
-          *out = Sys::ok(static_cast<uint64_t>(mb));
-          return true;
-        }
-        default:
-          ILOG(kTrap, "  memorystatus_control cmd %u pid %d", cmd, pid);
-          *out = Sys::ok(0);
-          return true;
-      }
+      *out = proc::memorystatus_control(static_cast<uint32_t>(a[0]), static_cast<int32_t>(a[1]),
+                                        static_cast<uint32_t>(a[2]), a[3], a[4]);
+      return true;
     }
     case B_memorystatus_get_level:
       if (a[0]) {
@@ -879,7 +812,7 @@ bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       return true;
     }
     case B_persona:
-      *out = persona_call(a);
+      *out = persona_call(c, a);
       return true;
     case B_fileport_makeport:
       *out = fileport_makeport(static_cast<int>(a[0]), a[1]);

@@ -52,6 +52,7 @@ struct Host {
   uint32_t surface_reads_said_ = 0;
   int surface_read_wait_ms_ = 500;
   bool still_runs(uint64_t, uint64_t) { return !completed; }
+  bool finished_alone(uint64_t, uint64_t) { return false; }
   struct Waiters {
     Host* host;
     void wait_until(std::unique_lock<TrackedMutex>& lock, uint64_t, uint64_t,

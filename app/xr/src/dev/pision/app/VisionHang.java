@@ -43,7 +43,7 @@ final class VisionHang {
                 : "for 10 s of being worn, or 30 soon after a start, no picture came (its compositor does not answer)");
         // Not a hang of visionOS's, and no restart helps: its pictures cannot reach the app.
         if (!DisplayLink.listen()) {
-            Kernel.shutdown();
+            Kernel.shutdown(app);
             failed.run();
             return;
         }

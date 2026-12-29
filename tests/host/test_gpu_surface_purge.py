@@ -142,6 +142,7 @@ class SurfacePurge(unittest.TestCase):
         stop = SOURCE.index('    for (auto& [id, c] : clients_)', start)
         dump = SOURCE[start:stop].replace('std::mutex', 'Lock')
         dump = dump.replace('for (const auto&', 'for ([[maybe_unused]] const auto&')
+        dump = dump.replace('uint64_t total_pool', '[[maybe_unused]] uint64_t total_pool')
         result = self.compile_and_run(r"""
 #include <cassert>
 #include <map>
@@ -158,6 +159,9 @@ struct Host {
   struct Event { int exported, display_obj; };
   std::map<int, Event> events_;
   std::map<int,int> waiters_, presents_, surfaces_;
+  struct Piece { unsigned long length; };
+  Lock pool_lock_{false, &lock_};
+  std::map<int, Piece> pool_pieces_;
 """ + dump + r"""
     assert(lock_.held && "the client list is still protected");
   }

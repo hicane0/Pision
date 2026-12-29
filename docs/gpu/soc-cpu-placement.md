@@ -201,7 +201,7 @@ priority would otherwise spend the lines the affinity's refusal needs.
 
 Read them with the frames a second the display logs
 (`the display: N frames to the app in 1.00 s`), the way
-[Frame rate on PowerVR C-Series](https://github.com/tiann/iDroid/blob/f24c02b3/docs/gpu/powervr.md) does: the same phone, the same temperature, two
+[Frame rate on PowerVR C-Series](https://github.com/tiann/iDroid/blob/4303b0f1/docs/gpu/powervr.md) does: the same phone, the same temperature, two
 runs alternating.
 
 A log with no `the CPU placement:` line at all is a host whose build predates this reading, and

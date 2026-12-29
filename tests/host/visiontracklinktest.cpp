@@ -25,6 +25,10 @@
 
 namespace idroid {
 namespace identity { bool mac() { return false; } }
+namespace proc {
+void set_panel_visible(bool) {}
+void notify_panel_resume(pid_t) {}
+}  // namespace proc
 uint32_t g_log_mask = 0;
 void logf(const char*, ...) {}
 [[noreturn]] void fatal(const char* what, ...) {

@@ -138,7 +138,7 @@ PICO Space Pro 和 Vision Pro 都使用 arm64 处理器，visionOS 的程序可�
 
 ## 致谢
 
-- [iDroid](https://github.com/tiann/iDroid)：Pision 的内核、固件处理和 Android 应用都来自它，0.1.0 基于 iDroid 0.12.0 及其后的 67 个提交。
+- [iDroid](https://github.com/tiann/iDroid)：Pision 的内核、固件处理和 Android 应用都来自它，0.2.0 基于 iDroid 0.13.0。
 - [reims-vgpu](https://github.com/steelbrain/reims-vgpu)、metal2vulkan、Mesa、libadrenotools、LZFSE、liblzraven-rs、OpenXR loader，以及 blacktop 的固件工具。
 
 ## 许可证

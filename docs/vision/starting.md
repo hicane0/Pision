@@ -8,6 +8,7 @@
 1. PICO's guardian holds `XrActivity` until the headset is worn, tracked and has a boundary. Until then nothing of Pision runs.
 2. The app brings the root up to its own version: `GuestFiles.install` runs `fwprep job` (patches, the list of jobs, preferences) and
    `fwprep registry`. A root that is current is not written to.
+   The app also sets visionOS's time zone to the headset's.
 3. `gpu-host` starts, then `libikernel.so` with `launchd` as process 1.
 4. `backboardd` makes RealityKit's render server, `SurfBoard`, the shell, waits for it, and `RealityLauncher` draws the Home View.
 5. ikernel sees the first picture that shows something and writes `/private/var/idroid/home-ready` (`kernel/vision_picture.cpp`).

@@ -113,10 +113,25 @@ public final class XrActivity extends Activity implements PanelLink.Listener, Xr
         // visionOS shut down: it is off, and this closes; the next opening starts it. A restart it asked for itself: the
         // host shows the start picture until it is there again.
         final Context app = getApplicationContext();
-        end = restart -> {
-            if (!restart) main.post(this::finishAndRemoveTask);
-            else if (Kernel.needsSetup(app)) main.post(this::openSetup);  // Android's limit is on again
-            else if (!DisplayLink.listen() || Kernel.boot(app) != Kernel.State.RUNNING) didNotStart();
+        end = new Kernel.EndListener() {
+            @Override
+            public void onEnd(boolean restart) {
+                if (!restart) main.post(XrActivity.this::finishAndRemoveTask);
+                else if (Kernel.needsSetup(app)) main.post(XrActivity.this::openSetup);  // Android's limit is on again
+                else if (!DisplayLink.listen() || Kernel.boot(app) != Kernel.State.RUNNING) didNotStart();
+            }
+
+            /**
+             * visionOS itself ended: endedForGood says so during a start, and later it is started again as one that
+             * hangs (VisionHang). Only where gpu-host ended again right after a restart is it off for good.
+             */
+            @Override
+            public void onFailure(boolean ran, boolean phantom, String why) {
+                Kernel.DisplayFailure gpu = Kernel.displayFailure();
+                if (gpu == null) return;
+                gpu.leave(false);
+                main.post(() -> leave(getString(R.string.failed_gpu)));
+            }
         };
         Kernel.onEnd = end;
         BatteryLink.start(this);  // the headset's battery is visionOS's
@@ -314,7 +329,7 @@ public final class XrActivity extends Activity implements PanelLink.Listener, Xr
                     main.post(watchHome);
                     return;
                 }
-                Kernel.shutdown();
+                Kernel.shutdown(this);
             }
             main.post(() -> leave(why));
         }, "xr-ended").start();
@@ -335,7 +350,7 @@ public final class XrActivity extends Activity implements PanelLink.Listener, Xr
                     main.post(watchHome);
                     return;
                 }
-                Kernel.shutdown();
+                Kernel.shutdown(this);
             }
             main.post(() -> leave(getString(R.string.failed_slow)));
         }, "xr-slow").start();

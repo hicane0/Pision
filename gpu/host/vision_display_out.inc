@@ -33,7 +33,7 @@
   }
 
   // The frame's packet, with its fence (-1: none), which stays the caller's.
-  bool send_frame_locked(const DisplayPacket& p, int fence) {
+  bool send_packet_locked(const DisplayPacket& p, int fence) {
     iovec iov = {const_cast<DisplayPacket*>(&p), sizeof p};
     msghdr msg = {};
     msg.msg_iov = &iov;
@@ -61,7 +61,7 @@
       if (direct_) snprintf(direct, sizeof direct, ", %u into its own images", into_app_);
       say_("the display: %u frames to the app in %.2f s%s (%u presents asked, %u released, %u dropped, %u waits "
           "for release, %zu held, at most %zu of %d)",
-          frames_, t - since_, direct, presented_, released_, dropped_, waited_, held_.size(), most_held_, images_);
+          frames_, t - since_, direct, presented_, released_, dropped_, waited_, held_.size() + held_ahb_.size(), most_held_, images_);
       reset_counts_locked(t);
     }
   }
@@ -78,9 +78,9 @@
       // Such an app shows the frames itself, and neither tells of the glass nor keeps a frame's time.
       const uint32_t seq = ++seq_;
       ok = send_ahead_locked(seq, swap, not_before_ns, sure) &&
-           send_frame_locked({kDisplayImageFrame, set, index, seq,
-                              (fence >= 0 ? kDisplayAcquireFence : 0u) | kDisplayTakesImages},
-                             fence);
+           send_packet_locked({kDisplayImageFrame, set, index, seq,
+                               (fence >= 0 ? kDisplayAcquireFence : 0u) | kDisplayTakesImages},
+                              fence);
       if (ok) {
         direct_->sent(seq, 1);
         if (swap) shown_locked({swap, 0, 0});

@@ -24,7 +24,8 @@ bool thread_gone(uint64_t who) {
 
 Claim claim(Surface& s) {  // g->lock held
   s.emptier = (static_cast<uint64_t>(getpid()) << 32) | static_cast<uint32_t>(gettid());
-  take(s);
+  ++s.refs;
+  count_holder(s, 1);
   return {s.id, s.in_ram, s.ram_at, s.ram_len};
 }
 
@@ -53,7 +54,7 @@ bool empty(const Claim& c, gpu::Purged* back) {
       if (done) s->purge.now = purgeable::kEmpty;
     }
   }
-  drop_global(c.id);
+  drop_global(c.id, true);
   return done;
 }
 
@@ -236,7 +237,8 @@ bool token_for_export(uint32_t id) {
       shm::Hold h(g->lock);
       Surface* s = find(id);
       if (!s) return false;
-      take(*s);
+      ++s->refs;
+      count_holder(*s, 1);
       s->names_texture = true;
     }
     ++l.refs;

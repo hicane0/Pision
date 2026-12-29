@@ -34,7 +34,7 @@ same thing as adb's shell user, for development.
 | --- | --- |
 | `gpu/patches/` | this tree's changes to the upstream sources, each against one commit, a series of patches for each, one change a patch: `reims-vgpu/` (the library's Android port, its Android window, the bundle's iOS changes), `metal2vulkan/` (driver workarounds, the floor's optional features, the XR10 blends), and `mesa/` (Android gralloc modifier import for Turnip). `reims-vgpu/prepare.sh` runs `android-as-linux.py`, the mechanical first step of the port, on the pinned commit before the series: the patches hold only what was written by hand ([The patches](#the-patches)) |
 | `gpu/sources.lock` | the upstream sources and the commit of each this tree is made against |
-| `gpu/host/` | `gpu-host`, `vulkan_shim.c` for `--driver` (Mesa's Turnip or PanVK through libadrenotools, [docs/gpu/adreno-740-turnip.md](https://github.com/tiann/iDroid/blob/f24c02b3/docs/gpu/adreno-740-turnip.md), [docs/gpu/mali-panvk.md](https://github.com/tiann/iDroid/blob/f24c02b3/docs/gpu/mali-panvk.md)), `vulkan_adapt.c` for `--adapt` (Vulkan 1.1 and 1.2) and, for Pision, `vulkan_direct.c` for `--direct` (pictures drawn into the OpenXR host's own images, [docs/vision/frames.md](../docs/vision/frames.md), "Drawn into PICO's images") |
+| `gpu/host/` | `gpu-host`, `vulkan_shim.c` for `--driver` (Mesa's Turnip or PanVK through libadrenotools, [docs/gpu/adreno-740-turnip.md](https://github.com/tiann/iDroid/blob/4303b0f1/docs/gpu/adreno-740-turnip.md), [docs/gpu/mali-panvk.md](https://github.com/tiann/iDroid/blob/4303b0f1/docs/gpu/mali-panvk.md)), `vulkan_adapt.c` for `--adapt` (Vulkan 1.1 and 1.2) and, for Pision, `vulkan_direct.c` for `--direct` (pictures drawn into the OpenXR host's own images, [docs/vision/frames.md](../docs/vision/frames.md), "Drawn into PICO's images") |
 | `gpu/bundle/compat/` | what the iOS SDK lacks for the bundle's build: a few headers, and the link stub of the private IOGPU framework; `watch/`: two constants of Metal that watchOS's does not export, for the watch's bundle (the same objects linked once more and marked as watchOS's, `build/gpu/bundle-watch`, which `build-apk.sh` packs as `assets/gpu-watch`) |
 | `gpu/record/` | `record-device.c` writes what a driver reads of a device before it opens a context; `adreno840.igdv` is that record of an Adreno 840 (ikernel `--gpu-record FILE` answers the bundle from it with no host: a device object and nothing drawn) |
 | `gpu/tests/` | tests run on the device |
@@ -115,9 +115,9 @@ Adreno 6xx and 7xx and PanVK for ARM Mali's kbase, with libadrenotools' hooks an
 package, system or driver mode changes, Auto tries the device's own driver first; a usable system driver
 keeps drawing, and a bundled driver is the fallback. A chosen bundled driver is tried first.
 Turnip is preferred on the SoCs that need it (the Adreno 740's case,
-[docs/gpu/adreno-740-turnip.md](https://github.com/tiann/iDroid/blob/f24c02b3/docs/gpu/adreno-740-turnip.md)), and in Auto PanVK is
+[docs/gpu/adreno-740-turnip.md](https://github.com/tiann/iDroid/blob/4303b0f1/docs/gpu/adreno-740-turnip.md)), and in Auto PanVK is
 considered only on Mali's kbase
-([docs/gpu/mali-panvk.md](https://github.com/tiann/iDroid/blob/f24c02b3/docs/gpu/mali-panvk.md)). The host is started with `--driver`
+([docs/gpu/mali-panvk.md](https://github.com/tiann/iDroid/blob/4303b0f1/docs/gpu/mali-panvk.md)). The host is started with `--driver`
 on the package's library directory. `files/gpu-driver` keeps which driver the last host took
 a device with (and an optional third line, `adapt` or `small`, when the winning attempt used
 a reduced mode after a capability refusal), tried first at the next boot while the package,
@@ -131,7 +131,7 @@ newer. `TURNIP=FILE` takes a `libvulkan_freedreno.so` built elsewhere, with
 `TURNIP_NOTICES=FILE`, its notices (its Mesa, and the copyright notices and terms of what is
 built into it); `PANVK=FILE` takes a `libvulkan_panfrost.so` with `PANVK_NOTICES=FILE`;
 `PANVK=none` leaves PanVK out (Turnip and the shim only), for hosts without PanVK's Linux
-toolchain ([docs/gpu/mali-panvk.md](https://github.com/tiann/iDroid/blob/f24c02b3/docs/gpu/mali-panvk.md)).
+toolchain ([docs/gpu/mali-panvk.md](https://github.com/tiann/iDroid/blob/4303b0f1/docs/gpu/mali-panvk.md)).
 
 If the host fails to start, the guide checks the GPU again without a display.
 A successful check lets the user retry the boot. If every driver attempt reports
@@ -432,7 +432,7 @@ intervals that can overlap the start and end of the run.
 
 Without root, `gpu-host`'s log counts the frames the window sent to the app's layer each second
 (`the display: N frames to the app`), and `adb shell input swipe` drags
-([docs/gpu/powervr.md](https://github.com/tiann/iDroid/blob/f24c02b3/docs/gpu/powervr.md) says how, on the Pixel 11 Pro).
+([docs/gpu/powervr.md](https://github.com/tiann/iDroid/blob/4303b0f1/docs/gpu/powervr.md) says how, on the Pixel 11 Pro).
 
 `gpu-host -v` (the default) logs once a second per client its calls and the GPU's time,
 and each second's frames from the compositor's swap to the window's picture (the frame hint);
@@ -639,7 +639,7 @@ time, and the earliest swap it may be of is reported with none, in its frame's t
 ## Things to know
 
 - The frames go to the app's layer only while the app is in front; while the app is
-  connected in the background, presents are paced to about 2 per second and the panel
+  connected in the background, presents are paced to about 10 per second and the panel
   link gets those copied pictures (with no app connected they fall back to the panel link
   at full rate). `adb install` ends the app and moves the
   package, and with it the relay; the host starts the relay anew from where the package
@@ -657,12 +657,16 @@ time, and the earliest swap it may be of is reported with none, in its frame's t
 The attachment feedback loop requires `VK_EXT_attachment_feedback_loop_layout`,
 `VK_EXT_attachment_feedback_loop_dynamic_state` and `VK_KHR_dynamic_rendering_local_read`
 with their respective features. A draw enables the loop for colour only when it
-reads through it. Tile-image reads also require `VK_EXT_shader_tile_image` with
-colour reads and accelerated coherent access.
+reads through it. Coherent tile-image reads require `VK_EXT_shader_tile_image` with
+`shaderTileImageColorReadAccess` and `shaderTileImageCoherentReadAccelerated`; they
+use dynamic rendering with or without the attachment feedback loop, falling back to
+the feedback loop (where present) or shadow copies for arbitrary-UV and out-of-range
+reads.
 
-Without the loop (as on the Adreno 840 and Mali-G715), `metal2vulkan` uses a Vulkan
-render pass object. When the colour attachments support input usage, Metal's framebuffer
-fetch (`[[color(n)]]`) reads the current pixel with `subpassLoad` in `GENERAL` layout.
+Without either the feedback loop or coherent tile-image reads (as on the Adreno 840
+and Mali-G715), `metal2vulkan` uses a Vulkan render pass object. When the colour
+attachments support input usage, Metal's framebuffer fetch (`[[color(n)]]`) reads the
+current pixel with `subpassLoad` in `GENERAL` layout.
 
 Four changes to `metal2vulkan` brought the App Library comparison against
 the copy-form reference from about 73,662 differing pixels to zero.

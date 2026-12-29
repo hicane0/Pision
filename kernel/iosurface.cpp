@@ -28,7 +28,9 @@
 #include "log.h"
 #include "memobj.h"
 #include "path.h"
+#include "proc.h"
 #include "shm.h"
+#include "trap.h"
 #include "vm.h"
 
 // Pision: what our parts need (vision_iosurface.inc, and the fields and calls of ours below).
@@ -58,7 +60,7 @@ constexpr uint64_t kStRegistryId = 0x0, kStSeed = 0xc, kStUseCount = 0x18,
 // asked to work on the surface in place, so its CPU locks go to the GPU's host.
 constexpr uint64_t kStOnGpu = kStatePage - 8;
 
-// A registration the host was asked for and has not answered, or whose reply was lost. Several
+// Allocated only if a submitted registration loses its reply. Several
 // processes can register the same surface on different clients.
 struct Registration {
   uint64_t client;
@@ -93,6 +95,10 @@ struct KvStripe {
 };
 static_assert(sizeof(KvStripe) == 64);
 
+// The processes counted as holders of one surface. The references of one more are not counted,
+// and stay behind if it ends without giving them back.
+constexpr int kHolders = 8;
+
 struct Table {
   shm::Lock lock;
   uint32_t next_id;
@@ -104,26 +110,16 @@ struct Table {
   uint32_t cursor;
   std::atomic<uint64_t> retiring[kMaxSurfaces / 64];
   KvStripe kv_locks[kKvLockStripes];
-  uint32_t held_total[ipc::kMaxTasks];  // the references of each task on all surfaces (g_held)
+  // Whose references `refs` counts, for a process that ends with some: guest pid << 32 | how many
+  // (guest pids are not used again), 0 for a free cell. A process's cells change under the lock,
+  // by it alone while it lives, and never say more than it has. The references of ports, of
+  // a request to the GPU's host and of keep() are in `refs` only.
+  std::atomic<uint64_t> holders[kMaxSurfaces][kHolders];
+  uint32_t slots_used;  // one past the highest slot that ever had a surface
+  bool uncounted;       // a surface had a holder more than cells, which the log says once
 };
 
 Table* g;
-
-// How many of a surface's references each task has, by its place in the table (g->lock held), so
-// that they go with the process: XNU ends an IOSurfaceRoot client with its task, which lets go of
-// all it had, while a process that exits or is killed here says nothing itself. A port's reference
-// is no task's. An allocation apart from the table, whose pages only tasks with surfaces touch:
-// Table::held_total says which those are.
-struct Held {
-  uint32_t refs[kMaxSurfaces];
-};
-Held* g_held;  // [ipc::kMaxTasks]
-
-// The calling process's place in g_held, -1 in one that is no task.
-int task_here() {
-  const int task = ipc::current_task();
-  return task >= 0 && task < ipc::kMaxTasks ? task : -1;
-}
 
 // This process's mappings (g_local_lock: its threads make and drop them at the same time,
 // the one that shows the display's swaps among them).
@@ -135,6 +131,7 @@ struct Local {
   bool in_ram;
   uint64_t ram_at;
   uint32_t writers = 0;  // outstanding write locks taken through this mapping
+  int requests = 0;  // how many of refs are pages_for_gpu's, which are no holder's
 };
 struct OrphanMapping {
   uint64_t addr, len;
@@ -143,16 +140,11 @@ std::mutex g_local_lock;
 std::vector<Local> g_local;
 std::vector<OrphanMapping> g_fork_orphans;
 
+// A fork's child has none of its parent's references, so it keeps no mapping either: a surface
+// can go while the child runs, and its memory to another.
 void collect_fork_orphans_locked() {
-  for (size_t i = g_local.size(); i > 0; --i) {
-    Local& l = g_local[i - 1];
-    l.busy = 0;
-    l.writers = 0;
-    if (l.refs <= 0) {
-      g_fork_orphans.push_back({l.addr, l.len});
-      g_local.erase(g_local.begin() + static_cast<long>(i - 1));
-    }
-  }
+  for (const Local& l : g_local) g_fork_orphans.push_back({l.addr, l.len});
+  g_local.clear();
 }
 
 void file_of(uint32_t id, char* out, size_t cap) {
@@ -526,15 +518,6 @@ Surface* find(uint32_t id) {
   return nullptr;
 }
 
-// One more reference of this process's (g->lock held).
-void take(Surface& s) {
-  ++s.refs;
-  if (const int task = task_here(); task >= 0) {
-    ++g_held[task].refs[&s - g->s];
-    ++g->held_total[task];
-  }
-}
-
 // Room for `len` bytes in the surface RAM of `size` bytes, among the surfaces there (g->lock
 // held): the lowest that fits, whole pages. False where none does.
 bool ram_room(uint64_t len, uint64_t size, uint64_t* at) {
@@ -560,6 +543,35 @@ bool local(uint32_t id, Local* out) {
   for (auto& l : g_local)
     if (l.id == id && l.refs > 0) { *out = l; return true; }
   return false;
+}
+
+// Counts one of s.refs as this process's (change 1), or no longer (-1), under g->lock. A process
+// killed on the way may leave a reference behind, but no count of one it does not have: so this
+// comes after adding to refs and before taking from it, and the fences hold the compiler to that.
+void count_holder(const Surface& s, int change) {
+  std::atomic_signal_fence(std::memory_order_seq_cst);
+  const uint64_t me = static_cast<uint64_t>(proc::self_pid());
+  std::atomic<uint64_t>* cell = nullptr;
+  uint32_t held = 0;
+  for (auto& h : g->holders[&s - g->s]) {
+    const uint64_t v = h.load(std::memory_order_relaxed);
+    if (v >> 32 == me) {
+      cell = &h;
+      held = static_cast<uint32_t>(v);
+      break;
+    }
+    if (!v && !cell) cell = &h;
+  }
+  if (cell && (held || change > 0)) {
+    held += change;
+    cell->store(held ? me << 32 | held : 0, std::memory_order_relaxed);
+  }
+  std::atomic_signal_fence(std::memory_order_seq_cst);
+  if (!cell && change > 0 && !g->uncounted) {
+    g->uncounted = true;
+    logf("ikernel: IOSurface %u has more than %d processes: pid %d leaves it behind if it is killed", s.id,
+         kHolders, static_cast<int>(me));
+  }
 }
 
 uint64_t align(uint64_t v, uint64_t a) { return (v + a - 1) / a * a; }
@@ -759,11 +771,16 @@ bool attach(uint32_t id, uint64_t alloc_size, bool create, Local* out, bool in_r
   return true;
 }
 
-bool detach(uint32_t id) {
+// Lets go of one reference to the mapping. A request's (pages_for_gpu) goes once: where the guest
+// let go too often and took it, registration_done finds none, and takes no other's.
+bool detach(uint32_t id, bool request = false) {
   std::lock_guard<std::mutex> hold(g_local_lock);
   for (size_t i = 0; i < g_local.size(); ++i) {
-    if (g_local[i].id != id || g_local[i].refs <= 0) continue;
-    if (--g_local[i].refs > 0 || g_local[i].busy > 0) return true;
+    Local& l = g_local[i];
+    if (l.id != id || (request ? l.requests : l.refs) <= 0) continue;
+    --l.refs;
+    if (request || l.refs < l.requests) --l.requests;
+    if (l.refs > 0 || l.busy > 0) return true;
     vm::release(g_local[i].addr, g_local[i].len);
     g_local.erase(g_local.begin() + static_cast<long>(i));
     return true;
@@ -795,6 +812,15 @@ void unpin_local(uint32_t id) {
       vm::release(g_local[i].addr, g_local[i].len);
       g_local.erase(g_local.begin() + static_cast<long>(i));
     }
+    return;
+  }
+}
+
+void undo_lock_write(uint32_t id) {
+  std::lock_guard<std::mutex> hold(g_local_lock);
+  for (auto& l : g_local) {
+    if (l.id != id) continue;
+    if (l.writers) --l.writers;
     return;
   }
 }
@@ -910,65 +936,46 @@ void retire_surfaces(int fd, bool polling, uint32_t released_gpu = 0) {
   }
 }
 
-// What is left to do for a surface that lost its last reference, once g->lock is free.
-struct Gone {
-  uint32_t id;
-  bool in_ram, on_gpu, names_texture;
-};
-
-// Takes `n` references from a surface (g->lock held). True where they were the last: `gone` says
-// what finish() needs then.
-bool lower(Surface& s, uint32_t n, Gone* gone) {
-  if (s.refs > static_cast<int64_t>(n)) {
-    s.refs -= static_cast<int32_t>(n);
-    return false;
-  }
-  *gone = {s.id, s.in_ram, s.on_gpu, s.names_texture};
-  if (s.in_ram) {
-    // Publish before trying to open the backing fd. The last port can
-    // be dropped by a process without any local mapping or spare fd.
-    const size_t slot = &s - g->s;
-    g->retiring[slot / 64].fetch_or(uint64_t{1} << (slot % 64), std::memory_order_relaxed);
-    s.refs = 0;
-  } else s.used = false;
-  return true;
-}
-
-void unlink_files(const Gone& gone) {
-  if (gone.names_texture) gpu::texture_unname(gone.id);
-  char f[path::kMax + 64];
-  kv_file_of(gone.id, f, sizeof f);
-  unlink(f);
-  if (gone.in_ram) return;
-  file_of(gone.id, f, sizeof f);
-  unlink(f);
-}
-
-void retire_one(const Gone& gone) {
-  unlink_files(gone);
-  if (!gone.in_ram) return;
-  int fd = -1;
-  uint64_t ram_size = 0;
-  bool polling = false;
-  if (gpu::surface_ram(&fd, &ram_size, &polling)) retire_surfaces(fd, polling, gone.on_gpu ? gone.id : 0);
-}
-
-// Lets go of one reference of this process's.
-void drop_global(uint32_t id) {
-  Gone gone;
+// Lets go of one reference; `counted`: one that count_holder counted.
+void drop_global(uint32_t id, bool counted = false) {
+  bool gone = false, in_ram = false, names_texture = false;
+  uint32_t released_gpu = 0;
   {
     shm::Hold h(g->lock);
     Surface* s = find(id);
-    if (!s) return;
-    if (const int task = task_here(); task >= 0) {
-      // A fork's child has its parent's mappings, and no reference for them.
-      if (!g->held_total[task] || !g_held[task].refs[s - g->s]) return;
-      --g_held[task].refs[s - g->s];
-      --g->held_total[task];
+    if (s && counted) count_holder(*s, -1);
+    if (s && s->refs > 1) --s->refs;
+    else if (s) {
+      gone = true;
+      in_ram = s->in_ram;
+      names_texture = s->names_texture;  // Pision
+      if (in_ram) {
+        // Publish before trying to open the backing fd. The last port can
+        // be dropped by a process without any local mapping or spare fd.
+        if (s->on_gpu) released_gpu = id;
+        const size_t slot = s - g->s;
+        g->retiring[slot / 64].fetch_or(uint64_t{1} << (slot % 64), std::memory_order_relaxed);
+        s->refs = 0;
+      } else s->used = false;
     }
-    if (!lower(*s, 1, &gone)) return;
   }
-  retire_one(gone);
+  if (!gone) return;
+  if (names_texture) gpu::texture_unname(id);  // Pision
+  {
+    char aux[path::kMax + 64];
+    kv_file_of(id, aux, sizeof aux);
+    unlink(aux);
+  }
+  if (!in_ram) {
+    char f[path::kMax + 64];
+    file_of(id, f, sizeof f);
+    unlink(f);
+    return;
+  }
+  int fd = -1;
+  uint64_t ram_size = 0;
+  bool polling = false;
+  if (gpu::surface_ram(&fd, &ram_size, &polling)) retire_surfaces(fd, polling, released_gpu);
 }
 
 // The create/lookup reply ("lock result"): 0x88 bytes, then one 0x98-byte record per
@@ -1073,7 +1080,8 @@ struct SurfacePin {
       shm::Hold h(g->lock);
       Surface* s = find(id);
       if (s) {
-        take(*s);
+        s->refs++;
+        count_holder(*s, 1);
         pinned = true;
         in_ram = s->in_ram;
         ram_at = s->ram_at;
@@ -1093,7 +1101,7 @@ struct SurfacePin {
   ~SurfacePin() {
     if (local_pinned) unpin_local(id);
     else if (temp_state) munmap(temp_state, kStatePage);
-    if (pinned) drop_global(id);
+    if (pinned) drop_global(id, true);
   }
 
   // Callers check state_addr != 0 before updating or reading attachment metadata.
@@ -1122,12 +1130,13 @@ int32_t lookup(uint32_t id, std::vector<uint8_t>& out) {
     shm::Hold h(g->lock);
     Surface* s = find(id);
     if (!s) return kIOReturnNotFound;
-    take(*s);
+    s->refs++;
+    count_holder(*s, 1);
     p = s->p;
     in_ram = s->in_ram, ram_at = s->ram_at;
   }
   Local l;
-  if (!attach(id, p.alloc_size, false, &l, in_ram, ram_at)) { drop_global(id); return kIOReturnNoMemory; }
+  if (!attach(id, p.alloc_size, false, &l, in_ram, ram_at)) { drop_global(id, true); return kIOReturnNoMemory; }
   reply(p, id, l, out);
   return 0;
 }
@@ -1318,50 +1327,31 @@ bool layout(Props& p) {
   return true;
 }
 
-void port_gone(uint32_t id) {
-  Gone gone;
-  {
-    shm::Hold h(g->lock);
-    Surface* s = find(id);
-    if (!s || !lower(*s, 1, &gone)) return;
-  }
-  retire_one(gone);
-}
+void port_gone(uint32_t id) { drop_global(id); }
 
-void task_gone(int task) {
-  if (!g_held || task < 0 || task >= ipc::kMaxTasks) return;
-  std::vector<Gone> all;
-  {
-    shm::Hold h(g->lock);
-    uint32_t& total = g->held_total[task];
-    for (int i = 0; i < kMaxSurfaces && total; ++i) {
-      const uint32_t n = g_held[task].refs[i];
-      if (!n) continue;
-      g_held[task].refs[i] = 0;
-      total -= std::min(n, total);
-      Gone gone;
-      if (lower(g->s[i], n, &gone)) all.push_back(gone);
+void process_gone(int32_t pid) {
+  if (!g) return;
+  const uint32_t slots = __atomic_load_n(&g->slots_used, __ATOMIC_RELAXED);
+  for (uint32_t i = 0; i < slots; ++i)
+    for (auto& cell : g->holders[i]) {
+      // Looked for without the lock, and again under it: a free cell can be another process's.
+      if (static_cast<int32_t>(cell.load(std::memory_order_relaxed) >> 32) != pid) continue;
+      uint32_t id;
+      {
+        shm::Hold h(g->lock);
+        const uint64_t v = cell.load(std::memory_order_relaxed);
+        const uint32_t held = static_cast<uint32_t>(v);
+        if (static_cast<int32_t>(v >> 32) != pid || !held) continue;
+        cell.store(0, std::memory_order_relaxed);
+        g->s[i].refs -= static_cast<int32_t>(held) - 1;
+        id = g->s[i].id;
+      }
+      drop_global(id);  // the last of them, as any release
     }
-  }
-  size_t in_ram = 0;
-  for (const Gone& gone : all) {
-    unlink_files(gone);
-    in_ram += gone.in_ram;
-  }
-  if (!in_ram) return;
-  // Those the GPU still works on stay published, and a later create or drop asks for them again.
-  // An older host is asked for one surface at a time and may take seconds for each, which is too
-  // long for the process that collects the dead: its surfaces of the GPU's stay.
-  int fd = -1;
-  uint64_t ram_size = 0;
-  bool polling = false;
-  if (!gpu::surface_ram(&fd, &ram_size, &polling)) return;
-  for (size_t asked = 0; asked < in_ram; asked += gpulink::kScalars) retire_surfaces(fd, polling);
 }
 
 void init() {
   if (!g) g = shm::make<Table>();
-  if (!g_held) g_held = shm::make<Held>(ipc::kMaxTasks);
   g->next_id = 1;
 }
 
@@ -1374,19 +1364,16 @@ static std::atomic<uint32_t> g_fallbacks_logged{0};
 void reset() {
   eventwatch::reset();
   new (&g_local_lock) std::mutex();
-  task_gone(ipc::current_task());
   g_local.clear();
   g_fork_orphans.clear();
   g_fails_logged = 0;
   g_fallbacks_logged = 0;
+  process_gone(proc::self_pid());
 }
 
 void before_fork() {
   g_local_lock.lock();
-  size_t orphans = 0;
-  for (const auto& l : g_local)
-    if (l.refs <= 0) ++orphans;
-  if (orphans > 0) g_fork_orphans.reserve(g_fork_orphans.size() + orphans);
+  g_fork_orphans.reserve(g_fork_orphans.size() + g_local.size());
 }
 
 void after_fork(bool child) {
@@ -1536,8 +1523,9 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
             if (retiring(s)) unlist(&s - g->s);
             id = g->next_id++;
             if (!id) id = g->next_id++;
-            s = {true, id, 0, p, in_ram, false, ram_at, ram_len};
-            take(s);
+            s = {true, id, 1, p, in_ram, false, ram_at, ram_len};
+            g->slots_used = std::max(g->slots_used, static_cast<uint32_t>(&s - g->s) + 1);
+            count_holder(s, 1);
             break;
           }
       }
@@ -1547,7 +1535,7 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
       }
       Local l;
       if (!attach(id, p.alloc_size, true, &l, in_ram, ram_at)) {
-        drop_global(id);
+        drop_global(id, true);
         create_failed("cannot map its memory", p, kIOReturnNoMemory);
         return kIOReturnNoMemory;
       }
@@ -1603,7 +1591,7 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
       if (on_gpu && local(id, &l) && l.writers) gpu::surface_publish(id);
       const uint32_t port = ipc::kobject_port(mig::Kobj::kIoSurface, id);
       if (!port) {
-        port_gone(id);
+        drop_global(id);
         return kIOReturnNoMemory;
       }
       if (out.empty()) out.resize(1);
@@ -1706,6 +1694,17 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
       memcpy(&id, struct_in.data() + 0x98, 4);
       return change_bulk_attachments(id, reinterpret_cast<const uint8_t*>(struct_in.data()), have, changed);
     }
+    // IOSurfaceClientQueryTransactionList on iOS 24B156.
+    // The five scalars name a surface, a record buffer, its capacity and two
+    // query parameters. No producer queues IOSurface transactions here. Like
+    // XNU for an idle surface, leave the buffer untouched and return three zeros.
+    case 58: {
+      if (in.size() != 5 || out.size() != 3 || !struct_in.empty()) return kIOReturnBadArgument;
+      Local l;
+      if (!local(static_cast<uint32_t>(in[0]), &l)) return kIOReturnBadArgument;
+      std::fill(out.begin(), out.end(), 0);
+      return 0;
+    }
     case 20: return purgeable_method(in, out);  // Pision: set the purgeable state(id, state) -> the state before
     // Properties and bookkeeping the kernel only stores: ownership, timestamps,
     // accelerator binding, notifications.
@@ -1738,14 +1737,20 @@ uint64_t trap(uint32_t index, const uint64_t* p) {
       if (p[2] && !vm::range_in_guest(p[2], 4)) return static_cast<uint32_t>(kIOReturnBadArgument);
       bool read_only = p[1] & 1;
       const Access access = read_only ? Access::Read : (index == 2 ? Access::LockWrite : Access::UnlockWrite);
-      SurfacePin pin(id, access);
-      const uint64_t addr = pin.state_addr;
-      if (!addr) return static_cast<uint32_t>(kIOReturnNotFound);
-      // A surface the GPU works on in place: its pixels hold what the GPU drew once the lock
-      // is given, and what a CPU writes under it the GPU reads at its next use.
-      if (index == 2 && word(addr, kStOnGpu)->load(std::memory_order_relaxed)) gpu::surface_lock(id, read_only);
-      uint32_t seed = (index == 3 && !read_only) ? word(addr, kStSeed)->fetch_add(1) + 1 : word(addr, kStSeed)->load();
-      if (p[2]) memcpy(reinterpret_cast<void*>(p[2]), &seed, 4);
+      uint32_t seed = 0;
+      {
+        SurfacePin pin(id, access);
+        const uint64_t addr = pin.state_addr;
+        if (!addr) return static_cast<uint32_t>(kIOReturnNotFound);
+        // A surface the GPU works on in place: its pixels hold what the GPU drew once the lock
+        // is given, and what a CPU writes under it the GPU reads at its next use.
+        if (index == 2 && word(addr, kStOnGpu)->load(std::memory_order_relaxed)) gpu::surface_lock(id, read_only);
+        seed = (index == 3 && !read_only) ? word(addr, kStSeed)->fetch_add(1) + 1 : word(addr, kStSeed)->load();
+      }
+      if (p[2] && !trap::copy_out(p[2], &seed, 4)) {
+        if (index == 2 && !read_only) undo_lock_write(id);
+        return static_cast<uint32_t>(kIOReturnBadArgument);
+      }
       return 0;
     }
     case 4: {
@@ -1760,13 +1765,19 @@ uint64_t trap(uint32_t index, const uint64_t* p) {
       // keeps one client a surface in a process, and calls this for each lookup that found
       // the client it already had, and once more as that client ends.
       if (!detach(id)) return static_cast<uint32_t>(kIOReturnNotFound);
-      drop_global(id);
+      drop_global(id, true);
       return 0;
     }
     case 6: return shared_event_wait(p);  // Pision: (port, value, timeout ms)
     case 7: return shared_event_set(p);  // Pision: (port, value)
-    case 8:  // remove bridged values
-      return 0;
+    case 8:  // remove bridged values (id, out): clear YCbCr matrix / primaries / transfer (0xe0)
+      // When WebKit.GPU recycles a 420v IOSurface after WindowServer retagged byte 59
+      // (chg=0x40, e.g. 1 -> 2), leaving the stale color tags causes CoreVideo to skip
+      // rewriting them and VideoMediaSampleRenderer to fail with -12743
+      // (kCMSampleBufferError_InvalidMediaFormat). Clearing bytes 58..60 lets CoreVideo
+      // repopulate the decoded frame's colorimetry while keeping bytes 56, 61..63, 92..99,
+      // 100 (non-premultiplied alpha), and KV attachments intact.
+      return static_cast<uint32_t>(change_bulk_attachments(id, nullptr, kBulkAttachments, 0xe0));
     case 9:  // remove bulk attachments (id, which: the mask of method 27)
       return static_cast<uint32_t>(change_bulk_attachments(id, nullptr, kBulkAttachments, p[1]));
     default:
@@ -1784,18 +1795,19 @@ bool hold(uint32_t id, Props* layout_out, void** base) {
     Surface* s = find(id);
     if (!s) return false;
     p = s->p;
-    take(*s);
+    s->refs++;
+    count_holder(*s, 1);
     in_ram = s->in_ram, ram_at = s->ram_at;
   }
   Local l;
-  if (!attach(id, p.alloc_size, false, &l, in_ram, ram_at)) { drop_global(id); return false; }
+  if (!attach(id, p.alloc_size, false, &l, in_ram, ram_at)) { drop_global(id, true); return false; }
   *layout_out = p;
   *base = reinterpret_cast<void*>(l.addr + kStatePage);
   return true;
 }
 
 void unhold(uint32_t id) {
-  if (detach(id)) drop_global(id);
+  if (detach(id)) drop_global(id, true);
 }
 
 bool ram_pixels(uint32_t id, uint64_t base, uint64_t length, uint64_t* at) {
@@ -1806,6 +1818,15 @@ bool ram_pixels(uint32_t id, uint64_t base, uint64_t length, uint64_t* at) {
   *at = l.ram_at + (base - l.addr);
   return true;
 }
+
+bool keep(uint32_t id) {
+  shm::Hold h(g->lock);
+  Surface* s = find(id);
+  if (s) ++s->refs;  // no holder's
+  return s;
+}
+
+void let_go(uint32_t id) { drop_global(id); }
 
 bool pages_for_gpu(uint32_t id, uint64_t base, uint64_t length, uint64_t* at, uint64_t* pages_length) {
   // Keep both the local state page and the global slot until the GPU host
@@ -1819,10 +1840,10 @@ bool pages_for_gpu(uint32_t id, uint64_t base, uint64_t length, uint64_t* at, ui
       shm::Hold h(g->lock);
       Surface* s = find(id);
       if (!s || !s->in_ram) return false;
-      take(*s);
+      ++s->refs;  // no holder's: the host may read the request after this process is killed
       s->on_gpu = true;
     }
-    ++l.refs;
+    ++l.refs, ++l.requests;
     word(l, kStOnGpu)->store(1);
     *at = l.ram_at + kStatePage;
     *pages_length = l.len - kStatePage;
@@ -1831,32 +1852,20 @@ bool pages_for_gpu(uint32_t id, uint64_t base, uint64_t length, uint64_t* at, ui
   return false;
 }
 
-void registration_asked(uint32_t id, uint64_t client) {
-  if (!client) return;
-  auto* pin = shm::make<Registration>();
-  {
-    shm::Hold h(g->lock);
-    if (Surface* s = find(id)) {
-      *pin = {client, s->unconfirmed};
-      s->unconfirmed = pin;
-      pin = nullptr;
+void registration_done(uint32_t id, uint64_t client) {
+  if (client) {
+    auto* pin = shm::make<Registration>();
+    {
+      shm::Hold h(g->lock);
+      if (Surface* s = find(id)) {
+        *pin = {client, s->unconfirmed};
+        s->unconfirmed = pin;
+        pin = nullptr;
+      }
     }
+    if (pin) shm::free(pin);
   }
-  if (pin) shm::free(pin);
-}
-
-void registration_done(uint32_t id, uint64_t client, bool lost) {
-  Registration* pin = nullptr;
-  if (client && !lost) {
-    shm::Hold h(g->lock);
-    if (Surface* s = find(id)) {
-      Registration** at = &s->unconfirmed;
-      while (*at && (*at)->client != client) at = &(*at)->next;
-      if ((pin = *at)) *at = pin->next;
-    }
-  }
-  if (pin) shm::free(pin);
-  unhold(id);
+  if (detach(id, true)) drop_global(id);
 }
 
 void cpu_reads(uint32_t id) {

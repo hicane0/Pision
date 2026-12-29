@@ -58,8 +58,8 @@ public final class XrEyesTest {
 
         // ikernel takes the last; what follows the program's name is the program's.
         check(XrEyes.started(Arrays.<String>asList()) == null, "none");
-        check(XrEyes.started(Arrays.asList("--log", "--vision-eyes", "--sileo", "--refresh", "60")) == null, "a value is no option");
-        check("b".equals(XrEyes.started(Arrays.asList("--vision-eyes", "a", "--sileo", "--vision-eyes", "b"))), "the last");
+        check(XrEyes.started(Arrays.asList("--log", "--vision-eyes", "--packages", "--refresh", "60")) == null, "a value is no option");
+        check("b".equals(XrEyes.started(Arrays.asList("--vision-eyes", "a", "--packages", "--vision-eyes", "b"))), "the last");
         check(XrEyes.started(Arrays.asList("--panel", "1x1", "/sbin/launchd", "--vision-eyes", "a")) == null, "the program's");
         check(XrEyes.started(Arrays.asList("--vision-eyes")) == null, "without a value");
         System.out.println("XrEyesTest: ok");

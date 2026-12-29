@@ -25,7 +25,7 @@ import (
 // a root that has booted (scripts/prepare-data.sh runs it before every boot from a
 // computer): what the system has made since is kept, except where it says otherwise.
 // lockscreen leaves the phone's lock screen as the firmware has it.
-func prepareData(root, ikernel string, lockscreen bool, islandFill string, use diskUse) error {
+func prepareData(root, ikernel string, lockscreen bool, islandFill string) error {
 	v := filepath.Join(root, "private/var")
 	devID, err := ensureDeviceIdentity(root)
 	if err != nil {
@@ -58,7 +58,9 @@ func prepareData(root, ikernel string, lockscreen bool, islandFill string, use d
 		return err
 	}
 
-	if err := makeDisk(root, ikernel, use); err != nil {
+	if ikernel == "" { // install -no-disk, on a host that cannot run ikernel: the next `fwprep data` makes it
+		fmt.Fprintln(os.Stderr, "fwprep: no ikernel: disks/disk0s1 is left to fwprep data")
+	} else if err := makeDisk(root, ikernel); err != nil {
 		return err
 	}
 
@@ -90,6 +92,9 @@ func prepareData(root, ikernel string, lockscreen bool, islandFill string, use d
 			"ForceNoBuddy": true, "SetupDone": true}); err != nil {
 			return err
 		}
+		if err := seedWatchRestore(root); err != nil {
+			return err
+		}
 	}
 	if isTV(root) {
 		if _, err := os.Stat(filepath.Join(root, "System/Library/CoreServices/BreadBoard.app")); os.IsNotExist(err) {
@@ -98,6 +103,9 @@ func prepareData(root, ikernel string, lockscreen bool, islandFill string, use d
 				map[string]any{"WatchListButtonEnabled": false}); err != nil {
 				return err
 			}
+		}
+		if err := disableTVEnhanceDialogue(root); err != nil {
+			fmt.Fprintf(os.Stderr, "fwprep: cannot disable TV EnhanceDialogue DSP: %v\n", err)
 		}
 	} else if !isWatch(root) {
 		seedScreenRecording(root)
@@ -111,15 +119,16 @@ func prepareData(root, ikernel string, lockscreen bool, islandFill string, use d
 	if err := os.MkdirAll(managed, 0o755); err != nil {
 		return err
 	}
+	disableHomeDoublePress := !isWatch(root) && !isTV(root)
 	if islandFill == "keep" {
 		if _, err := os.Lstat(filepath.Join(root, springBoardManagedRelPath)); !os.IsNotExist(err) {
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "fwprep: cannot stat SpringBoard managed preferences: %v\n", err)
 			}
-		} else if err := syncSpringBoardManagedPrefs(root, true, lockscreen, false); err != nil {
+		} else if err := syncSpringBoardManagedPrefs(root, true, lockscreen, boolPtr(false), disableHomeDoublePress); err != nil {
 			fmt.Fprintf(os.Stderr, "fwprep: cannot update SpringBoard managed preferences: %v\n", err)
 		}
-	} else if err := syncSpringBoardManagedPrefs(root, true, lockscreen, islandFill == "yes" && !isWatch(root)); err != nil {
+	} else if err := syncSpringBoardManagedPrefs(root, true, lockscreen, boolPtr(islandFill == "yes" && !isWatch(root)), disableHomeDoublePress); err != nil {
 		fmt.Fprintf(os.Stderr, "fwprep: cannot update SpringBoard managed preferences: %v\n", err)
 	}
 	if err := seedManagedGlobalPrefs(root, isWatch(root)); err != nil {
@@ -283,25 +292,34 @@ func existingBundleContainers(bundlesDir string) map[string]string {
 	return existing
 }
 
-func hasAppBundle(dir string) bool {
+func hasMatchingAppBundle(dir, bundleID string) (bool, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return false
+		return false, err
 	}
+	// Only a matching installed bundle makes the legacy copy redundant.
+	// Keep both paths intact if all we found was an incomplete or unrelated app.
+	var invalid error
 	for _, e := range entries {
-		if strings.HasSuffix(e.Name(), ".app") && e.IsDir() {
-			return true
+		if !e.IsDir() || !strings.HasSuffix(e.Name(), ".app") {
+			continue
+		}
+		app := filepath.Join(dir, e.Name())
+		id, err := appBundleID(app)
+		if err != nil {
+			invalid = fmt.Errorf("read installed bundle %s: %w", app, err)
+		} else if id != bundleID {
+			invalid = fmt.Errorf("installed bundle %s has identifier %q, want %q", app, id, bundleID)
+		} else {
+			return true, nil
 		}
 	}
-	return false
+	return false, invalid
 }
 
-func stageIntoBundleContainer(src, bundlesDir, bundleID string, existing map[string]string, replace bool) error {
+func stageIntoBundleContainer(src, bundlesDir, bundleID string, existing map[string]string) error {
 	name := filepath.Base(src)
 	if dir, ok := existing[bundleID]; ok {
-		if !replace && hasAppBundle(dir) {
-			return os.RemoveAll(src)
-		}
 		if err := moveReplace(src, filepath.Join(dir, name)); err != nil {
 			return err
 		}
@@ -422,6 +440,18 @@ func stageSystemApps(root string) error {
 		if err != nil {
 			return fmt.Errorf("read %s Info.plist: %w", filepath.Base(src), err)
 		}
+		if existing == nil {
+			existing = existingBundleContainers(bundles)
+		}
+		var installed bool
+		if dir, ok := existing[bundleID]; !replace && ok {
+			installed, err = hasMatchingAppBundle(dir, bundleID)
+			if err != nil {
+				// Retry this app later without invalidating the index on every boot.
+				fmt.Fprintf(os.Stderr, "fwprep: keeping %s: %v\n", src, err)
+				return nil
+			}
+		}
 		// Invalidate once before the first legacy path disappears. If blocked,
 		// still check each remaining Info.plist but move no legacy bundles.
 		if !replace && !indexChecked {
@@ -433,12 +463,10 @@ func stageSystemApps(root string) error {
 		if indexErr != nil {
 			return nil
 		}
-		if existing == nil {
-			existing = existingBundleContainers(bundles)
+		if installed {
+			return os.RemoveAll(src)
 		}
-		dir, had := existing[bundleID]
-		kept := had && !replace && hasAppBundle(dir) // an app that is there already stays; whose it is, is not known
-		if err := stageIntoBundleContainer(src, bundles, bundleID, existing, replace); err != nil || kept {
+		if err := stageIntoBundleContainer(src, bundles, bundleID, existing); err != nil {
 			return err
 		}
 		firmware = append(firmware, existing[bundleID])
@@ -533,90 +561,28 @@ func markMigrated(root, v string) error {
 	})
 }
 
-func diskFormatted(image string) (bool, error) {
-	f, err := os.Open(image)
-	if err != nil {
-		return false, err
-	}
-	defer f.Close()
-	var magic [4]byte
-	if _, err := f.ReadAt(magic[:], 32); err != nil {
-		return false, fmt.Errorf("read %s superblock: %w", image, err)
-	}
-	return string(magic[:]) == "NXSB", nil
-}
-
-type diskUse int
-
-const (
-	diskForBoot diskUse = iota
-	diskForInstall
-)
-
-// install writes both markers only after prepareData succeeds. Android builds
-// root.new beside the published root, which shares its disk. If inspection
-// fails, do not treat the disk as disposable.
-func unfinishedInstall(root string) bool {
-	for _, dir := range []string{root, filepath.Join(filepath.Dir(root), "root")} {
-		finished := true
-		for _, marker := range volumeMarkers {
-			if _, err := os.Stat(filepath.Join(dir, marker)); os.IsNotExist(err) {
-				finished = false
-				break
-			} else if err != nil {
-				return false
-			}
-		}
-		if finished {
-			return false
-		}
-	}
-	return true
-}
-
 // makeDisk makes the disk. IOKit publishes the phone's storage (disk0, its APFS container
 // disk0s1 and the volumes), and devfs has its nodes; what disk0s1 holds is the image
 // disks/disk0s1 beside the root. Restore formats the container: here the firmware's own
-// newfs_apfs does, once (a formatted image is kept). The files live in the host
+// newfs_apfs does, once (an image that is there is kept). The files live in the host
 // directory, not in the image: the image is what a raw read of the disk sees, which is what
 // the boot-time fsck checks.
-func makeDisk(root, ikernel string, use diskUse) error {
+func makeDisk(root, ikernel string) error {
 	disks := filepath.Join(filepath.Dir(root), "disks")
 	image := filepath.Join(disks, "disk0s1")
-	// install -no-disk, on a host that cannot run ikernel: the next `fwprep data` makes it.
-	if ikernel == "" {
-		fmt.Fprintln(os.Stderr, "fwprep: no ikernel: disks/disk0s1 is left to fwprep data")
-		return nil
-	}
-	const size = 128 << 30
-	var st unix.Stat_t
-	if err := unix.Lstat(image, &st); err == nil {
-		if st.Mode&unix.S_IFMT != unix.S_IFREG {
-			return fmt.Errorf("%s is not a regular image", image)
+	// An interrupted run can leave a full-size sparse image before newfs_apfs runs.
+	if info, err := os.Lstat(image); err == nil {
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("%s is not a regular disk image", image)
 		}
-		if st.Size > 0 {
-			ok, err := diskFormatted(image)
-			if ok {
-				return nil
-			}
-			// A killed formatter can leave allocated blocks or a short file.
-			// Only a first installation may discard either one.
-			partial := use == diskForInstall && unfinishedInstall(root) && (err == nil || errors.Is(err, io.EOF))
-			blank := err == nil && st.Size == size && st.Blocks == 0
-			if !partial && !blank {
-				if err == nil {
-					err = fmt.Errorf("%s has no APFS superblock", image)
-				}
-				if use == diskForBoot && isVision(root) {
-					// Computer-side boots used to accept any nonempty image.
-					fmt.Fprintf(os.Stderr, "fwprep: %v, leaving it untouched\n", err)
-					return nil
-				}
-				return fmt.Errorf("%w, leaving it untouched", err)
-			}
+		if checkDiskHeader(image) == nil {
+			return nil
+		}
+		if err := os.Remove(image); err != nil {
+			return err
 		}
 	} else if !os.IsNotExist(err) {
-		return fmt.Errorf("inspect %s: %w", image, err)
+		return err
 	}
 	if err := os.MkdirAll(disks, 0o755); err != nil {
 		return err
@@ -625,9 +591,10 @@ func makeDisk(root, ikernel string, use diskUse) error {
 	if err != nil {
 		return err
 	}
-	err = f.Truncate(size) // sparse
+	err = f.Truncate(128 << 30) // sparse
 	f.Close()
 	if err != nil {
+		os.Remove(image)
 		return err
 	}
 	// A scratch directory of its own: a system booted on this root keeps its state in the
@@ -642,13 +609,25 @@ func makeDisk(root, ikernel string, use diskUse) error {
 	cmd.Dir = filepath.Dir(root)
 	out, err := cmd.CombinedOutput()
 	os.RemoveAll(scratch)
-	formatted, readErr := diskFormatted(image)
-	if readErr != nil {
-		return readErr
-	}
-	if !formatted {
+	if checkDiskHeader(image) != nil {
 		os.Remove(image)
 		return fmt.Errorf("newfs_apfs did not format disk0s1 (%v): %s", err, lastLines(out, 10))
+	}
+	return nil
+}
+
+func checkDiskHeader(image string) error {
+	f, err := os.Open(image)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	var magic [4]byte
+	if _, err := f.ReadAt(magic[:], 32); err != nil {
+		return fmt.Errorf("reading APFS container magic: %w", err)
+	}
+	if string(magic[:]) != "NXSB" {
+		return errors.New("missing APFS container magic (NXSB)")
 	}
 	return nil
 }
@@ -680,6 +659,11 @@ func disableDaemonsBut(dir string, watch bool, restored map[string]bool) error {
 	// What an earlier prune disabled, back on; then this device's, which a watch keeps of them.
 	for _, label := range launchdReenabledLabels {
 		delete(disabled, label)
+	}
+	if watch {
+		// Older watch roots disabled healthlited because it requires a
+		// 125/3 Mach timebase. ikernel now scales host ticks to 24 MHz.
+		delete(disabled, "com.apple.healthlited")
 	}
 	for _, label := range disabledLabels(watch) {
 		if restored[label] {
@@ -749,6 +733,7 @@ func clearSetAside(root string) {
 const (
 	springBoardManagedRelPath = "private/var/Managed Preferences/mobile/com.apple.springboard.plist"
 	islandFillKey             = "SBAlwaysRenderSystemApertureFillOnGPU"
+	disableHomeDoublePressKey = "SBDisableHomeButtonDoublePress"
 )
 
 var guestMetaXattrs = [...]string{"user.idroid.mode", "user.idroid.owner"}
@@ -771,17 +756,24 @@ func readGuestMetaXattrs(fd int) map[string][]byte {
 
 // syncSpringBoardIslandFill updates SBAlwaysRenderSystemApertureFillOnGPU for `fwprep job`.
 func syncSpringBoardIslandFill(root string, fill bool) error {
-	return syncSpringBoardManagedPrefs(root, false, false, fill)
+	return syncSpringBoardManagedPrefs(root, false, false, &fill, false)
 }
+
+func boolPtr(b bool) *bool { return &b }
 
 // syncSpringBoardManagedPrefs updates SpringBoard's managed preferences in place,
 // preserving unrelated keys, plist format, host mode, and guest xattrs (user.idroid.mode,
-// user.idroid.owner). When setLockscreen is true (fwprep data), SBDontLockEver tracks
-// !lockscreen and an empty resulting plist is removed. When setLockscreen is false
-// (fwprep job), missing, empty, or 1-key files left by an earlier build that overwrote
-// this plist recover SBDontLockEver so existing app roots do not stay on the Lock Screen.
+// user.idroid.owner). With an explicit Lock Screen setting (data or job -lockscreen),
+// SBDontLockEver tracks !lockscreen and we retire the legacy plain clock override.
+// Island-only jobs recover SBDontLockEver for missing, empty or fill-only files left
+// by an earlier build so existing app roots do not stay on the Lock Screen.
+// When disableHomeDoublePress is true, SBDisableHomeButtonDoublePress is enabled so
+// SpringBoard triggers single Home presses immediately instead of waiting 300 ms for a
+// second press.
 // Corrupt, symlinked, or non-dictionary files are left untouched and reported.
-func syncSpringBoardManagedPrefs(root string, setLockscreen, lockscreen, fill bool) error {
+// A nil fill leaves the Dynamic Island key as it is, so changing only the
+// lock-screen preference does not clear it.
+func syncSpringBoardManagedPrefs(root string, setLockscreen, lockscreen bool, fill *bool, disableHomeDoublePress bool) error {
 	path := filepath.Join(root, springBoardManagedRelPath)
 	info, err := os.Lstat(path)
 	if err != nil {
@@ -789,11 +781,18 @@ func syncSpringBoardManagedPrefs(root string, setLockscreen, lockscreen, fill bo
 			return err
 		}
 		doc := map[string]any{}
-		if !setLockscreen || !lockscreen {
+		if setLockscreen {
+			if !lockscreen {
+				doc["SBDontLockEver"] = true
+			}
+		} else if fill != nil {
 			doc["SBDontLockEver"] = true
 		}
-		if fill {
+		if fill != nil && *fill {
 			doc[islandFillKey] = true
+		}
+		if disableHomeDoublePress {
+			doc[disableHomeDoublePressKey] = true
 		}
 		if len(doc) == 0 {
 			return nil
@@ -841,6 +840,12 @@ func syncSpringBoardManagedPrefs(root string, setLockscreen, lockscreen, fill bo
 	_, hasFill := doc[islandFillKey]
 	changed := false
 	if setLockscreen {
+		// Older roots forced plain digits even after the user chose a glass
+		// clock. Retire that override when syncing the Lock Screen on upgrade.
+		if plain, _ := doc["SBDisallowGlassTime"].(bool); plain {
+			delete(doc, "SBDisallowGlassTime")
+			changed = true
+		}
 		if lockscreen {
 			if _, ok := doc["SBDontLockEver"]; ok {
 				delete(doc, "SBDontLockEver")
@@ -850,19 +855,25 @@ func syncSpringBoardManagedPrefs(root string, setLockscreen, lockscreen, fill bo
 			doc["SBDontLockEver"] = true
 			changed = true
 		}
-	} else if len(doc) == 0 || (len(doc) == 1 && hasFill) {
+	} else if fill != nil && (len(doc) == 0 || (len(doc) == 1 && hasFill)) {
 		// Earlier builds overwrote this plist with only SBAlwaysRenderSystemApertureFillOnGPU.
 		doc["SBDontLockEver"] = true
 		changed = true
 	}
-	if fill {
+	if fill != nil && *fill {
 		if v, ok := doc[islandFillKey].(bool); !ok || !v {
 			doc[islandFillKey] = true
 			changed = true
 		}
-	} else if hasFill {
+	} else if fill != nil && hasFill {
 		delete(doc, islandFillKey)
 		changed = true
+	}
+	if disableHomeDoublePress {
+		if v, ok := doc[disableHomeDoublePressKey].(bool); !ok || !v {
+			doc[disableHomeDoublePressKey] = true
+			changed = true
+		}
 	}
 	if !changed {
 		return nil
@@ -911,7 +922,7 @@ func dataCmd(args []string) error {
 	if *ikernel == "" {
 		usage()
 	}
-	if err := prepareData(*root, *ikernel, *lockscreen, *islandFill, diskForBoot); err != nil {
+	if err := prepareData(*root, *ikernel, *lockscreen, *islandFill); err != nil {
 		return err
 	}
 	clearSetAside(*root)
@@ -1002,4 +1013,94 @@ func seedRecordingCodec(root string) error {
 		return err
 	}
 	return guest.Rename(tmp, replayKitFlags)
+}
+
+// seedWatchRestore finishes local setup on an unpaired watch. On Watch7,1
+// (24S118), MTSystemStateListener reads the pairedsync progress even after
+// Carousel has finished startup. With no restore from a paired phone it stays
+// unready and MTTimerServer times out. Never replace an existing sync domain.
+func seedWatchRestore(root string) error {
+	if !isWatch(root) {
+		return nil
+	}
+	dir := filepath.Join(root, "private/var/mobile/Library/Preferences")
+	path := filepath.Join(dir, "com.apple.pairedsync.plist")
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		return err
+	}
+	var setup struct{ ForceNoBuddy, SetupDone bool }
+	b, err := os.ReadFile(filepath.Join(dir, "com.apple.nanobuddy.plist"))
+	if err != nil || len(b) == 0 {
+		return nil
+	}
+	if _, err := plist.Unmarshal(b, &setup); err != nil || !setup.ForceNoBuddy || !setup.SetupDone {
+		return nil
+	}
+	b, err = plist.Marshal(map[string]any{
+		"PSYWatchSyncState": map[string]any{"version": 1, "syncProgressState": 3, "globalProgress": 1.0},
+	}, plist.BinaryFormat)
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(path, b)
+}
+
+const tvAudioTuningsDir = "Library/Audio/Tunings"
+
+// disableTVEnhanceDialogue removes board EnhanceDialogue DSP graphs on tvOS.
+// On AppleTV14,1 (J255), VirtualAudio loads J255/EnhanceDialogue/enhance_dialogue.dspg
+// (SoundIsolation -> vi-nnet-high-quality-voice.mil via BNNS) onto the real-time HDMI
+// IO thread at playback start even when Enhance Dialogue is off. Without Apple's AMX
+// coprocessor, BNNS CPU fallback takes ~18-27 ms per 21.3 ms IO cycle, causing ~20
+// consecutive CoreAudio IO overloads and audible popping for the first ~2.3 s until
+// AudioDSP auto-bypasses the graph. Without the graph directory, VirtualAudio skips
+// the EnhanceDialogue chain cleanly.
+func disableTVEnhanceDialogue(root string) error {
+	if !isTV(root) {
+		return nil
+	}
+	guest, err := os.OpenRoot(root)
+	if err != nil {
+		return err
+	}
+	defer guest.Close()
+	info, err := guest.Lstat(tvAudioTuningsDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return nil
+	}
+	dir, err := guest.Open(tvAudioTuningsDir)
+	if err != nil {
+		return err
+	}
+	entries, err := dir.ReadDir(-1)
+	dir.Close()
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		target := filepath.Join(tvAudioTuningsDir, entry.Name(), "EnhanceDialogue")
+		ti, err := guest.Lstat(target)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if ti.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("unexpected symlink at %s", target)
+		}
+		if err := guest.RemoveAll(target); err != nil {
+			return err
+		}
+	}
+	return nil
 }

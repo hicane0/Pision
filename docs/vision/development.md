@@ -54,10 +54,6 @@ Our own tests in `tests/host` have their names and the lines that build them in 
 `scripts/test-host.sh`, which is iDroid's, reads that file after its own lists. Each group follows the test named by
 `vision_after`, so the order stays the same.
 
-Newer Linux kernels let only a process with `CAP_NET_ADMIN` filter a TCP socket (`SO_ATTACH_FILTER`, else `EPERM`). There
-`socktest` skips the checks of CarPlay's TCP port, which `ikernel` does not open without the filter. visionOS does not use that
-port. iDroid 0.13.0 opens it without the filter: the skip goes with the merge of that release.
-
 `scripts/test-host.sh` stops at the first failure. Run the remaining tests by name with `build/host/NAME`. Some need a
 limit of more than 2000 open files (`ulimit -n`).
 
@@ -78,6 +74,7 @@ they do not know.
 | `--no-memory-notes` | No memory warnings to guest programs; the level itself is still kept ([memory.md](memory.md)) |
 | `--early-swap PCT[,SECONDS]` | In the first minute services that have been idle for `SECONDS` put their own memory into the host's swap while less than `PCT` % is available (default `50,3`; `0`: never) ([memory.md](memory.md)) |
 | `--idle-exit N`, `--idle-early PCT[,PER_SECOND[,STAY]]` | How many idle services are ended a second while memory is critical (default `8`; `0`: never, before that neither), and before that, below `PCT` % available (default `25,2,300`; `0`: only when critical) ([memory.md](memory.md)) |
+| `--idroid-policy pause,idle,swap` | iDroid's ways to need less in the background in place of ours, each by its name; without the option none of them (`none`). For measurements only: the way that does worse goes ([memory.md](memory.md), "iDroid's ways") |
 | `--services-log` | Writes a table of all processes, their memory and whether they have something to do to `/private/var/idroid/services.tsv` every 5 s |
 | `--trace-waits PROGRAMS` | For the named programs (as `--p-cores` names them), each thread that calls `mach_wait_until` ten times a second or more gets a `waits:` line about every second: how many calls, how many after their moment, and the least, the middle and the most in ms of `left` (from the call to the moment), `apart` (from one moment to the next), `busy` (from the end of one wait to the next call) and `ran` (the thread's CPU time in that). `--trace-waits backboardd` shows what visionOS's render loop has left before each frame ([frames.md](frames.md)) |
 
@@ -113,8 +110,8 @@ with a file `files/xr-marker`, shows who waits for an unfinished picture ([frame
 
 ## Numbers on the host links
 
-Pision's records and calls use the private ranges that iDroid leaves to forks
-([numbers.toml](https://github.com/tiann/iDroid/blob/fb7fa163/docs/contracts/numbers.toml), in iDroid after the commit Pision is based on).
+Pision's records and calls use the private ranges that iDroid leaves to forks ([numbers.toml](../contracts/numbers.toml);
+`tests/host/test_link_numbers.py` compares it with the code).
 A record starts with four ASCII bytes beginning with `IX`, read as a little-endian word. A private GPU operation is in `0x1000` through
 `0x1fff`.
 
@@ -134,11 +131,8 @@ numbers is in a file that an update finds.
 
 What `fwprep` does when it runs again:
 
-- **The disk image** `/dev/disk0s1` is checked for the APFS superblock. Before a finished installation exists, `fwprep install` also
-  makes a cut-off or partly formatted image anew. The two marks of a finished one are `.system-volume` and
-  `private/var/.data-volume`; while it installs into `root.new`, the published `root` beside it is looked at as well. On an
-  installed system only an empty file or a bare 128 GiB sparse one is made anew. `fwprep data`, at a start from the computer, warns
-  and goes on if it cannot read or recognize an image with content. The app's `fwprep job` leaves the image alone.
+- **The disk image** `/dev/disk0s1` is checked for the APFS superblock (`checkDiskHeader`). `fwprep install` and `fwprep data` keep one that
+  has it and make any other anew. The image holds no files of visionOS, those lie in the root. The app's `fwprep job` leaves it alone.
 - **The patches of the shared cache:** before a place of several words is changed, a digest goes into
   `.pision-patch-<address>` beside the cache. Run the same update again after an interruption. It goes on only from a beginning that
   was written in order, for the same cache UUID, file, place, old and new words. The record is deleted once the change is on

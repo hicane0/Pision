@@ -33,8 +33,10 @@ import java.util.zip.ZipOutputStream;
 final class LogShare {
     private static final long LOG_TAIL = 16L << 20, LOGCAT_TAIL = 4L << 20, CRASH_TAIL = 1L << 20;
     private static final int CRASH_REPORTS = 30;
-    private static final String[] LOGS = {"ikernel.log", "gpu-host.log", "gpu-probe.log", "fwprep.log", "fwprep-job.log", "fwprep-registry.log",
-        "android-exits.log", "root/private/var/idroid/memory.log", "root/private/var/idroid/home-net.log"};  // Pision
+    static final String LOST_GPU = "gpu-host.lost.log";
+    private static final String[] LOGS = {"ikernel.log", "gpu-host.log", LOST_GPU,
+            "gpu-probe.log", "fwprep.log", "fwprep-job.log", "fwprep-registry.log",
+            "android-exits.log", "root/private/var/idroid/memory.log", "root/private/var/idroid/home-net.log"};  // the last line: Pision
     private static final String[] SETTINGS = {"ikernel.args", "ikernel.run", "gpu-host.args"};
     private static final String[] CRASH_DIRS = {
         "root/private/var/mobile/Library/Logs/CrashReporter", "root/private/var/root/Library/Logs/CrashReporter",
@@ -282,9 +284,13 @@ final class LogShare {
     // ProcessBuilder truncates ikernel.log even if the user only reopens the app to
     // share a failure. Keep one bounded tail per device, never a growing log history.
     static void beforeBoot(File home) {
-        File previous = new File(home, PREVIOUS);
+        saveTail(home, "ikernel.log", PREVIOUS);
+    }
+
+    static void saveTail(File home, String source, String destination) {
+        File previous = new File(home, destination);
         File tmp = null;
-        try (RandomAccessFile in = new RandomAccessFile(new File(home, "ikernel.log"), "r")) {
+        try (RandomAccessFile in = new RandomAccessFile(new File(home, source), "r")) {
             long time = modified(in);
             long end = in.length();
             long start = Math.max(0, end - PREVIOUS_BYTES);

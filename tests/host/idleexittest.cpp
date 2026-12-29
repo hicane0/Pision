@@ -6,11 +6,11 @@
 
 #include "../../kernel/idle_exit.h"
 #include "../../kernel/vision_idle.h"
+#include "../../kernel/vision_policy.h"
 
 namespace {
 
 using namespace idroid::idle_exit;
-namespace d = idroid::darwin;
 
 int failures;
 
@@ -22,42 +22,6 @@ void check(bool ok, const char* what) {
 }  // namespace
 
 int main() {
-  bool kill = false;
-  {
-    State s{};
-    check(get(s) == 0 && !may_exit(s), "who never enrolled is not ended");
-    check(set(&s, true, true, 1, &kill) == d::EINVAL_, "and cannot be dirty");
-    check(track(&s, kAllowIdleExit, 1, &kill) == d::EINVAL_, "idle exit needs tracking");
-    check(track(&s, kTrack | kDefer, 1, &kill) == d::EINVAL_, "a deferral needs idle exit");
-    check(track(&s, kTrack | kAllowIdleExit | kDefer | kDeferAlways, 1, &kill) == d::EINVAL_, "there is one deferral");
-    check(track(&s, kTrack, 5, &kill) == 0 && get(s) == kTrack && !may_exit(s), "tracked alone, it stays");
-    check(track(&s, kTrack | kAllowIdleExit, 9, &kill) == 0 && may_exit(s) && s.since_ns == 5, "the flags add up");
-    check(set(&s, true, true, 10, &kill) == 0 && !may_exit(s) && get(s) == (kTrack | kAllowIdleExit | kIsDirty),
-          "dirty, it stays");
-    check(set(&s, true, true, 11, &kill) == d::EALREADY_, "dirty twice");
-    check(set(&s, true, false, 20, &kill) == 0 && may_exit(s) && s.since_ns == 20 && s.turns == 1, "clean again, from now on");
-    check(set(&s, true, false, 21, &kill) == d::EALREADY_ && s.since_ns == 20, "clean twice does not count");
-    s.ending = true;
-    check(set(&s, true, true, 22, &kill) == d::EBUSY_ && !may_exit(s), "chosen to end, it takes nothing up");
-    check(!kill, "nobody was ended");
-  }
-  {
-    State s{};
-    track(&s, kTrack | kAllowIdleExit, 0, &kill);
-    set(&s, false, true, 1, &kill);
-    check(!may_exit(s) && !(get(s) & kIsDirty), "held by another process, it stays");
-    check(set(&s, false, false, 2, &kill) == 0 && kill, "let go by it while clean, it ends, as in XNU");
-  }
-  {
-    State s{};
-    kill = false;
-    track(&s, kTrack | kLaunchInProgress, 0, &kill);
-    check(get(s) == (kTrack | kLaunchIsInProgress), "a launch in progress");
-    check(clear(&s, kTrack) == d::EINVAL_ && clear(&s, kLaunchInProgress) == 0 && get(s) == kTrack, "and its end");
-    set(&s, true, true, 1, &kill);
-    track(&s, kShutdownOnClean, 2, &kill);
-    check(!kill && set(&s, true, false, 3, &kill) == 0 && kill, "to end once clean");
-  }
   {
     const Service all[] = {{1, 1, true, 30, 0, "/a"}, {2, 2, true, 10, 0, "/b"}, {3, 3, true, 20, 0, "/c"}};
     const Service* c[] = {&all[0], &all[1], &all[2]};
@@ -122,6 +86,13 @@ int main() {
     check(e.start_s == 90 && parse_early("20,1,30,0", &e) && e.start_s == 0, "and how long a start is");
     check(!parse_early("20,1,30,", &e) && !parse_early("20,1,30,601", &e) && !parse_early("20,1,30;9", &e) && !parse_early("20,1,30,9,", &e), "nor these");
     check(!parse_early("91", &e) && !parse_early("20,0", &e) && !parse_early("20,", &e) && e.pct == 20, "neither");
+  }
+  {
+    using namespace idroid::vision;
+    uint32_t p = 0;
+    check(parse_policy("pause,swap", &p) && p == (kPolicyPause | kPolicySwap), "iDroid's ways by name");
+    check(!parse_policy("idle,", &p) && !parse_policy("idlers", &p) && !parse_policy(",idle", &p) && p == (kPolicyPause | kPolicySwap), "no others");
+    check(parse_policy("none", &p) && !p, "none of them");
   }
   printf("idleexittest: %s\n", failures ? "FAILED" : "ok");
   return failures != 0;

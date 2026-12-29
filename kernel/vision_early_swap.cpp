@@ -24,6 +24,7 @@
 #include "signals.h"
 #include "vision_memory.h"
 #include "vision_pagemap.h"
+#include "vision_policy.h"
 
 #ifndef MADV_PAGEOUT
 #define MADV_PAGEOUT 21
@@ -280,7 +281,7 @@ void early_swap_own(bool from_idle) {
 }  // namespace
 
 void early_swap_init() {
-  if (!identity::vision() || g_early_swap_pct <= 0) return;
+  if (!identity::vision() || g_early_swap_pct <= 0 || idroids_way(kPolicySwap)) return;
   g_early_swap_own = early_swap_own;
   g_early_swap = shm::make<EarlySwapShared>();
 }

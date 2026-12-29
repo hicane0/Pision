@@ -14,7 +14,7 @@ SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
 [ -d "$SDK/platforms" ] || { echo "test-java.sh: set ANDROID_HOME to the Android SDK" >&2; exit 1; }
 JAR="$(ls "$SDK"/platforms/android-*/android.jar | sort -V | tail -1)"
 AAPT2="$(ls "$SDK"/build-tools/*/aapt2 | sort -V | tail -1)"
-ON_ANDROID="AudioEofTest CameraProfileTest ExitReportTest FirmwareResumeTest HapticTimingTest InstallShareTest LogTailTest"
+ON_ANDROID="AmbientLightTest AudioEofTest AudioVolumeReconnectTest CameraProfileTest ExitReportTest FirmwareResumeTest HapticTimingTest InstallShareTest LogTailTest"
 O=build/test-java
 rm -rf "$O"
 mkdir -p "$O/gen" "$O/classes" "$O/hidden" "$O/tests" "$O/lib" "$O/log"
@@ -30,12 +30,16 @@ done
 javac --release 8 -encoding UTF-8 -Xlint:-options -nowarn -cp "$CP" -d "$O/classes" \
   $(find app/src app/xr/src "$O/gen" -name '*.java')
 javac -encoding UTF-8 -Xlint:-options -nowarn -cp "$O/classes:$CP" -d "$O/tests" \
-  $(ls tests/host/*Test.java tests/android/*Test.java | grep -v /UpdateTest)
+  $(ls tests/host/*Test.java tests/android/*Test.java | grep -v -e /UpdateTest -e /AirDropProviderTest)
 if [ -d tests/host/android ]; then
   mkdir -p "$O/update"
   javac -encoding UTF-8 -Xlint:-options -nowarn -cp "$O/classes:$CP" -d "$O/update" $(find tests/host/android -name '*.java') \
     tests/host/UpdateTest.java
 fi
+# iDroid's test of what AirDrop hands on, over the two classes it is about and a small Android of its own.
+mkdir -p "$O/airdrop"
+javac -encoding UTF-8 -Xlint:-options -nowarn -d "$O/airdrop" $(find tests/host/airdrop-stubs -name '*.java') \
+  app/src/dev/pision/app/AirDropProvider.java app/src/dev/pision/app/GuestAirDrop.java tests/host/AirDropProviderTest.java
 
 # XrHostTest wants a library in place of the headset's.
 case "$(uname)" in Darwin) SO=dylib ;; *) SO=so ;; esac
@@ -49,8 +53,12 @@ fi
 failed=0 left=0
 for t in "$@"; do
   case " $ON_ANDROID " in *" $t "*) echo "left    $t (needs a running Android)"; left=$((left + 1)); continue ;; esac
-  case $t in UpdateTest) tests=$O/update ;; *) tests=$O/tests ;; esac
-  if java -Djava.library.path="$O/lib" -cp "$tests:$O/classes:$CP" "dev.pision.app.$t" > "$O/log/$t.txt" 2>&1; then
+  case $t in
+    UpdateTest) tests=$O/update:$O/classes:$CP ;;
+    AirDropProviderTest) tests=$O/airdrop ;;
+    *) tests=$O/tests:$O/classes:$CP ;;
+  esac
+  if java -Djava.library.path="$O/lib" -cp "$tests" "dev.pision.app.$t" > "$O/log/$t.txt" 2>&1; then
     echo "ok      $t"
   else
     echo "FAILED  $t"

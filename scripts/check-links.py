@@ -17,9 +17,10 @@ from pathlib import Path, PurePosixPath
 from posixpath import normpath
 
 # iDroid's own texts, word for word: their links start where the file stood there.
-IDROID = re.compile(r'docs/(architecture|building|development|settings-and-translations)\.md')
-# Patches are other people's sources, with documents of their own; and names that are no document of ours.
-CODE_SKIP = re.compile(r'gpu/patches/.*\.patch|\.gitignore|scripts/((test_)?check[-_](links|content|pr[-_]hygiene)\.py|upstream\.sh)')
+IDROID = re.compile(r'docs/((architecture|building|development|layers|settings-and-translations)|contracts/\w+)\.md')
+# Patches are other people's sources, with documents of their own, and so is much of iDroid's daemon; and names that are no
+# document of ours.
+CODE_SKIP = re.compile(r'gpu/patches/.*\.patch|guest/daemon/.*|\.gitignore|scripts/((test_)?check[-_](links|content|pr[-_]hygiene)\.py|upstream\.sh)')
 NO_DOCUMENT = {('tools/fwprep/lzraven/lzraven.go', 'SPEC.md')}  # a document of the library it was made from
 # Documents that only iDroid has (docs/README.md says where): comments in its code go on naming them.
 IDROID_ONLY = {'docs/pacga.md', 'docs/gpu/adreno-740-turnip.md', 'docs/gpu/powervr.md'}

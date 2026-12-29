@@ -4,10 +4,10 @@
 // when somebody asks for it. It says itself whether it has: launchd's job properties
 // EnablePressuredExit and EnableTransactions make libxpc enrol the process with the kernel
 // (proc_track_dirty), and each open transaction makes it "dirty" (proc_set_dirty) until the last one
-// ends. A clean one keeps nothing that is not written down, by its own word.
+// ends. A clean one keeps nothing that is not written down, by its own word. iDroid keeps what it says
+// (proc.h's DirtyState and MemoryStatus); here is only who of them goes, and when.
 //
-// The rules follow what XNU does (observed in bsd/kern/kern_memorystatus.c and bsd/kern/proc_info.c).
-// The numbers of proc_info's DIRTYCONTROL call are those of bsd/sys/proc_info.h.
+// iDroid has rules for that too, made for a phone (proc.h's idle_exit_policy): vision_policy.h's switch says which work.
 //
 // Who is ended, and when, is not the services' to say. From a little before a memory warning on pid 1 ends
 // the clean ones, the longest idle first, a few each second, so that it stops as soon as there is enough: XNU
@@ -23,92 +23,12 @@
 #include <cstdlib>
 #include <cstring>
 
-#include "darwin.h"
-#include "memory_notes.h"
-
 namespace idroid::idle_exit {
-
-// proc_info(PROC_INFO_CALL_DIRTYCONTROL)'s flavors.
-enum : int { kFlavorTrack = 1, kFlavorSet = 2, kFlavorGet = 3, kFlavorClear = 4 };
-// What a process enrols with (PROC_DIRTY_*).
-enum : uint32_t {
-  kTrack = 0x1,
-  kAllowIdleExit = 0x2,
-  kDefer = 0x4,
-  kLaunchInProgress = 0x8,
-  kDeferAlways = 0x10,
-  kShutdownOnClean = 0x20,
-  kDeferral = kDefer | kDeferAlways,
-  kAll = 0x3f,
-};
-// What GET answers beside kTrack and kAllowIdleExit.
-inline constexpr uint32_t kIsDirty = 0x4, kLaunchIsInProgress = 0x8;
 
 // The cause of an end by jetsam, as its exit reason has it (JETSAM_REASON_*, in the namespace
 // OS_REASON_JETSAM of bsd/sys/reason.h): 1 generic, 2 memory-highwater, 4 memory-vmpage-shortage,
 // 9 idle-exit.
 inline constexpr uint32_t kReasonNamespace = 1, kReasonGeneric = 1, kReasonIdleExit = 9;
-
-struct State {
-  uint32_t flags;        // kTrack and the others it enrolled with
-  bool dirty;            // it holds a transaction
-  bool dirty_by_others;  // somebody else said so (XNU's "shutdown" half)
-  bool ending;           // it was chosen to exit
-  uint32_t turns;        // how often it went from clean to dirty
-  int64_t since_ns;      // the last change of clean or dirty, or its enrolment
-  int64_t enrolled_ns;   // its enrolment, which libxpc does as the program starts
-
-  bool busy() const { return dirty || dirty_by_others; }
-};
-
-// Each returns a Darwin errno. `*kill`: the process is to be ended now.
-inline int track(State* s, uint32_t flags, int64_t now_ns, bool* kill) {
-  if (s->ending) return darwin::EBUSY_;
-  if ((flags & (kAllowIdleExit | kLaunchInProgress)) && !(flags & kTrack)) return darwin::EINVAL_;
-  if ((flags & kDeferral) == kDeferral) return darwin::EINVAL_;
-  if ((flags & kDeferral) && !(flags & kAllowIdleExit)) return darwin::EINVAL_;
-  if (!(s->flags & kTrack)) s->since_ns = s->enrolled_ns = now_ns;
-  s->flags |= flags & kAll;
-  *kill = (flags & kShutdownOnClean) && (s->flags & kTrack) && !s->busy();
-  return 0;
-}
-
-inline int set(State* s, bool self, bool dirty, int64_t now_ns, bool* kill) {
-  if (!(s->flags & kTrack)) return darwin::EINVAL_;
-  if (dirty && s->ending) return darwin::EBUSY_;
-  bool& half = self ? s->dirty : s->dirty_by_others;
-  if (half == dirty) return darwin::EALREADY_;
-  const bool was = s->busy();
-  half = dirty;
-  if (was != s->busy()) {
-    s->since_ns = now_ns;
-    if (dirty) ++s->turns;
-  }
-  if (!dirty) {
-    // Ended by whoever held it back, chosen before while it was dirty, or it asked for that.
-    *kill = (!self && !s->dirty) || (self && s->ending) || (!s->busy() && (s->flags & kShutdownOnClean));
-    if (*kill) s->ending = true;
-  }
-  return 0;
-}
-
-inline int clear(State* s, uint32_t flags) {
-  if (!(s->flags & kTrack) || !(flags & (kLaunchInProgress | kDeferral))) return darwin::EINVAL_;
-  if (flags & kLaunchInProgress) s->flags &= ~kLaunchInProgress;
-  if (flags & kDeferral) s->flags &= ~kDeferral;
-  return 0;
-}
-
-inline uint32_t get(const State& s) {
-  if (!(s.flags & kTrack)) return 0;
-  return kTrack | (s.flags & kAllowIdleExit) | (s.dirty ? kIsDirty : 0) |
-         (s.flags & kLaunchInProgress ? kLaunchIsInProgress : 0);
-}
-
-// Whether it may be ended for want of memory, by its own word.
-inline bool may_exit(const State& s) {
-  return (s.flags & (kTrack | kAllowIdleExit)) == (kTrack | kAllowIdleExit) && !s.busy() && !s.ending;
-}
 
 // How many may be ended each second when memory is critical (--idle-exit N). 0: none, and none before that either.
 inline int g_critical_pace = 8;
@@ -222,7 +142,7 @@ class History {
 struct Service {
   int32_t pid, host;
   bool may_exit;
-  int64_t since_ns, enrolled_ns;  // State's
+  int64_t since_ns, enrolled_ns;  // DirtyState's clean_at_ns and tracked_at_ns
   char path[256];
 };
 // The order in which they are ended: the longest idle first.

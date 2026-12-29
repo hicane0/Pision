@@ -49,7 +49,8 @@ after)
   # English, and the languages that have every text (scripts/package-res.py).
   grep -q "^locales: '--_--' 'zh' 'zh-Hant'\$" "$dir/badging" || no "its languages are $(sed -n 's/^locales: //p' "$dir/badging")"
   # What only the iPhone and the Mac use is not asked for, and what visionOS needs is.
-  for name in CAMERA RECORD_AUDIO ACCESS_COARSE_LOCATION ACCESS_FINE_LOCATION BLUETOOTH_SCAN BLUETOOTH_CONNECT BLUETOOTH_ADVERTISE; do
+  for name in CAMERA RECORD_AUDIO ACCESS_COARSE_LOCATION ACCESS_FINE_LOCATION BLUETOOTH_SCAN BLUETOOTH_CONNECT BLUETOOTH_ADVERTISE \
+      READ_PHONE_STATE CHANGE_WIFI_MULTICAST_STATE; do
     ! grep -q "^uses-permission: name='android.permission.$name'" "$dir/badging" || no "it names a permission visionOS does not use: $name"
   done
   for name in android.permission.INTERNET android.permission.FOREGROUND_SERVICE android.permission.POST_NOTIFICATIONS \

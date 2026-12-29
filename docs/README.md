@@ -24,6 +24,8 @@ the Java package they call `dev.idroid.panel` is `dev.pision.app` here.
 | --- | --- |
 | [architecture.md](architecture.md) | `ikernel`, the Android app, firmware preparation, the links between them |
 | [building.md](building.md) | building every component, `fwprep` |
+| [layers.md](layers.md) | which part may know of which other |
+| [contracts/](contracts/links.md) | what the parts promise each other: links, GPU, platform, and the list of numbers ([numbers.toml](contracts/numbers.toml)) |
 | [development.md](development.md) | `ikernel`'s options, targets, tests, `tools/panel.py` |
 | [settings-and-translations.md](settings-and-translations.md) | settings and texts of the app |
 | [gpu/README.md](../gpu/README.md) | the GPU part: sources, patches, tests (with additions of ours) |
@@ -31,5 +33,5 @@ the Java package they call `dev.idroid.panel` is `dev.pision.app` here.
 | [tests/abi/README.md](../tests/abi/README.md) | comparing `ikernel` with Apple's kernel |
 | [TRADEMARKS.md](../TRADEMARKS.md) | the name and picture of iDroid |
 
-What concerns only phones or iDroid's other systems is not here but [in iDroid](https://github.com/tiann/iDroid/blob/f24c02b3/docs/README.md): `docs/tvos.md`, `homeview.md`,
+What concerns only phones or iDroid's other systems is not here but [in iDroid](https://github.com/tiann/iDroid/blob/4303b0f1/docs/README.md): `docs/tvos.md`, `homeview.md`,
 `pacga.md`, `docs/gpu/powervr.md`, `mali-panvk.md`, `adreno-740-turnip.md`, and the notes in `guest/airplay`, `camera` and `carplay`.

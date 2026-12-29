@@ -15,6 +15,9 @@
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <sys/uio.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -114,6 +117,24 @@ void release(uint64_t addr, uint64_t len) {
   munmap(reinterpret_cast<void*>(addr), len);
 }
 }  // namespace vm
+namespace trap {
+bool copy_out(uint64_t dst, const void* src, size_t n) {
+  if (!vm::range_in_guest(dst, n)) return false;
+#ifdef __linux__
+  iovec local{const_cast<void*>(src), n}, remote{reinterpret_cast<void*>(dst), n};
+  return process_vm_writev(getpid(), &local, 1, &remote, 1, 0) == static_cast<ssize_t>(n);
+#else
+  (void)dst;
+  (void)src;
+  (void)n;
+  return false;
+#endif
+}
+}  // namespace trap
+namespace proc {
+int32_t g_pid = 0;  // the process that calls, where it is not the test's own
+int32_t self_pid() { return g_pid ? g_pid : getpid(); }
+}  // namespace proc
 namespace ipc {
 uint32_t g_next_port = 0;
 // The ports that name shared events, as this process holds them.
@@ -127,8 +148,6 @@ mig::Kobj kobject_of(uint32_t port, uint64_t* data) {
   return mig::Kobj::kIoConnect;
 }
 uint32_t kobject_port(mig::Kobj, uint64_t) { return g_next_port; }
-int g_task = 0;  // the task that calls
-int current_task() { return g_task; }
 }  // namespace ipc
 // The thread that follows the shared events a process opened: one of the test's.
 std::atomic<int> g_host_threads{0};
@@ -306,6 +325,7 @@ static int threads_now() {
 static void shared_events() {
   // A compositor's life: fifty clients one after another, each with six events, every one drawn a
   // few frames and gone. What the last leaves is what the first did.
+  usleep(200 * 1000);  // a thread that was joined just now is still counted for a moment
   const int threads_before = threads_now();
   uint64_t name = 1000;
   uint32_t port = 5000;
@@ -1434,6 +1454,25 @@ int main() {
       memcpy(&state, made.data() + 0x08, 8);
       memcpy(&id, made.data() + 0x18, 4);
     }
+    // IOSurfaceClientQueryTransactionList on an idle surface (#4555).
+    {
+      constexpr int32_t bad = static_cast<int32_t>(0xe00002c2);
+      uint64_t records[32] = {0x5a5a};
+      std::vector<uint64_t> args{id, reinterpret_cast<uint64_t>(records), 8, 0, 0};
+      std::vector<uint64_t> result(3, ~0ull);
+      std::vector<uint8_t> bytes;
+      auto query = [&] { return iosurface::method(58, args, "", nullptr, result, bytes); };
+      check(query() == 0 && result == std::vector<uint64_t>(3, 0) && bytes.empty() && records[0] == 0x5a5a,
+            "idle surface has no transactions and leaves the record buffer alone");
+      args[0] = 0;
+      check(query() == bad, "transaction query rejects an unknown surface");
+      args[0] = id;
+      result.resize(2);
+      check(query() == bad, "transaction query needs three scalar outputs");
+      result.resize(3);
+      args.pop_back();
+      check(query() == bad, "transaction query needs five scalar inputs");
+    }
     auto set = [&](uint8_t value, uint64_t changed) {
       std::string arg(0xa0, '\0');
       const uint64_t have = iosurface::kBulkAttachments;
@@ -1454,6 +1493,22 @@ int main() {
       check(set(2, 0x10) == 0 && at[57] == 2 && at[100] == 0, "another one set later does not bring it back");
       check(take(id, 0x3fffff) == 0 && at[56] == 0 && at[57] == 0, "all of them taken away");
       check(take(id + 1, 0x4000) != 0, "there is none to take from a surface that does not exist");
+
+      // Trap 8 (remove bridged values) clears the CoreVideo color tags (bytes 58..60, mask 0xe0)
+      // while leaving neighboring bulk fields (56, 61..63, 92..99, 100) intact.
+      {
+        const uint64_t t8_args[6] = {id, 0};
+        const uint64_t t8_bad[6] = {id + 1, 0};
+        check(set(9, 0x8 | 0xe0 | 0x300 | 0x400 | 0x2000 | 0x4000) == 0, "set color and neighboring bulk fields");
+        check(static_cast<uint32_t>(iosurface::trap(8, t8_args)) == 0 &&
+                  at[58] == 0 && at[59] == 0 && at[60] == 0 &&
+                  at[56] == 9 && at[61] == 9 && at[62] == 9 && at[63] == 9 &&
+                  at[92] == 9 && at[100] == 9,
+              "trap 8 clears bytes 58..60 without disturbing neighboring bulk fields");
+        check(static_cast<uint32_t>(iosurface::trap(8, t8_bad)) != 0,
+              "trap 8 rejects a surface that does not exist");
+        check(take(id, 0x3fffff) == 0, "clear bulk fields after trap 8 check");
+      }
 
       // Key-value attachments (selectors 9, 10, 11) coexist with bulk attachments (method 27 / trap 9)
       // and clean up ios-<id>-kv when the surface's last reference is dropped.
@@ -2062,6 +2117,17 @@ int main() {
                       !iosurface::trap(2, writer) && !iosurface::trap(3, writer) && published(ram_id) &&
                       !iosurface::trap(3, writer) && published(0),
                   "each export during a write refreshes the GPU until the last writer unlocks");
+            const size_t ro_pg = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+            void* ro_seed = mmap(nullptr, ro_pg, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            if (ro_seed != MAP_FAILED) {
+              const uint64_t saved_hi = vm::g_guest_hi;
+              vm::g_guest_hi = UINT64_MAX;
+              const uint64_t bad_writer[6] = {ram_id, 0, reinterpret_cast<uint64_t>(ro_seed)};
+              check(iosurface::trap(2, bad_writer) == 0xe00002c2u && published(0),
+                    "failed write lock with read-only seed* leaves no writer counted");
+              vm::g_guest_hi = saved_hi;
+              munmap(ro_seed, ro_pg);
+            }
           } else {
             check(false, "register surface for port export");
           }
@@ -2271,8 +2337,7 @@ int main() {
         iosurface::unhold(third);
 
         first = make(&a);
-        iosurface::registration_asked(first, 7);
-        iosurface::registration_done(first, 7, true);
+        iosurface::registration_done(first, 7);
         second = make(&b);
         check(first && second && a != b, "absence before registration cannot recycle the pages");
         gpu::g_drained = 7;
@@ -2372,109 +2437,35 @@ int main() {
         check(last && freed == a, "a capable host can later confirm the legacy timeout");
         if (last) iosurface::unhold(last);
 
-        // The references of a process go with it, whoever else holds the surface keeps it, and
-        // a port's reference is no process's.
+        // Shared textures' names (a process's references: surfaceexittest).
         {
           auto found = [&](uint32_t id) {
             std::vector<uint8_t> reply;
-            const int task = ipc::g_task;
-            ipc::g_task = 9;  // a look that leaves nothing behind
+            const int pid = proc::g_pid;
+            proc::g_pid = 9;  // a look that leaves nothing behind
             const bool is = !iosurface::method(4, {id}, "", nullptr, out, reply);
             const uint64_t rel[6] = {id};
             if (is) iosurface::trap(5, rel);
-            ipc::g_task = task;
+            proc::g_pid = pid;
             return is;
           };
-          auto made_by = [&](int task, uint64_t* at) -> uint32_t {
-            ipc::g_task = task;
+          auto made_by = [&](int pid, uint64_t* at) -> uint32_t {
+            proc::g_pid = pid;
             const uint32_t id = make(at, false);
             return id && pwrite(ram_fd, &marker, 1, *at) == 1 ? id : 0;
           };
           auto pixel = [&](uint64_t at) { return pread(ram_fd, &got, 1, at) == 1 ? int{got} : -1; };
           std::vector<uint8_t> reply;
 
-          first = made_by(5, &a);
-          const bool twice = first && !iosurface::method(4, {first}, "", nullptr, out, reply);
-          ipc::g_task = 6;
-          const bool shared = first && !iosurface::method(4, {first}, "", nullptr, out, reply);
-          iosurface::task_gone(5);
-          check(twice && shared && found(first) && pixel(a) == marker,
-                "a surface outlives the process that made it while another holds it");
-          iosurface::task_gone(5);
-          check(found(first), "a process's references go once");
-          iosurface::task_gone(6);
-          check(!found(first) && !pixel(a), "a surface goes with the last process that holds it");
-
-          first = made_by(5, &a);
-          ipc::g_next_port = 77;
-          const bool port = first && !iosurface::method(35, {first}, "", nullptr, out, reply);
-          ipc::g_next_port = 0;
-          iosurface::task_gone(5);
-          check(port && found(first) && pixel(a) == marker, "a port keeps the surface past its maker's end");
-          iosurface::port_gone(first);
-          check(!found(first) && !pixel(a), "and the port's end lets go of it");
-
-          uint64_t at = 0;
-          auto ask = [&](uint32_t id) {
-            uint64_t base = 0, length = 0;
-            reply.clear();
-            if (!id || iosurface::method(4, {id}, "", nullptr, out, reply) || reply.size() < 0x28) return false;
-            memcpy(&base, reply.data(), 8);
-            memcpy(&length, reply.data() + 0x20, 8);
-            return iosurface::pages_for_gpu(id, base, length, &at, &length);
-          };
-          // Killed between the request and its answer: the host may read it only now, and then
-          // makes the surface's block of these pages.
-          first = made_by(5, &a);
-          const bool sent = ask(first);
-          iosurface::registration_asked(first, 21);
-          iosurface::task_gone(5);
-          ipc::g_task = 0;
-          second = make(&b);
-          check(sent && !found(first) && pixel(a) == marker && second && b != a,
-                "pages whose registration was not answered wait for the dead client's end");
-          gpu::g_drained = 21;
-          if (second) iosurface::unhold(second);
-          last = make(&freed);
-          check(last && !pixel(a), "and are given back after it");
-          if (last) iosurface::unhold(last);
-
-          first = made_by(5, &a);
-          const bool confirmed = ask(first);
-          iosurface::registration_asked(first, 22);
-          iosurface::registration_done(first, 22, false);
-          iosurface::task_gone(5);
-          check(confirmed && !found(first) && !pixel(a), "an answered registration holds nothing back");
-
-          first = made_by(5, &a);
-          const bool asked = ask(first);
-          gpu::g_busy = first;
-          iosurface::task_gone(5);
-          check(asked && !found(first) && pixel(a) == marker,
-                "pages the GPU still works on stay whole past the process's end");
-          gpu::g_busy = 0;
-          ipc::g_task = 0;
-          last = make(&freed);
-          check(last && !pixel(a), "and are given back once it is done");
-          if (last) iosurface::unhold(last);
-
-          first = made_by(5, &a);
-          ipc::g_task = 7;
-          const uint64_t rel[6] = {first};
-          check(first && !iosurface::trap(5, rel) && found(first),
-                "a fork's child lets go of its mapping and not of its parent's reference");
-          iosurface::task_gone(5);
-          check(!found(first), "the parent's end does");
-
           // A shared texture's token: the host hears of its end once, from whoever lets go last.
           first = made_by(5, &a);
           const bool token = iosurface::token_for_export(first);
           iosurface::unhold(first);
-          ipc::g_task = 6;
+          proc::g_pid = 6;
           const bool imported = first && !iosurface::method(4, {first}, "", nullptr, out, reply);
-          iosurface::task_gone(5);
+          iosurface::process_gone(5);
           check(token && imported && gpu::g_unnamed.empty(), "a shared texture keeps its name while a process holds its token");
-          iosurface::task_gone(6);
+          iosurface::process_gone(6);
           check(gpu::g_unnamed == std::vector<uint32_t>{first}, "and loses it with the token's last holder");
           gpu::g_unnamed.clear();
           first = made_by(5, &a);
@@ -2482,32 +2473,17 @@ int main() {
           const bool sent_token = iosurface::token_for_export(first) &&
                                   !iosurface::method(35, {first}, "", nullptr, out, reply);
           ipc::g_next_port = 0;
-          iosurface::task_gone(5);  // before the export was answered
+          iosurface::process_gone(5);  // before the export was answered
           check(sent_token && gpu::g_unnamed.empty(), "a token on its way in a port keeps the name");
           iosurface::port_gone(first);
           check(gpu::g_unnamed == std::vector<uint32_t>{first}, "and the port's end takes it");
           gpu::g_unnamed.clear();
           first = made_by(5, &a);
-          iosurface::task_gone(5);
+          iosurface::process_gone(5);
           check(gpu::g_unnamed.empty() && !iosurface::token_for_export(first),
                 "a surface that names no texture is not told of, and one that is gone names none");
-
-          first = made_by(5, &a);
-          iosurface::reset();
-          check(first && !found(first) && !pixel(a), "exec lets go of the old program's surfaces");
-
-          gpu::g_ram_fd = -1;
-          ipc::g_task = 5;
-          std::vector<uint8_t> filed;
-          uint32_t file_id = 0;
-          if (!iosurface::method(0, {}, "", &p, out, filed) && filed.size() >= 0x1c) memcpy(&file_id, filed.data() + 0x18, 4);
-          char file[320];
-          snprintf(file, sizeof file, "%s/ios-%u", path::g_shm_dir, file_id);
-          const bool there = file_id && access(file, F_OK) == 0;
-          iosurface::task_gone(5);
-          check(there && access(file, F_OK) != 0 && !found(file_id), "a surface with a file of its own loses the file");
-          gpu::g_ram_fd = ram_fd;
-          ipc::g_task = 0;
+          iosurface::reset();  // and their mappings here
+          proc::g_pid = 0;
         }
         gpu::g_polling = false;
         gpu::g_ram_fd = -1;
@@ -2855,7 +2831,6 @@ int main() {
             iosurface::after_fork(plain_child == 0);
             if (plain_child == 0) {
               alarm(15);
-              ipc::g_task = 1;  // a process of its own, as ipc::become_task makes it
               bool cok = vm::g_release_calls.load(std::memory_order_relaxed) == rel_before;
               iosurface::reset_after_fork();
               cok = cok && vm::g_release_calls.load(std::memory_order_relaxed) == rel_before;
@@ -2882,7 +2857,6 @@ int main() {
             iosurface::after_fork(spawn_child == 0);
             if (spawn_child == 0) {
               alarm(15);
-              ipc::g_task = 1;  // a process of its own, as ipc::become_task makes it
               iosurface::reset_after_fork();
               bool cok = vm::g_release_calls.load(std::memory_order_relaxed) == rel_before;
               iosurface::reset();
@@ -2904,7 +2878,6 @@ int main() {
             pid_t exec_child = ::fork();
             if (exec_child == 0) {
               alarm(15);
-              ipc::g_task = 1;  // a process of its own, as ipc::become_task makes it
               iosurface::reset_after_fork();
               iosurface::finish_fork_cleanup();
               bool cok = vm::g_release_calls.load(std::memory_order_relaxed) == rel_before;
@@ -3219,6 +3192,69 @@ int main() {
 
   shared_events();
   purgeable_surfaces();
+
+  {
+    // Lock/unlock traps must copy the seed via trap::copy_out and return kIOReturnBadArgument
+    // instead of faulting on PROT_NONE or PROT_READ guest seed pointers.
+    const uint32_t kBadArg = 0xe00002c2u;
+    const char* base = getenv("TMPDIR");
+    if (!base) base = access("/data/local/tmp", W_OK) == 0 ? "/data/local/tmp" : "/tmp";
+    snprintf(path::g_shm_dir, sizeof path::g_shm_dir, "%s/iosurface-seed-fault-%d", base, getpid());
+    mkdir(path::g_shm_dir, 0700);
+    iosurface::init();
+    iosurface::Props p{};
+    p.width = 4;
+    p.height = 4;
+    p.pixel_format = 0x42475241;  // 'BGRA'
+    p.bytes_per_row = 16;
+    p.alloc_size = 64;
+    std::vector<uint64_t> out;
+    std::vector<uint8_t> made;
+    check(iosurface::method(0, {}, "", &p, out, made) == 0 && made.size() >= 0x1c,
+          "create surface for seed copy_out fault tests");
+    if (made.size() >= 0x1c) {
+      uint32_t id = 0;
+      memcpy(&id, made.data() + 0x18, 4);
+      const size_t pg = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+      void* none_p = mmap(nullptr, pg, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+      void* ro_p = mmap(nullptr, pg, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+      void* rw_p = mmap(nullptr, pg, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+      check(none_p != MAP_FAILED && ro_p != MAP_FAILED && rw_p != MAP_FAILED,
+            "allocate PROT_NONE/PROT_READ/PROT_WRITE seed pages");
+      if (none_p != MAP_FAILED && ro_p != MAP_FAILED && rw_p != MAP_FAILED) {
+        const uint64_t saved_hi = vm::g_guest_hi;
+        vm::g_guest_hi = UINT64_MAX;
+        auto* seed_rw = reinterpret_cast<uint32_t*>(rw_p);
+        *seed_rw = 0xdeadbeefu;
+
+        const uint64_t lock_none[6] = {id, 0, reinterpret_cast<uint64_t>(none_p)};
+        const uint64_t lock_ro[6] = {id, 0, reinterpret_cast<uint64_t>(ro_p)};
+        const uint64_t lock_rw[6] = {id, 0, reinterpret_cast<uint64_t>(seed_rw)};
+        const uint64_t unlock_none[6] = {id, 0, reinterpret_cast<uint64_t>(none_p)};
+        const uint64_t unlock_ro[6] = {id, 0, reinterpret_cast<uint64_t>(ro_p)};
+        const uint64_t unlock_rw[6] = {id, 0, reinterpret_cast<uint64_t>(seed_rw)};
+
+        check(iosurface::trap(2, lock_none) == kBadArg, "lock trap rejects PROT_NONE seed*");
+        check(iosurface::trap(2, lock_ro) == kBadArg, "lock trap rejects PROT_READ seed*");
+        check(iosurface::trap(3, unlock_none) == kBadArg, "unlock trap rejects PROT_NONE seed*");
+        check(iosurface::trap(3, unlock_ro) == kBadArg, "unlock trap rejects PROT_READ seed*");
+        check(iosurface::trap(2, lock_rw) == 0, "lock trap accepts writable seed*");
+        const uint32_t after_lock = *seed_rw;
+        check(after_lock != 0xdeadbeefu, "lock trap writes seed");
+        check(iosurface::trap(3, unlock_rw) == 0 && *seed_rw == after_lock + 1,
+              "unlock trap writes incremented seed");
+
+        vm::g_guest_hi = saved_hi;
+      }
+      if (none_p != MAP_FAILED) munmap(none_p, pg);
+      if (ro_p != MAP_FAILED) munmap(ro_p, pg);
+      if (rw_p != MAP_FAILED) munmap(rw_p, pg);
+      const uint64_t rel[6] = {id};
+      iosurface::trap(5, rel);
+      iosurface::trap(5, rel);
+    }
+    rmdir(path::g_shm_dir);
+  }
 
   if (failures) {
     fprintf(stderr, "iosurfacetest: %d failed\n", failures);

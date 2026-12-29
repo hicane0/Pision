@@ -26,14 +26,15 @@ import sys
 import tempfile
 
 RENAME = ((b'dev/idroid/panel', b'dev/pision/app'), (b'dev.idroid.panel', b'dev.pision.app'),
-          (b'dev_idroid_panel', b'dev_pision_app'))
+          (b'dev_idroid_panel', b'dev_pision_app'), (b'"dev" / "idroid" / "panel"', b'"dev" / "pision" / "app"'))
 RENAME_IN = (b'app/', b'tests/android/', b'tests/host/', b'scripts/', b'tools/')
 DROP = re.compile(rb'(site/|\.github/|scripts/(test_ci_plan|build-site|test_build_site)\.py$)')
 # Documents of iDroid's that are deleted here on purpose. README.md, AGENTS.md and docs/README.md have ours in their place.
 GONE = {b'README.md', b'KNOWN-ISSUES.md', b'AGENTS.md', b'docs/README.md',
         b'docs/homeview.md', b'docs/pacga.md', b'docs/tvos.md',
         b'docs/gpu/adreno-740-turnip.md', b'docs/gpu/mali-panvk.md', b'docs/gpu/powervr.md',
-        b'guest/airplay/README.md', b'guest/camera/README.md', b'guest/carplay/README.md'}
+        b'guest/airplay/README.md', b'guest/camera/README.md', b'guest/carplay/README.md',
+        b'tests/companion/README.md'}
 
 
 def git(*args, data=None, env=None):

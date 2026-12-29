@@ -88,7 +88,8 @@ a job that stays is out as well: `com.apple.remotemanagement.on-reboot`, which s
 after each start.
 
 **Services that have nothing to do end** (`kernel/vision_idle.cpp`). launchd starts them again when somebody asks, as on Apple's
-devices, where the kernel ends idle programs too.
+devices, where the kernel ends idle programs too. Whether one has something to do is iDroid's to keep (`DirtyState` and `MemoryStatus` in
+`kernel/proc.h`): what libxpc tells the kernel, the band of its priority, and the assertions held for it.
 
 | When | What ends |
 | --- | --- |
@@ -136,11 +137,33 @@ counts the shared cache, 153 of 166 programs would see no room left below their 
 caches. `hw.memsize_physical` is not answered.
 
 **Suspended apps** run on: `pid_suspend` is answered, but their threads are not frozen, and no app is ended for being suspended when
-memory is short. Freezing alone would free nothing, and a frozen thread may hold a lock others wait for.
+memory is short ("iDroid's ways", below).
 
 **Old pages of surfaces are not given back.** Once the GPU draws into a surface, the pages that the programs share keep the older
 picture, 178 with three windows opening. Giving them back is not safe, as `ikernel` cannot tell whether a program reads a surface without a
 lock, and such a program would see zeros. What is given back is what a program says the system may take.
+
+## iDroid's ways
+
+iDroid 0.13.0 has three mechanisms of its own for this, made for a phone. For each job only one works, and `--idroid-policy` chooses which
+(`kernel/vision_policy.h`). Without the option it is ours, or none. This holds until they are measured on the headset; the loser is deleted
+then. None of what follows is measured on visionOS, it is read in the code.
+
+| Word | iDroid's | Here without it | Why it is off |
+| --- | --- | --- | --- |
+| `pause` | `pid_suspend` stops all threads of a process until `pid_resume` | The app runs on | It saves processor time and heat, no memory. Whether visionOS holds a program somebody still waits for, or one whose window is in view, is not known |
+| `idle` | From 90 s on, 2 services a second end that were idle for 120 s (3 after 30 s while Pision is out of sight), while more than 80 programs run (65) | The table above | It goes by the number of programs, and visionOS always has about 200, so it would not stop when enough memory is there. It does nothing in the first 90 s, when the least is available |
+| `swap` | When much is swapped out, suspended apps end but for the last few used, and idle services, 4 a second | No app ends; idle services swap themselves out | It ends programs because the swap is in use, and putting them there is what ours does. It finds suspended apps only with `pause` |
+
+With `idle`, `vision_idle.cpp` ends nothing, and with `swap` nobody is told to swap itself out. Whatever is chosen:
+
+- These never end: `backboardd`, `wakeboardd`, `arkitd`, `polarisd`, `userexperiencemanagerd` and iDroid's list of core services
+  (`is_protected_daemon`); of the apps `SurfBoard` and all `Reality*` (`classify_sheddable_suspended_app`).
+- iDroid's last resort works in both: below 12 % available app extensions end, below 6 % also services that are not in that list.
+
+To measure one: the same session twice, with and without the word; compare *available* in `memory.log`, the lines `jetsam` and `idle-exit`
+in `ikernel`'s log, `STARTED` in `memory.log` for programs that come back again and again, and for `pause` the temperature and how long an app
+takes that is opened again.
 
 ## Page tables
 

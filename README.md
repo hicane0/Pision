@@ -158,8 +158,8 @@ Issues and pull requests are welcome; please discuss larger changes in an issue 
 
 ## Credits
 
-- [iDroid](https://github.com/tiann/iDroid): Pision's kernel, firmware processing and Android app come from it. 0.1.0 is based on
-  iDroid 0.12.0 and the 67 commits after it.
+- [iDroid](https://github.com/tiann/iDroid): Pision's kernel, firmware processing and Android app come from it. 0.2.0 is based on
+  iDroid 0.13.0.
 - [reims-vgpu](https://github.com/steelbrain/reims-vgpu), metal2vulkan, Mesa, libadrenotools, LZFSE, liblzraven-rs, the OpenXR loader,
   and blacktop's firmware tools.
 

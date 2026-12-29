@@ -46,7 +46,7 @@ MAIL = re.compile(r'[A-Za-z0-9][\w.%+-]*@((?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,})\b')
 MAIL_DOMAINS = re.compile(r'(?:.*\.)?(?:example(?:\.\w+)?|invalid|test|local|noreply\.github\.com)|anthropic\.com|lists\.webkit\.org', re.I)
 
 ALLOWED = {
-    'a private network address': ('tools/fwprep/macnet_test.go',),  # made-up networks
+    'a private network address': ('tools/fwprep/macnet_test.go', 'tests/host/wifitest.cpp'),  # made-up networks
 }
 # Somebody who signs a patch or a commit gives their address on purpose.
 SIGNED = re.compile(r'^(?:From|Author|[A-Z][A-Za-z-]*-(?:[Bb]y|[Tt]o)):? ')

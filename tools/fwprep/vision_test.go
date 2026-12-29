@@ -280,19 +280,6 @@ func TestJobKeepsVisionLaunchd(t *testing.T) {
 	}
 }
 
-func TestMakeDiskWithoutIkernel(t *testing.T) {
-	root := filepath.Join(t.TempDir(), "root")
-	if err := os.MkdirAll(root, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := makeDisk(root, "", diskForInstall); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Lstat(filepath.Join(filepath.Dir(root), "disks/disk0s1")); !os.IsNotExist(err) {
-		t.Fatalf("a disk image without newfs_apfs: %v", err)
-	}
-}
-
 // A visionOS cache gets its own patches, not those of the caches without a list of their own,
 // whose addresses are other firmwares'.
 func TestVisionCacheGetsItsOwnCodePatches(t *testing.T) {

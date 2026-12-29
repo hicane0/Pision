@@ -7,7 +7,6 @@
 
 namespace {
 
-constexpr int32_t kIOReturnNotFound = static_cast<int32_t>(0xE00002F0);
 constexpr int32_t kIOReturnTimeout = static_cast<int32_t>(0xE00002D6);
 
 // Shared textures' Export (ctx, id, token) and Import (ctx, id, resource id, token): the token
@@ -66,7 +65,7 @@ Waited event_wait_any(std::span<const gpulink::EventAsk> asks, uint32_t timeout_
   rq.struct_out_max = now.size_bytes();
   gpulink::Reply rp{};
   std::vector<uint8_t> bytes;
-  const bool answered = exchange(fd, rq, asks.data(), rp, bytes, nullptr, nullptr, kick);
+  const bool answered = exchange(fd, rq, asks.data(), rp, bytes, nullptr, nullptr, false, kick);
   give_plain(fd, answered);
   if (!answered) {
     pollfd p{kick, POLLIN, 0};

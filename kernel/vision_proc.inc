@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // Pision's functions of proc.h that read or change proc.cpp's own table: who may do what (installed_app,
-// entitled), services with nothing to do (idle_exit.h) and the jetsam state of a process. proc.cpp
+// entitled), services with nothing to do (idle_exit.h) and the memory limits of a process. proc.cpp
 // includes this file once, at the end of namespace idroid::proc. It is not compiled by itself: g, Proc,
 // Wakes and the kill helpers are proc.cpp's, and no header gives them out.
 
@@ -50,60 +50,31 @@ bool entitled(std::initializer_list<const char*> keys) {
   return false;
 }
 
-namespace {
-int64_t steady_ns() {
-  return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-}
-}  // namespace
-
-int idle_control(int32_t pid, int flavor, uint32_t flags, uint32_t* answer) {
-  if (!g) return d::ESRCH_;
-  const bool own = pid == self().pid;
-  bool kill = false;
-  pid_t host = 0;
-  int error = 0;
-  {
-    shm::Hold h(g->lock);
-    Proc* p = by_pid(pid);
-    if (!p) return d::ESRCH_;
-    if (flavor == idle_exit::kFlavorGet) {  // of one that has ended, too
-      *answer = idle_exit::get(p->idle);
-      return 0;
-    }
-    if (p->exited) return d::EBUSY_;
-    if (pid == 1) return d::EPERM_;
-    host = p->host_pid;
-    if (flavor == idle_exit::kFlavorTrack) {
-      if (!own && p->ppid != self().pid && self().cred.euid != 0) return d::EPERM_;
-      error = idle_exit::track(&p->idle, flags, steady_ns(), &kill);
-    } else if (flavor == idle_exit::kFlavorSet) {
-      error = idle_exit::set(&p->idle, own, flags != 0, steady_ns(), &kill);
-    } else if (flavor == idle_exit::kFlavorClear) {
-      error = idle_exit::clear(&p->idle, flags);
-    } else {
-      return d::EINVAL_;
-    }
-  }
-  if (kill && host > 0 && sigkill_from(pid, host, self().pid) == 0 && !own) wake_after_kill(pid, host);
-  return error;
-}
-
-bool idle_state(int32_t pid, idle_exit::State* out) {
+bool idle_state(int32_t pid, DirtyState* out) {
   if (!g) return false;
   shm::Hold h(g->lock);
   const Proc* p = by_pid(pid);
   if (!p) return false;
-  *out = p->idle;
+  *out = p->dirty;
   return true;
 }
+
+namespace {
+// Whether a service has nothing to do, by its own word and RunningBoard's: as is_reapable_idle_exit asks.
+bool may_exit(const Proc& p) {
+  constexpr uint32_t kBoth = DirtyState::kTracked | DirtyState::kIdleExit;
+  return (p.dirty.flags & (kBoth | DirtyState::kLaunching)) == kBoth && !p.dirty.dirty() && p.memstat.in_idle_band() &&
+         !p.memstat.has_assertion();
+}
+}  // namespace
 
 int idle_services(idle_exit::Service* out) {
   if (!g) return 0;
   int n = 0;
   shm::Hold h(g->lock);
   for (const auto& p : g->procs) {
-    if (!p.used || p.exited || p.killed || p.host_pid <= 0 || p.pid == 1 || !(p.idle.flags & idle_exit::kTrack)) continue;
-    out[n] = {p.pid, p.host_pid, idle_exit::may_exit(p.idle), p.idle.since_ns, p.idle.enrolled_ns, {}};
+    if (!p.used || p.exited || p.killed || p.host_pid <= 0 || p.pid == 1 || !(p.dirty.flags & DirtyState::kTracked)) continue;
+    out[n] = {p.pid, p.host_pid, may_exit(p), p.dirty.clean_at_ns, p.dirty.tracked_at_ns, {}};
     snprintf(out[n].path, sizeof out[n].path, "%s", p.path);
     ++n;
   }
@@ -121,16 +92,17 @@ bool service_awaited(const idle_exit::Service& s) {
   return ipc::task_awaited(task, s.pid);
 }
 
+// It looks once more and kills in one hold of the lock, as shed_picked: to take up work a service needs the lock, too.
 bool end_idle_service(const idle_exit::Service& s) {
   if (!g) return false;
-  {
-    shm::Hold h(g->lock);
-    Proc* p = by_pid(s.pid);
-    if (!p || p->exited || p->host_pid != s.host || p->idle.since_ns != s.since_ns || !idle_exit::may_exit(p->idle))
-      return false;  // something to do, or gone
-    p->idle.ending = true;  // from here on it cannot take up anything: "dirty" is refused
-  }
-  return sigkill_from(s.pid, s.host, kKilledForIdleness) == 0;
+  shm::Hold h(g->lock);
+  Proc* p = by_pid(s.pid);
+  if (!p || p->exited || p->host_pid != s.host || p->dirty.clean_at_ns != s.since_ns || !may_exit(*p)) return false;
+  const int32_t before = p->killed_by;
+  p->killed_by = kKilledForIdleness;  // first, as sigkill_from
+  if (::kill(s.host, SIGKILL) == 0) return true;
+  p->killed_by = before;
+  return false;
 }
 
 bool jetsam_ended(int32_t pid, uint32_t* cause) {
@@ -143,31 +115,74 @@ bool jetsam_ended(int32_t pid, uint32_t* cause) {
   return true;
 }
 
-bool get_memorystatus(int32_t pid, memorystatus::State* out) {
-  if (!g || !out) return false;
+// A process's limits, which iDroid keeps in MemoryStatus and only gives back. -1: the system's own, 0: none, else MiB.
+bool get_memlimits(int32_t pid, SpawnLimits* out) {
+  if (!g) return false;
   shm::Hold h(g->lock);
   const Proc* p = by_pid(pid);
   if (!p || p->exited) return false;
-  *out = p->jetsam;
+  const bool set = p->memstat.state & MemoryStatus::kMemlimitSet;
+  *out = set ? SpawnLimits{p->memstat.memlimit_active, p->memstat.memlimit_inactive} : SpawnLimits{-1, -1};
   return true;
 }
 
-bool set_jetsam_priority(int32_t pid, int32_t priority, uint64_t user_data) {
-  if (!g) return false;
-  shm::Hold h(g->lock);
-  Proc* p = by_pid(pid);
-  if (!p || p->exited) return false;
-  memorystatus::apply_priority(&p->jetsam, priority, user_data);
-  return true;
-}
-
-bool set_memlimit(int32_t pid, int32_t xnu_active_mb, int32_t xnu_inactive_mb) {
-  if (!g) return false;
-  shm::Hold h(g->lock);
-  Proc* p = by_pid(pid);
-  if (!p || p->exited) return false;
-  memorystatus::apply_limits(&p->jetsam, xnu_active_mb, xnu_inactive_mb);
-  return true;
+// The commands about limits that iDroid's memorystatus_control does not know, and the longer layout of the one it does
+// (visionOS's libsystem_kernel and RunningBoard use them). They are answered as XNU does (bsd/kern/kern_memorystatus.c;
+// layouts: bsd/sys/kern_memorystatus.h): for root or the entitlement only (EPERM), then EINVAL for no pid, no buffer or a
+// wrong size, ESRCH for no such process. The attributes are 0, not fatal, as nothing here ends a process for passing
+// its limit. False: iDroid's to answer.
+bool memlimit_control(uint32_t cmd, int32_t pid, uint32_t flags, uint64_t buffer, uint64_t size, trap::Sys* out) {
+  using namespace memorystatus;
+  constexpr uint32_t kSet = MemoryStatus::kCmdSetMemlimitProperties;
+  if (cmd != kCmdSetHighWaterMark && cmd != kCmdGetMemlimitProperties && cmd != kCmdGetMemlimitExcess &&
+      cmd != kCmdConvertMemlimitMb && !(cmd == kSet && size == sizeof(MemlimitProperties2)))
+    return false;
+  auto answer = [out](int error) {
+    *out = error ? trap::Sys::fail(error) : trap::Sys::ok(0);
+    return true;
+  };
+  if (!entitled({"com.apple.private.memorystatus"})) return answer(d::EPERM_);
+  const int32_t def_mb = static_cast<int32_t>(mig::task_limit_bytes() >> 20);
+  const int32_t mem_mb = static_cast<int32_t>(mig::memsize_bytes() >> 20);
+  if (cmd == kCmdSetHighWaterMark || cmd == kSet) {
+    MemlimitProperties2 want{};
+    if (cmd == kSet) {
+      if (pid <= 0 || !buffer) return answer(d::EINVAL_);
+      if (!trap::copy_in(&want, buffer, sizeof want)) return answer(d::EFAULT_);
+    } else {
+      if (pid <= 0 || buffer || size) return answer(d::EINVAL_);
+      want.active_mb = want.inactive_mb = static_cast<int32_t>(flags);
+    }
+    if (want.active_mb < -1 || want.inactive_mb < -1) return answer(d::EINVAL_);
+    shm::Hold h(g->lock);
+    Proc* p = by_pid(pid);
+    if (!p || p->exited) return answer(d::ESRCH_);
+    if (pid == 1) return answer(d::EPERM_);
+    p->memstat.memlimit_active = want.active_mb;
+    p->memstat.memlimit_inactive = want.inactive_mb;
+    p->memstat.state |= MemoryStatus::kMemlimitSet;
+    return answer(0);
+  }
+  if (cmd == kCmdConvertMemlimitMb) {
+    const int32_t mb = static_cast<int32_t>(flags);
+    SpawnLimits has;
+    if (pid <= 0 || buffer || size || mb < -1) return answer(d::EINVAL_);
+    if (!get_memlimits(pid, &has)) return answer(d::ESRCH_);
+    *out = trap::Sys::ok(static_cast<uint64_t>(resolve_mb(mb, def_mb, mem_mb)));
+    return true;
+  }
+  const bool excess = cmd == kCmdGetMemlimitExcess;
+  if (pid == 0 || !buffer ||
+      (excess ? size != 8 || flags != 0 : size != sizeof(MemlimitProperties2) && size != sizeof(MemlimitProperties2) - 8))
+    return answer(d::EINVAL_);
+  const int32_t host = pid == self_pid() ? 0 : pid > 0 ? host_pid_of(pid) : -1;
+  SpawnLimits has;
+  if (host < 0 || !get_memlimits(pid, &has)) return answer(d::ESRCH_);
+  const MemlimitProperties2 now{resolve_mb(has.active_mb, def_mb, mem_mb), 0, resolve_mb(has.inactive_mb, def_mb, mem_mb), 0, 0, 0};
+  if (!excess) return answer(trap::copy_out(buffer, &now, size) ? 0 : d::EFAULT_);
+  const uint64_t limit = static_cast<uint64_t>(now.inactive_mb) << 20, used = mig::task_footprint_bytes(host);
+  const uint64_t over = used > limit ? used - limit : 0;
+  return answer(trap::copy_out(buffer, &over, sizeof over) ? 0 : d::EFAULT_);
 }
 
 uint32_t self_exec_gen() { return g_exec_gen.load(std::memory_order_relaxed); }

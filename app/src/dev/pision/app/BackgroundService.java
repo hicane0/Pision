@@ -31,7 +31,7 @@ import android.util.Log;
  * screen, so that iOS is still heard, and once something plays there the notification has the
  * media controls. Without it, MainActivity ends the link as it leaves.
  */
-public final class BackgroundService extends Service {
+public class BackgroundService extends Service {
     static final String STOP_ON_REMOVE = "stopPhoneOnTaskRemoval";
     private static final String CHANNEL = "running";
     private static final int NOTIFICATION = 2;
@@ -59,7 +59,7 @@ public final class BackgroundService extends Service {
     static void start(Context c) {
         hold.want();
         try {
-            c.startForegroundService(new Intent(c, BackgroundService.class));
+            c.startForegroundService(new Intent(c, WatchActivity.companion ? WatchActivity.KeepAlive.class : BackgroundService.class));
         } catch (RuntimeException e) {  // ForegroundServiceStartNotAllowedException, and the like
             Log.w("iDroid", "cannot keep iOS running in the background", e);
         }
@@ -103,12 +103,6 @@ public final class BackgroundService extends Service {
     static AudioLink takeAudio() {
         BackgroundService s = running;
         return s == null ? null : s.releaseAudio();
-    }
-
-    /** The system is gone, or its sound is no longer wanted here. Any thread. */
-    static void dropAudio() {
-        BackgroundService s = running;
-        if (s != null) s.main.post(s::endAudio);
     }
 
     /** A sound setting changed while the panel is away (main thread). */
@@ -223,8 +217,8 @@ public final class BackgroundService extends Service {
 
     private void show() {
         // Before Android 14 a service has the types the manifest gives it.
-        if (Build.VERSION.SDK_INT < 34) startForeground(NOTIFICATION, notification());
-        else startForeground(NOTIFICATION, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+        if (Build.VERSION.SDK_INT < 34) startForeground(WatchActivity.companion ? 4 : NOTIFICATION, notification());
+        else startForeground(WatchActivity.companion ? 4 : NOTIFICATION, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
                 | (audioWanted(this) ? ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK : 0));
     }
 
@@ -234,8 +228,8 @@ public final class BackgroundService extends Service {
         nm.createNotificationChannel(new NotificationChannel(CHANNEL, getString(R.string.running_channel),
                 NotificationManager.IMPORTANCE_LOW));  // (MIN makes the system add a louder notice)
         PendingIntent open = PendingIntent.getActivity(this, 0,
-                new Intent(this, Device.current(this) == Device.VISION ? XrActivity.class : MainActivity.class)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                new Intent(this, WatchActivity.companion ? WatchActivity.class
+                        : Device.current(this) == Device.VISION ? XrActivity.class : MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                 PendingIntent.FLAG_IMMUTABLE);
         Notification.Builder n = new Notification.Builder(this, CHANNEL)
                 .setSmallIcon(R.drawable.ic_launcher_monochrome)

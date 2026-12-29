@@ -11,6 +11,7 @@
 #include "vision_home.h"
 #include "vision_imu.h"
 #include "vision_memory.h"
+#include "vision_policy.h"
 #include "vision_tables.h"
 #include "vision_tracking.h"
 #include "wait_trace.h"
