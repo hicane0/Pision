@@ -27,10 +27,10 @@ Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
  4 files changed, 63 insertions(+), 14 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/pass.rs b/crates/metal2vulkan-runtime/src/pass.rs
-index 3eec215583df323b8b149f8e09a55e99cdcb82aa..7eabc6169ee4a843a96632db6b641c1ae8b32c8b 100644
+index ea5fe3a5c4806e16e4498ee05f7e27c6e4c270b1..877802575945958fa2a7fdad114c32f9c7d93b74 100644
 --- a/crates/metal2vulkan-runtime/src/pass.rs
 +++ b/crates/metal2vulkan-runtime/src/pass.rs
-@@ -1122,10 +1122,16 @@ impl DiscardMask {
+@@ -1177,10 +1177,16 @@ impl DiscardMask {
  /// Passes with persistent output (stored directly or resolved) and discardable `Memoryless`
  /// colour, depth, or stencil attachments (`DontCare`, or `MultisampleResolve` whose resolve target
  /// is stored directly or copied out from the resolved image at encoder end). Excludes late
@@ -49,7 +49,7 @@ index 3eec215583df323b8b149f8e09a55e99cdcb82aa..7eabc6169ee4a843a96632db6b641c1a
          return DiscardMask::EMPTY;
      }
      let mut stored = false;
-@@ -1186,6 +1192,11 @@ pub(crate) fn discardable(pass: &Pass, desc: &RenderPassDescriptor) -> DiscardMa
+@@ -1241,6 +1247,11 @@ pub(crate) fn discardable(pass: &Pass, desc: &RenderPassDescriptor) -> DiscardMa
              return DiscardMask::EMPTY;
          };
          if discard {
@@ -61,22 +61,22 @@ index 3eec215583df323b8b149f8e09a55e99cdcb82aa..7eabc6169ee4a843a96632db6b641c1a
              mask.colors |= 1 << i;
          }
      }
-@@ -2223,8 +2234,8 @@ impl Pass {
+@@ -2392,8 +2403,8 @@ impl Pass {
              let mut has_target = false;
-             let mut safe = !pass.resolving;
+             let mut safe = !self.resolving;
              if safe {
 -                // Both paths check the actual store mask at begin time. A nonempty
 -                // discard mask excludes extra planes, layers, copies and visibility queries.
 +                // Both paths check the actual store mask at begin time. Extra planes
 +                // follow all Metal slots and are never in that mask.
-                 let scratch = pass.samples == vk::SampleCountFlags::TYPE_1
-                     && pass.depth.is_none()
-                     && pass.stencil.is_none();
+                 let scratch = self.samples == vk::SampleCountFlags::TYPE_1
+                     && self.depth.is_none()
+                     && self.stencil.is_none();
 diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
-index a54ae5d8e272bc8110751d7bea37106d023ea9a2..7e268111568a84a6e0303929510d37d3737731e4 100644
+index a7772efeaf5ef6e13381b6bf3d2f347267730f2f..114410fe0c425420b2f0d565c1488996371c9eff 100644
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
-@@ -3684,16 +3684,21 @@ impl RenderCommandEncoder {
+@@ -4455,16 +4455,21 @@ impl RenderCommandEncoder {
      /// The colours of the pass, as bindings of set 3, that a draw of a pipeline which takes the set
      /// may read through it: `colors`, those its fragment function reads in place itself, to fetch
      /// them or to blend over them (`Draws::in_place_colors`), and those its texture slots read so.
@@ -105,22 +105,22 @@ index a54ae5d8e272bc8110751d7bea37106d023ea9a2..7e268111568a84a6e0303929510d37d3
  
      /// Before a draw whose pipeline takes set 3 (`Draws::inputs`): the pass's set 3, holding each
 diff --git a/crates/metal2vulkan-runtime/src/tests/labels.rs b/crates/metal2vulkan-runtime/src/tests/labels.rs
-index d169a53b697efee59e338653605064aa5d440089..72a8372f9d161471547349b59b189800e5a7c767 100644
+index aa387778a1946b5d4f1618bc59a19cd1f564e83e..eedb00e547ef66afe744be8f46220f784a448f3d 100644
 --- a/crates/metal2vulkan-runtime/src/tests/labels.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
-@@ -1195,6 +1195,7 @@ labels! {
-     TwoPlaneRefusals = "two_plane_refusals",
+@@ -1510,6 +1510,7 @@ labels! {
      TwoPlaneSurface = "two_plane_surface",
      TwoPlaneSurfaceFetch = "two_plane_surface_fetch",
+     TwoPlaneSurfaceFetchElements = "two_plane_surface_fetch_elements",
 +    TwoPlaneSurfaceFetchWithoutLoop = "two_plane_surface_fetch_without_loop",
      TwoPlaneSurfaceUnread = "two_plane_surface_unread",
-     TwoPlaneTargets = "two_plane_targets",
-     TwoPlaneTexelPitch = "two_plane_texel_pitch",
+     TwoPlaneSurfaceUnreadTileOnly = "two_plane_surface_unread_tile_only",
+     TwoPlaneSurfaceView = "two_plane_surface_view",
 diff --git a/crates/metal2vulkan-runtime/src/tests/two_plane_targets.rs b/crates/metal2vulkan-runtime/src/tests/two_plane_targets.rs
-index b35d9617765e73b7152b0ab8df49805c53f1c6ef..13b928697ed28da740b63b2476eae7cca4ef7aa6 100644
+index cc39523dc7907a0a2b051f7ea1f8a1fba40a43d0..05fb43b5fa6a1b441a27bcb5a92a9d2f512fc689 100644
 --- a/crates/metal2vulkan-runtime/src/tests/two_plane_targets.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/two_plane_targets.rs
-@@ -1158,7 +1158,11 @@ mod on_device {
+@@ -1545,7 +1545,11 @@ mod on_device {
          let mut d = RenderPipelineDescriptor::new(function(&groups, "cg_cover"));
          d.fragment = Some(function(&blend, "exf_fetch_blend"));
          d.color_attachments[0] = Some(ColorAttachmentDescriptor::new(TWO));
@@ -133,7 +133,7 @@ index b35d9617765e73b7152b0ab8df49805c53f1c6ef..13b928697ed28da740b63b2476eae7cc
              let _textures = (device.grant_indices(IndexClass::Texture, 1, 2))
                  .unwrap_or_else(|e| panic!("{name}: {e}"));
              let queue = device.new_command_queue(1).expect("a queue");
-@@ -1173,7 +1177,10 @@ mod on_device {
+@@ -1560,7 +1564,10 @@ mod on_device {
                      for pf in [PixelFormat::RGBA16Float, PixelFormat::R32Float] {
                          descriptor.color_attachments[1 + extra.len()] =
                              Some(ColorAttachmentDescriptor::new(pf));
@@ -145,7 +145,7 @@ index b35d9617765e73b7152b0ab8df49805c53f1c6ef..13b928697ed28da740b63b2476eae7cc
                      }
                  }
                  let state = state(name, &device, &descriptor);
-@@ -1184,13 +1191,29 @@ mod on_device {
+@@ -1575,13 +1582,29 @@ mod on_device {
                  let mut colors = vec![Some(&surfaced)];
                  colors.extend(extra.iter().map(Some));
                  let command_buffer = queue.command_buffer().expect("a command buffer");
@@ -160,7 +160,7 @@ index b35d9617765e73b7152b0ab8df49805c53f1c6ef..13b928697ed28da740b63b2476eae7cc
                  (encoder.set_render_pipeline_state(&state))
                      .unwrap_or_else(|e| panic!("{name}: {e}"));
                  let drew = encoder.draw_primitives(PrimitiveType::Triangle, 0, 3, 1, 0);
-                 if inputs {
+                 if fetches {
                      drew.unwrap_or_else(|e| panic!("{name}: {form:?}: fetch: {e}"));
 +                    if !extra.is_empty() {
 +                        assert_eq!(
@@ -176,7 +176,7 @@ index b35d9617765e73b7152b0ab8df49805c53f1c6ef..13b928697ed28da740b63b2476eae7cc
                  } else {
                      assert!(
                          matches!(
-@@ -1232,7 +1255,16 @@ mod on_device {
+@@ -1626,7 +1649,16 @@ mod on_device {
                  drop((command_buffer, surfaced, buffer));
              }
              drop(queue);
@@ -193,4 +193,4 @@ index b35d9617765e73b7152b0ab8df49805c53f1c6ef..13b928697ed28da740b63b2476eae7cc
 +        );
      }
  
-     /// A four-colour-attachment pass (`[RGB10A8_2P_XR10, RGBA16Float, R32Float, RGBA8Unorm]`)
+     /// A surface's texture takes one element of set 2 past the textures for its alpha plane's

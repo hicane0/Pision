@@ -21,16 +21,16 @@ Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
 ---
  .../src/core/platform/resource.rs             | 10 +++
  .../src/rt_platform/render_pipeline.rs        | 13 ++++
- crates/reims-vgpu/src/graphics.rs             | 43 ++++++++----
- crates/reims-vgpu/src/graphics/decode/mod.rs  | 24 +++++++
- crates/reims-vgpu/src/graphics/precompile.rs  | 68 +++++++++++++++++--
- 5 files changed, 137 insertions(+), 21 deletions(-)
+ crates/reims-vgpu/src/graphics.rs             | 38 ++++++----
+ crates/reims-vgpu/src/graphics/decode/mod.rs  | 29 +++++++
+ crates/reims-vgpu/src/graphics/precompile.rs  | 75 ++++++++++++++++---
+ 5 files changed, 142 insertions(+), 23 deletions(-)
 
 diff --git a/crates/reims-vgpu-vulkan/src/core/platform/resource.rs b/crates/reims-vgpu-vulkan/src/core/platform/resource.rs
-index 6b26f1880732e6bb9f2d9abf2f56b098092bd185..0775590cee54b6c6b7844e42ae994f3f837941a2 100644
+index 474b13fddab6841c800cf3a3605501759c9c3020..72714b9db994ad5f963aa85e10681effccda8876 100644
 --- a/crates/reims-vgpu-vulkan/src/core/platform/resource.rs
 +++ b/crates/reims-vgpu-vulkan/src/core/platform/resource.rs
-@@ -726,6 +726,16 @@ pub trait RenderPipeline<P: Platform>: Handle {
+@@ -793,6 +793,16 @@ pub trait RenderPipeline<P: Platform>: Handle {
      ///
      /// [`DisplayPipelineCache`]: crate::core::display::pipeline::DisplayPipelineCache
      fn finish(&self) -> Result<(), String>;
@@ -48,10 +48,10 @@ index 6b26f1880732e6bb9f2d9abf2f56b098092bd185..0775590cee54b6c6b7844e42ae994f3f
  
  /// One function-constant value, keyed by its index (`setConstantValue:type:atIndex:`).
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/render_pipeline.rs b/crates/reims-vgpu-vulkan/src/rt_platform/render_pipeline.rs
-index faa8d98b092c58723910c8b736b88b291fd4a8da..5259d60518da7fc18198d26d35a2cd7c7f6d87ca 100644
+index fcc08f47d639bb75574d80e18dcc268571cfeeda..c11608e14e2fff5ef9d9cede4c619ef188c6bf34 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/render_pipeline.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/render_pipeline.rs
-@@ -810,6 +810,19 @@ impl RenderPipeline<RtPlatform> for RtObj<RtRenderPipeline> {
+@@ -1044,6 +1044,19 @@ impl RenderPipeline<RtPlatform> for RtObj<RtRenderPipeline> {
              State::Tile(state) => state.finish_pipeline(),
          })
      }
@@ -72,10 +72,10 @@ index faa8d98b092c58723910c8b736b88b291fd4a8da..5259d60518da7fc18198d26d35a2cd7c
  
  #[cfg(test)]
 diff --git a/crates/reims-vgpu/src/graphics.rs b/crates/reims-vgpu/src/graphics.rs
-index 714364fe0bc34b2affa766fcf3af8b09a11a8e92..8661e1cfc9ca6252e462d34751faae3c9812f4b6 100644
+index d908069f8a91b51f231ed96d7cbcad166c1880f0..8f65efeccc364196f735d98a3c384badd30a6eb8 100644
 --- a/crates/reims-vgpu/src/graphics.rs
 +++ b/crates/reims-vgpu/src/graphics.rs
-@@ -264,16 +264,22 @@ struct Replay {
+@@ -273,16 +273,22 @@ struct Replay {
      told: Mutex<Instant>,
  }
  
@@ -104,7 +104,7 @@ index 714364fe0bc34b2affa766fcf3af8b09a11a8e92..8661e1cfc9ca6252e462d34751faae3c
      }
  }
  
-@@ -5766,10 +5772,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
+@@ -6407,10 +6413,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
              of,
              what,
              Box::new(move || {
@@ -116,21 +116,16 @@ index 714364fe0bc34b2affa766fcf3af8b09a11a8e92..8661e1cfc9ca6252e462d34751faae3c
              }),
          ) {
              compile();
-@@ -5974,7 +5977,12 @@ impl<P: ApiPlatform> GraphicsControl<P> {
-         let (compiled, _) = stage::making(|| compile_refusing::<P>(&self.device, job));
-         // As `store_made`: a handle whose finish failed is kept, and its draws make what it left
+@@ -6625,7 +6628,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
          // at their encode, so it is no warm pipeline.
--        let outcome = match (compiled.is_made(), compiled.is_made() && compiled.finish(0)) {
-+        let finished = compiled.is_made()
-+            && match &entry.drawn {
-+                None => compiled.finish(0),
-+                Some(drawn) => compiled.finish_draw_form(&self.device, drawn),
-+            };
-+        let outcome = match (compiled.is_made(), finished) {
-             (false, _) => Replayed::Unmade,
-             (true, false) => Replayed::Unfinished,
-             (true, true) => Replayed::Made,
-@@ -5998,6 +6006,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
+         let outcome = if compiled.is_refused() {
+             Replayed::Unmade
+-        } else if compiled.finish(0) {
++        } else if match &entry.drawn { Some(drawn) => compiled.finish_draw_form(&self.device, drawn), None => compiled.finish(0) } {
+             Replayed::Made
+         } else {
+             Replayed::Unfinished
+@@ -6649,6 +6652,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
          ticket: Ticket,
          poster: CompletionPoster,
          remade: bool,
@@ -138,7 +133,7 @@ index 714364fe0bc34b2affa766fcf3af8b09a11a8e92..8661e1cfc9ca6252e462d34751faae3c
      ) {
          entry::run(|_| {
              let creating = Creating::of(&job, ticket);
-@@ -6012,12 +6021,18 @@ impl<P: ApiPlatform> GraphicsControl<P> {
+@@ -6663,12 +6667,18 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                          creating.obj_id
                      );
                      let me = Arc::clone(self);
@@ -158,7 +153,7 @@ index 714364fe0bc34b2affa766fcf3af8b09a11a8e92..8661e1cfc9ca6252e462d34751faae3c
                      self.settle(compiled, creating, &poster)
                  }
              }
-@@ -6035,7 +6050,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
+@@ -6686,7 +6696,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
      fn held_end(
          self: &Arc<Self>,
          end: FillEnd,
@@ -167,7 +162,7 @@ index 714364fe0bc34b2affa766fcf3af8b09a11a8e92..8661e1cfc9ca6252e462d34751faae3c
          creating: Creating,
          poster: CompletionPoster,
          first: CompiledPipeline<P>,
-@@ -6065,7 +6080,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
+@@ -6716,7 +6726,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
          let settle = move || {
              if end == FillEnd::Filled && me.pending.live(creating.ticket) {
                  drop(first);
@@ -177,13 +172,18 @@ index 714364fe0bc34b2affa766fcf3af8b09a11a8e92..8661e1cfc9ca6252e462d34751faae3c
                  entry::run(|_| {
                      drop(again);
 diff --git a/crates/reims-vgpu/src/graphics/decode/mod.rs b/crates/reims-vgpu/src/graphics/decode/mod.rs
-index 449dac2b4c59172d85884c315a16b5e6cfaf508b..66c86a399bb3a9f7872a78ae8f30159ee1c0b3c6 100644
+index 9726231718413dde2246882a7165589c2629f9b9..84b892d2d1b73aaa53c28f8fa3b6a6bcc2b6829c 100644
 --- a/crates/reims-vgpu/src/graphics/decode/mod.rs
 +++ b/crates/reims-vgpu/src/graphics/decode/mod.rs
-@@ -7900,6 +7900,30 @@ impl<P: Platform> CompiledPipeline<P> {
-         self.handle.is_some()
+@@ -8199,6 +8199,35 @@ impl<P: Platform> CompiledPipeline<P> {
+         }
      }
  
++    /// Whether compilation produced a live pipeline handle (not refused).
++    pub(crate) fn is_made(&self) -> bool {
++        self.handle.is_some()
++    }
++
 +    /// Has `tell` hear of each form a draw makes of the render pipeline beside its own
 +    /// ([`RenderPipeline::on_draw_form`]).
 +    pub(crate) fn on_draw_form(&self, tell: impl Fn(&[u8]) + Send + Sync + 'static) {
@@ -212,23 +212,22 @@ index 449dac2b4c59172d85884c315a16b5e6cfaf508b..66c86a399bb3a9f7872a78ae8f30159e
      fn made(obj_id: u64, handle: ObjHandle<P>, reflection: RgfxPipelineReflection) -> Self {
          CompiledPipeline {
 diff --git a/crates/reims-vgpu/src/graphics/precompile.rs b/crates/reims-vgpu/src/graphics/precompile.rs
-index 559c4bbcd144583d5a07a4afe36aef61a2198485..092ca682ff519727386388a6537297fde3dfb075 100644
+index 7cc93e6c9a928e4864225c0daf725bb2bceea56f..70c0d0bfe078293792cd2c000034ca76fefc4e42 100644
 --- a/crates/reims-vgpu/src/graphics/precompile.rs
 +++ b/crates/reims-vgpu/src/graphics/precompile.rs
-@@ -16,6 +16,12 @@
- //! offset (u32) and key, then the first time it was seen (u64, milliseconds since the host
- //! started), which its name, the SHA-256 of the bytes before it, leaves out.
- //!
+@@ -15,6 +15,11 @@
+ //! The replay names each thread's work in `current` or `current-N` ([`mark`]): the entry, and under it the key of
+ //! the library it is making for it, if any. A host that finds that file as it starts was ended
+ //! there, and leaves it out ([`recover`]).
 +//! A draw may need another form of a render pipeline than its create makes: for a pass that lacks
 +//! some of its colours, or for one eye of two (`RenderPipeline::on_draw_form`). Each such form is an
 +//! entry of its own, under `MAGIC_DRAWN` and with the form's bytes (16 and
 +//! 4 for each texture slot it is made for) after the libraries: the
 +//! replay makes the create again and then that form of it.
-+//!
+ //!
  //! One writer thread owns the directory's contents: it writes what the host keeps, counts the
  //! bytes, and prunes ([`prune`]) at its start, whenever a write takes the directory past
- //! [`CAP_BYTES`], and when the replay asks. Each file a prune removes leaves the index the
-@@ -53,6 +59,7 @@ pub(crate) fn may_take(n: usize) -> bool {
+@@ -53,6 +58,7 @@ pub(crate) fn may_take(n: usize) -> bool {
  }
  
  const MAGIC: &[u8; 8] = b"RVGPC001";
@@ -236,7 +235,7 @@ index 559c4bbcd144583d5a07a4afe36aef61a2198485..092ca682ff519727386388a6537297fd
  const CAP_BYTES: u64 = 128 << 20;
  const KEEP_BYTES: u64 = 96 << 20;
  const LIMITS: Limits = Limits {
-@@ -82,6 +89,8 @@ pub(crate) struct Entry {
+@@ -82,6 +88,8 @@ pub(crate) struct Entry {
      pub(crate) hash: Hash,
      pub(crate) form: Vec<u8>,
      pub(crate) libraries: Vec<(u32, LibraryKey)>,
@@ -245,7 +244,20 @@ index 559c4bbcd144583d5a07a4afe36aef61a2198485..092ca682ff519727386388a6537297fd
      first_seen: u64,
  }
  
-@@ -271,9 +280,26 @@ pub(crate) fn note_library(key: LibraryKey, bytes: &[u8]) {
+@@ -178,7 +186,11 @@ impl Quarantine {
+ 
+     /// Whether entry `hash` of `libraries` is left out.
+     fn holds(&self, hash: &Hash, libraries: &[(u32, LibraryKey)]) -> bool {
+-        self.entries.contains(hash) || libraries.iter().any(|(_, k)| self.libraries.contains(k))
++        self.holds_keys(hash, libraries.iter().map(|(_, key)| key))
++    }
++
++    fn holds_keys<'a>(&self, hash: &Hash, mut keys: impl Iterator<Item = &'a LibraryKey>) -> bool {
++        self.entries.contains(hash) || keys.any(|key| self.libraries.contains(key))
+     }
+ 
+     /// Adds what a host ended in: entry `hash`, or library `library` as it was made for it.
+@@ -372,9 +384,26 @@ pub(crate) fn note_library(key: LibraryKey, bytes: &[u8]) {
      }
  }
  
@@ -274,7 +286,7 @@ index 559c4bbcd144583d5a07a4afe36aef61a2198485..092ca682ff519727386388a6537297fd
      let mut bytes = Vec::with_capacity(form.len() + 48 + libraries.len() * 36);
      bytes.extend_from_slice(MAGIC);
      bytes.extend_from_slice(&(form.len() as u32).to_le_bytes());
-@@ -283,6 +309,13 @@ pub(crate) fn note_pipeline(form: &[u8], libraries: &[(u32, LibraryKey)]) {
+@@ -384,8 +413,15 @@ pub(crate) fn note_pipeline(form: &[u8], libraries: &[(u32, LibraryKey)]) {
          bytes.extend_from_slice(&at.to_le_bytes());
          bytes.extend_from_slice(key);
      }
@@ -286,9 +298,12 @@ index 559c4bbcd144583d5a07a4afe36aef61a2198485..092ca682ff519727386388a6537297fd
 +/// Keeps the entry of `bytes`, which lack the time, once a run.
 +fn keep(store: &Store, mut bytes: Vec<u8>, keys: Vec<LibraryKey>) {
      let hash: Hash = Sha256::digest(&bytes).into();
-     if store.quarantined.contains(&hash) {
+-    if store.quarantine.holds(&hash, libraries) {
++    if store.quarantine.holds_keys(&hash, keys.iter()) {
          return;
-@@ -292,7 +325,6 @@ pub(crate) fn note_pipeline(form: &[u8], libraries: &[(u32, LibraryKey)]) {
+     }
+     if !lock(&store.index).seen.insert(hash) {
+@@ -393,7 +429,6 @@ pub(crate) fn note_pipeline(form: &[u8], libraries: &[(u32, LibraryKey)]) {
      }
      let ms = store.started.elapsed().as_millis() as u64;
      bytes.extend_from_slice(&ms.to_le_bytes());
@@ -296,7 +311,7 @@ index 559c4bbcd144583d5a07a4afe36aef61a2198485..092ca682ff519727386388a6537297fd
      let _ = store.writes.send(Write::Entry { hash, bytes, keys });
  }
  
-@@ -312,7 +344,8 @@ pub(crate) fn entries() -> Vec<Entry> {
+@@ -414,7 +449,8 @@ pub(crate) fn entries() -> Vec<Entry> {
  
  fn parse(hash: Hash, bytes: &[u8]) -> Option<Entry> {
      let body = bytes.get(..bytes.len().checked_sub(8)?)?;
@@ -306,7 +321,7 @@ index 559c4bbcd144583d5a07a4afe36aef61a2198485..092ca682ff519727386388a6537297fd
          return None;
      }
      let u32_at = |at: usize| Some(u32::from_le_bytes(body.get(at..at + 4)?.try_into().ok()?));
-@@ -326,14 +359,23 @@ fn parse(hash: Hash, bytes: &[u8]) -> Option<Entry> {
+@@ -428,14 +464,23 @@ fn parse(hash: Hash, bytes: &[u8]) -> Option<Entry> {
          libraries.push((u32_at(at)?, body.get(at + 4..at + 36)?.try_into().ok()?));
          at += 36;
      }
@@ -333,7 +348,7 @@ index 559c4bbcd144583d5a07a4afe36aef61a2198485..092ca682ff519727386388a6537297fd
          first_seen,
      })
  }
-@@ -549,8 +591,20 @@ mod tests {
+@@ -648,8 +693,20 @@ mod tests {
          assert_eq!(entry.form, [1, 2, 3]);
          assert_eq!(entry.libraries, libraries);
          assert_eq!(entry.first_seen, 42);

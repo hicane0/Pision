@@ -23,10 +23,10 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  2 files changed, 153 insertions(+), 18 deletions(-)
 
 diff --git a/crates/reims-vgpu/src/graphics/decode/surface_cache.rs b/crates/reims-vgpu/src/graphics/decode/surface_cache.rs
-index 2f9f08c7474a97a79056b83e727e71bbd8dc6176..ac3c31555c3f33aafdbb60f99e2fdcae82fab01f 100644
+index a70b5a1ddefad5a08777044e241e4f545e393a81..a4a52c25daca1f3f6e4c102927f0248d41bd7684 100644
 --- a/crates/reims-vgpu/src/graphics/decode/surface_cache.rs
 +++ b/crates/reims-vgpu/src/graphics/decode/surface_cache.rs
-@@ -574,9 +574,12 @@
+@@ -590,9 +590,12 @@
  //!   each dirty shape owes no fill and lies in the surface's texels, its byte and pitch whole
  //!   texels apart. Into a view, each shape's rows go at their place and pitch; through pieces,
  //!   the GPU copies them into one piece that holds the shapes' extent from 16 bytes below its
@@ -41,7 +41,7 @@ index 2f9f08c7474a97a79056b83e727e71bbd8dc6176..ac3c31555c3f33aafdbb60f99e2fdcae
  //!   out of the buffer moves one GPU copy more of each byte (the write-back, then the copy out),
  //!   and makes the buffer's memory where it holds none. The shapes then hold no write the next
  //!   copy out must take, and the buffer lacks the pages ([`SurfaceCache::lacks`]), as after a
-@@ -1503,10 +1506,11 @@ impl<P: Platform> SurfaceCache<P> {
+@@ -1604,10 +1607,11 @@ impl<P: Platform> SurfaceCache<P> {
      /// shapes, with none through its buffer (the module doc, "Straight downloads"): the rows of
      /// the dirty shapes, sorted and apart, which the pages take; and the bytes of the surface the
      /// GPU's copies write, which a copy through pieces of `piece` bytes lays in one piece: the
@@ -55,7 +55,7 @@ index 2f9f08c7474a97a79056b83e727e71bbd8dc6176..ac3c31555c3f33aafdbb60f99e2fdcae
      fn straight_out(&self, piece: u64) -> Option<StraightOut> {
          // The largest texel's bytes: a piece's bytes from a multiple of it keep every shape's
          // rows whole texels from the piece's first byte.
-@@ -1559,24 +1563,24 @@ impl<P: Platform> SurfaceCache<P> {
+@@ -1660,24 +1664,24 @@ impl<P: Platform> SurfaceCache<P> {
          }
          let extent = extent?;
          rows.sort_by_key(|r| r.start);
@@ -91,7 +91,7 @@ index 2f9f08c7474a97a79056b83e727e71bbd8dc6176..ac3c31555c3f33aafdbb60f99e2fdcae
          Some(StraightOut { cpu, gpu })
      }
  }
-@@ -1585,8 +1589,33 @@ impl<P: Platform> SurfaceCache<P> {
+@@ -1686,8 +1690,33 @@ impl<P: Platform> SurfaceCache<P> {
  struct StraightOut {
      /// The dirty shapes' rows, sorted and apart: what the pages take.
      cpu: Vec<Range<u64>>,
@@ -127,7 +127,7 @@ index 2f9f08c7474a97a79056b83e727e71bbd8dc6176..ac3c31555c3f33aafdbb60f99e2fdcae
  }
  
  /// A copy of a cache into its pages on the transfer queue ([`SurfaceCaches::write_back`]): the
-@@ -14268,6 +14297,23 @@ fn pack(ranges: impl IntoIterator<Item = Range<u64>>, piece: u64) -> Packed {
+@@ -15028,6 +15057,23 @@ fn pack(ranges: impl IntoIterator<Item = Range<u64>>, piece: u64) -> Packed {
      Packed { lens, places }
  }
  
@@ -151,7 +151,7 @@ index 2f9f08c7474a97a79056b83e727e71bbd8dc6176..ac3c31555c3f33aafdbb60f99e2fdcae
  /// Of `spans`, ascending and apart, the parts that lie in each of `places`, in their order, as
  /// [`pack`] made them: each with the place's piece and the offset there of its first byte, and
  /// the index in `spans` of the span it is of.
-@@ -15457,7 +15503,7 @@ fn copy_on<P: Platform>(
+@@ -16217,7 +16263,7 @@ fn copy_on<P: Platform>(
          // ([`SurfaceCache::past_in_place`]).
          let out = match (&cache.pages, way) {
              (Some(CachePages::Copied(_)), Way::Out) => match straight {
@@ -160,7 +160,7 @@ index 2f9f08c7474a97a79056b83e727e71bbd8dc6176..ac3c31555c3f33aafdbb60f99e2fdcae
                  None => Some(cache.out_bytes(counts, timed)),
              },
              _ => None,
-@@ -15480,6 +15526,7 @@ fn copy_on<P: Platform>(
+@@ -16240,6 +16286,7 @@ fn copy_on<P: Platform>(
              }
              (Some(CachePages::Copied(_)), _, _) if !nothing => {
                  match out.as_ref().and_then(|(_, gpu)| gpu.as_deref()) {
@@ -168,7 +168,7 @@ index 2f9f08c7474a97a79056b83e727e71bbd8dc6176..ac3c31555c3f33aafdbb60f99e2fdcae
                      Some(spans) => Some(pack(spans.iter().cloned(), spares.piece)),
                      None => Some(pack(std::iter::once(0..cache.length), spares.piece)),
                  }
-@@ -24933,6 +24980,43 @@ pub(super) mod tests {
+@@ -26070,6 +26117,43 @@ pub(super) mod tests {
          }
      }
  
@@ -213,10 +213,10 @@ index 2f9f08c7474a97a79056b83e727e71bbd8dc6176..ac3c31555c3f33aafdbb60f99e2fdcae
      /// piece's end is split there, its rest at the next piece's first byte; every piece is whole
      /// but the last, its bytes rounded up to rt's granule and no longer than a piece; an empty
 diff --git a/crates/reims-vgpu/src/graphics/decode/surface_shapes.rs b/crates/reims-vgpu/src/graphics/decode/surface_shapes.rs
-index a3094577a0e02b937ee154c9b7681eaf1fcf6b10..772755ee140cb375b411e6e86e7a06191a40362d 100644
+index 7a9565aff331767c9e440cd4f955e1024b6a7468..f18a2cbe2ee6803183cbc5716c76bdbf1de4b04b 100644
 --- a/crates/reims-vgpu/src/graphics/decode/surface_shapes.rs
 +++ b/crates/reims-vgpu/src/graphics/decode/surface_shapes.rs
-@@ -5684,6 +5684,57 @@ mod tests {
+@@ -5989,6 +5989,57 @@ mod tests {
          assert_eq!((shapes.written_back, shapes.downloaded), (0, 1));
      }
  

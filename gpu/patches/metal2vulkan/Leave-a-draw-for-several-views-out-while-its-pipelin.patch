@@ -43,16 +43,16 @@ Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
  crates/metal2vulkan-runtime/src/counters.rs   |  37 +++++
  crates/metal2vulkan-runtime/src/device.rs     |  32 ++++
  crates/metal2vulkan-runtime/src/render.rs     | 146 +++++++++++++++++-
- .../src/render_encoder.rs                     |  25 ++-
+ .../src/render_encoder.rs                     |  23 ++-
  .../src/tests/amplification.rs                |  97 ++++++++++++
  .../metal2vulkan-runtime/src/tests/labels.rs  |   1 +
- 6 files changed, 336 insertions(+), 2 deletions(-)
+ 6 files changed, 334 insertions(+), 2 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/counters.rs b/crates/metal2vulkan-runtime/src/counters.rs
-index 638f241cf15bc820bf74765816d87f22eb242410..ae1b5ba17febb4d3df79c4c1363cd06c02558943 100644
+index 0ee1862f9eb9d802cbe0c09a35a4fa1aa165ff98..8d82ab6564cb525c836d7042c3843b071c9a5842 100644
 --- a/crates/metal2vulkan-runtime/src/counters.rs
 +++ b/crates/metal2vulkan-runtime/src/counters.rs
-@@ -1175,6 +1175,11 @@ struct Atomics {
+@@ -1238,6 +1238,11 @@ struct Atomics {
      content_makes: [AtomicU64; 3],
      /// [`Metrics::failed_finishes`].
      failed_finishes: AtomicU64,
@@ -64,7 +64,7 @@ index 638f241cf15bc820bf74765816d87f22eb242410..ae1b5ba17febb4d3df79c4c1363cd06c
      /// [`Counters::variant_makes`].
      variant_makes: Mutex<VariantMakes>,
      blocks_made: AtomicU64,
-@@ -1754,6 +1759,20 @@ impl Counters {
+@@ -1857,6 +1862,20 @@ impl Counters {
          self.atomics.failed_finishes.fetch_add(1, Relaxed);
      }
  
@@ -85,7 +85,7 @@ index 638f241cf15bc820bf74765816d87f22eb242410..ae1b5ba17febb4d3df79c4c1363cd06c
      /// One more graphics pipeline library of `part` made, in `nanos` nanoseconds
      /// ([`Metrics::front_libraries_made`], [`Metrics::back_libraries_made`]).
      pub(crate) fn library_made(&self, part: LibraryPart, nanos: u64) {
-@@ -2994,6 +3013,10 @@ impl Counters {
+@@ -3136,6 +3155,10 @@ impl Counters {
              finished_pipelines: finished[0],
              finished_pipeline_nanos: finished[1],
              failed_finishes: a.failed_finishes.load(Relaxed),
@@ -96,7 +96,7 @@ index 638f241cf15bc820bf74765816d87f22eb242410..ae1b5ba17febb4d3df79c4c1363cd06c
              blocks_made: a.blocks_made.load(Relaxed),
              block_bytes_made: a.block_bytes_made.load(Relaxed),
              consumer_allocations: a.consumer_allocations.load(Relaxed),
-@@ -3985,6 +4008,20 @@ pub struct Metrics {
+@@ -4158,6 +4181,20 @@ pub struct Metrics {
      /// ([`first_use_unfinished_waits`](Self::first_use_unfinished_waits)), and reports the
      /// driver's error where that make fails too.
      pub failed_finishes: u64,
@@ -118,10 +118,10 @@ index 638f241cf15bc820bf74765816d87f22eb242410..ae1b5ba17febb4d3df79c4c1363cd06c
      /// blocks among them), the zero source and the parameter ring's blocks.
      pub blocks_made: u64,
 diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
-index 3a1c77a886a91a1344951df6c090334b44c7f822..f9bb2402edcdc9eb44eaf96e136e8eb19f4fd664 100644
+index bf5ff717488b5da84bec920b7551d4f162c74246..3fae94e11b5e7e219000818f53f778cdf55ca2a8 100644
 --- a/crates/metal2vulkan-runtime/src/device.rs
 +++ b/crates/metal2vulkan-runtime/src/device.rs
-@@ -248,6 +248,9 @@ fn role(core: &Arc<Core>) -> Role {
+@@ -249,6 +249,9 @@ fn role(core: &Arc<Core>) -> Role {
  
  type FormatFeatures = (vk::FormatFeatureFlags2, vk::FormatFeatureFlags2);
  
@@ -131,7 +131,7 @@ index 3a1c77a886a91a1344951df6c090334b44c7f822..f9bb2402edcdc9eb44eaf96e136e8eb1
  /// The device itself: what the runtime's threads, every block and every object a command buffer
  /// keeps hold.
  pub(crate) struct Core {
-@@ -636,6 +639,9 @@ pub(crate) struct Core {
+@@ -717,6 +720,9 @@ pub(crate) struct Core {
      pub(crate) places: Places,
      /// The zero source, once the block-maker thread made it ([`crate::fill::zeros`]).
      pub(crate) filler: OnceLock<Filler>,
@@ -141,15 +141,15 @@ index 3a1c77a886a91a1344951df6c090334b44c7f822..f9bb2402edcdc9eb44eaf96e136e8eb1
      pub(crate) recorders: Recorders,
      pub(crate) work: Work,
      pub(crate) done: Done,
-@@ -1567,6 +1573,7 @@ impl Device {
+@@ -1774,6 +1780,7 @@ impl Device {
              claims: Mutex::new(HashMap::new()),
              places: Places::new(),
              filler: OnceLock::new(),
 +            late: OnceLock::new(),
-             recorders: Recorders::new(family),
-             work,
-             done,
-@@ -1833,6 +1840,31 @@ impl Device {
+             recorders: Recorders::new(
+                 family,
+                 arm_proprietary.then_some(crate::record::RENDERINGS_MAX),
+@@ -2064,6 +2071,31 @@ impl Device {
          f(*queue)
      }
  
@@ -182,10 +182,10 @@ index 3a1c77a886a91a1344951df6c090334b44c7f822..f9bb2402edcdc9eb44eaf96e136e8eb1
      /// device is torn down.
      pub fn counters(&self) -> Counters {
 diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
-index e4fce0fe1c7f2ff1595e2d92c5158bccc87228ad..5eb8a46fdfc0ee1d206d79fef332b8ca3c0f3933 100644
+index b666f00ef60ad5f296f3476726ebcee4b627bbaf..8024aca6462e570662463247093b956e1fa095bd 100644
 --- a/crates/metal2vulkan-runtime/src/render.rs
 +++ b/crates/metal2vulkan-runtime/src/render.rs
-@@ -136,7 +136,7 @@ use metal2vulkan::pipeline::{
+@@ -138,7 +138,7 @@ use metal2vulkan::pipeline::{
  use metal2vulkan::Budget;
  use std::collections::HashSet;
  use std::ffi::CString;
@@ -194,7 +194,7 @@ index e4fce0fe1c7f2ff1595e2d92c5158bccc87228ad..5eb8a46fdfc0ee1d206d79fef332b8ca
  use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
  
  /// `MTLRenderPipelineState`.
-@@ -1219,6 +1219,9 @@ pub(crate) struct Main {
+@@ -1411,6 +1411,9 @@ pub(crate) struct Main {
      making: Mutex<bool>,
      /// Signalled when a make ends, made or failed: a draw waiting for it looks again.
      ended: Condvar,
@@ -204,7 +204,7 @@ index e4fce0fe1c7f2ff1595e2d92c5158bccc87228ad..5eb8a46fdfc0ee1d206d79fef332b8ca
  }
  
  #[cfg(test)]
-@@ -1371,6 +1374,27 @@ impl Main {
+@@ -1563,6 +1566,27 @@ impl Main {
              .map(|r| r.map_err(|(call, result)| Error::Vulkan { call, result }))
      }
  
@@ -232,7 +232,7 @@ index e4fce0fe1c7f2ff1595e2d92c5158bccc87228ad..5eb8a46fdfc0ee1d206d79fef332b8ca
      /// Makes the pipeline with `make` on the calling thread, where it is neither resolved nor being
      /// made: its nanoseconds where this made it, `None` where it is already made or another thread
      /// is making it, or the error (permanent Vulkan refusals are cached and returned immediately;
-@@ -3801,6 +3825,126 @@ impl RenderCompiled {
+@@ -4172,6 +4196,126 @@ impl RenderCompiled {
          }
      }
  
@@ -259,7 +259,7 @@ index e4fce0fe1c7f2ff1595e2d92c5158bccc87228ad..5eb8a46fdfc0ee1d206d79fef332b8ca
 +                kind: crate::DrawKind::SamplePositions,
 +            }));
 +        }
-+        if !inputs && self.needs_own_inputs() {
++        if !inputs && self.needs_inputs() {
 +            return Err(Error::Unsupported(Gap::Draw {
 +                kind: crate::DrawKind::FetchedAttachment,
 +            }));
@@ -360,10 +360,10 @@ index e4fce0fe1c7f2ff1595e2d92c5158bccc87228ad..5eb8a46fdfc0ee1d206d79fef332b8ca
      /// the no inputs form ([`Bare`]), and of its words twin's of the form, where it has a twin.
      fn cells_of(&self, inputs: bool) -> (&Cells, Option<&Cells>) {
 diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
-index c14b5f9f53f87e7807c54316d158c11715e68e18..e048dfc59206b8dd044bf8722218e5153adddcfe 100644
+index 2f963c1820b3a03c5b5870085dcea9b2fff2616b..0fcf64dbc0ee3305bb5a9720b7397581fb860b40 100644
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
-@@ -189,6 +189,18 @@ use std::sync::Arc;
+@@ -211,6 +211,18 @@ use std::sync::Arc;
  
  mod tile;
  
@@ -382,26 +382,24 @@ index c14b5f9f53f87e7807c54316d158c11715e68e18..e048dfc59206b8dd044bf8722218e515
  /// `MTLViewport`: an origin and size in pixels, and a depth range.
  #[derive(Clone, Copy, Debug, PartialEq)]
  pub struct Viewport {
-@@ -5568,7 +5580,18 @@ impl RenderCommandEncoder {
-         // The content's `VkPipeline` of its pass's form (`crate::render_pass`): a pass of the no
-         // inputs form binds no set 3, its pipeline reading every attachment by the copy form.
-         let own_inputs = self.own_inputs();
--        let pipeline = compiled.pipeline(topology, self.raster, words, own_inputs)?;
-+        // A later pose can redraw colour, but a later command may need this draw's shader
-+        // stores immediately. Wait for those even on a draw for both eyes.
-+        let pipeline = match may_skip_draw(self.amplification.count, draws.writes_memory) {
-+            false => compiled.pipeline(topology, self.raster, words, own_inputs)?,
-+            true => match compiled.pipeline_made(topology, self.raster, words, own_inputs)? {
-+                Some(pipeline) => pipeline,
-+                None => {
-+                    self.core.counters.left_out_draw();
-+                    return Ok(());
-+                }
-+            },
-+        };
-         let discards = compiled.discards();
-         let writes_memory = draws.writes_memory;
-         // Only extend the split run past ordinary colour draws. Other draws (including
+@@ -6622,7 +6634,16 @@ impl RenderCommandEncoder {
+         let pipeline = match last.pipeline {
+             Some((of, pipeline)) if of == taken => pipeline,
+             _ => {
+-                let made = compiled.pipeline(topology, self.raster, words, own_inputs)?;
++                // Shader stores must complete even if the next pose can redraw colour.
++                let made = if may_skip_draw(self.amplification.count, draws.writes_memory) {
++                    let Some(pipeline) = compiled.pipeline_made(topology, self.raster, words, own_inputs)? else {
++                        self.core.counters.left_out_draw();
++                        return Ok(());
++                    };
++                    pipeline
++                } else {
++                    compiled.pipeline(topology, self.raster, words, own_inputs)?
++                };
+                 last.pipeline = Some((taken, made));
+                 made
+             }
 diff --git a/crates/metal2vulkan-runtime/src/tests/amplification.rs b/crates/metal2vulkan-runtime/src/tests/amplification.rs
 index 4bfc327d052c542dfc8efdb5ec18261e3807bb98..a027f7280a0633fd55bf6c1a4589b8d6de582b58 100644
 --- a/crates/metal2vulkan-runtime/src/tests/amplification.rs
@@ -518,10 +516,10 @@ index 4bfc327d052c542dfc8efdb5ec18261e3807bb98..a027f7280a0633fd55bf6c1a4589b8d6
      /// two-layer target of 4 `Memoryless` samples, colour, depth and stencil, each layer resolved
      /// into its slice. The second viewport begins half a pixel into a column, so a resolve of
 diff --git a/crates/metal2vulkan-runtime/src/tests/labels.rs b/crates/metal2vulkan-runtime/src/tests/labels.rs
-index adbebfc0ea24819e336be4e1cc3477fa173c0d8f..fe90bde134cd1c536119678420f74e5bb01312ab 100644
+index 9363460718f5200fcb6639cf6e26b4364761b480..13bf04f0fba09a47a31e8a11247942508bd9ca76 100644
 --- a/crates/metal2vulkan-runtime/src/tests/labels.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
-@@ -128,6 +128,7 @@ labels! {
+@@ -164,6 +164,7 @@ labels! {
      Amplification = "amplification",
      AmplificationCounts = "amplification_counts",
      AmplificationEyes = "amplification_eyes",

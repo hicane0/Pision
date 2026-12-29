@@ -28,33 +28,33 @@ The device test draws such pairs in one pass, blended and not, on the
 device's own form and through the view without the extension, and holds
 every texel's colour and stencil.
 
-RUNTIME_VERSION 2649 -> 2650.
+RUNTIME_VERSION 2724 -> 2725.
 
 Upstream-Status: Pending
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
 ---
- crates/metal2vulkan-runtime/README.md         |   8 +
- crates/metal2vulkan-runtime/src/command.rs    |  23 +-
+ crates/metal2vulkan-runtime/README.md         |   7 +
+ crates/metal2vulkan-runtime/src/command.rs    |  27 +-
  crates/metal2vulkan-runtime/src/device.rs     |  12 +
  crates/metal2vulkan-runtime/src/floor.rs      |  32 ++-
- crates/metal2vulkan-runtime/src/render.rs     | 185 +++++++++++--
- .../src/render_encoder.rs                     |  25 +-
+ crates/metal2vulkan-runtime/src/render.rs     | 133 +++++++++-
+ .../src/render_encoder.rs                     |  27 +-
  .../src/tests/color_writes.rs                 | 242 ++++++++++++++++++
  .../metal2vulkan-runtime/src/tests/command.rs |   7 +
- .../metal2vulkan-runtime/src/tests/floor.rs   |  38 ++-
- .../metal2vulkan-runtime/src/tests/labels.rs  |  26 +-
+ .../metal2vulkan-runtime/src/tests/floor.rs   |  32 ++-
+ .../metal2vulkan-runtime/src/tests/labels.rs  |  12 +
  crates/metal2vulkan-runtime/src/tests/mod.rs  |   1 +
  crates/metal2vulkan/src/cache/mod.rs          |   2 +-
  crates/metal2vulkan/tests/api_signatures.tsv  |   3 +-
- 13 files changed, 568 insertions(+), 36 deletions(-)
+ 13 files changed, 523 insertions(+), 14 deletions(-)
  create mode 100644 crates/metal2vulkan-runtime/src/tests/color_writes.rs
 
 diff --git a/crates/metal2vulkan-runtime/README.md b/crates/metal2vulkan-runtime/README.md
-index 78cb75d4558804c4b07fde22e1e03ad5a3369557..764a1ce101095f69f13a21bb0aecf34b1b719b23 100644
+index 435b1dc59a708bbdd3467e8e24c1ce4e8fffeab9..2880d87c8c91b4607813c6b0ad99fb54f166b0ff 100644
 --- a/crates/metal2vulkan-runtime/README.md
 +++ b/crates/metal2vulkan-runtime/README.md
-@@ -8774,6 +8774,7 @@ Presenting runs on the runtime's own device; nothing is exported or imported.
+@@ -10164,6 +10164,7 @@ Presenting runs on the runtime's own device; nothing is exported or imported.
  | `VK_KHR_maintenance8` | device, where listed | a sample at a texel offset the shader computes, with the offset as the sample's own `Offset` operand, through the optional feature `maintenance8` below |
  | `VK_EXT_extended_dynamic_state` | device, where listed | no state and no form of the runtime's: every render pipeline's dynamic state is Vulkan 1.3's. Enabled, with the extended-dynamic-state feature below, for a driver that keys work of its own on it (Extended dynamic state, below) |
  | `VK_EXT_sample_locations` | device, where listed | a render pass's sample positions (`RenderPassDescriptor::sample_positions`), as the dynamic sample locations of pipelines made for them, where its properties hold what `Device::programmable_sample_positions_supported` asks; it has no feature |
@@ -62,7 +62,7 @@ index 78cb75d4558804c4b07fde22e1e03ad5a3369557..764a1ce101095f69f13a21bb0aecf34b
  | `VK_EXT_custom_border_color` | device, where reported from the image | Vulkan requires it of a device that enables the border swizzle below; none of its features is enabled |
  | `VK_EXT_border_color_swizzle` | device, where reported from the image | an opaque-black border sampled through a view whose component mapping is not the identity, defined and read through that mapping (Border swizzle, below) |
  | `VK_EXT_device_generated_commands` | device, with indirect command buffers | an indirect command buffer's execution, through `deviceGeneratedCommands`, enabled where the device reports it with the limits an execution needs (Indirect command buffers, above) |
-@@ -9593,6 +9594,13 @@ covers them all. This was read in the release's source, not reproduced in the la
+@@ -11007,6 +11008,12 @@ covers them all. This was read in the release's source, not reproduced in the la
  |---|---|---|
  | `extendedDynamicState` | `VkPhysicalDeviceExtendedDynamicStateFeaturesEXT` | no state of the runtime's; RADV 26.3.1's cache of fragment epilogs, which a depth or stencil output under a dynamic test enable draws through |
  
@@ -72,15 +72,14 @@ index 78cb75d4558804c4b07fde22e1e03ad5a3369557..764a1ce101095f69f13a21bb0aecf34b
 +| Colour-write feature | Structure | Used for |
 +|---|---|---|
 +| `colorWriteEnable` | `VkPhysicalDeviceColorWriteEnableFeaturesEXT` | the colour writes of a content that states of a full and of an empty write mask share, set at each draw where they change |
-+
- ### Mesh stages
+ ### Indirect draws
  
- Where the device lists `VK_EXT_mesh_shader` and reports all three features below, device creation
+ Where the device does not enable `VK_EXT_device_generated_commands` and reports both features
 diff --git a/crates/metal2vulkan-runtime/src/command.rs b/crates/metal2vulkan-runtime/src/command.rs
-index 445e94df0bed2c4c4feb32955c0e000b2e590f45..86de2a2edf3ac6999a166dcf5db6e39a7938eb9b 100644
+index b48f73eec5c33f9eeefa7bb3f545357783046c9c..afce944ef42759e2ccf1ca3595dbe1ac06d803d1 100644
 --- a/crates/metal2vulkan-runtime/src/command.rs
 +++ b/crates/metal2vulkan-runtime/src/command.rs
-@@ -363,6 +363,11 @@ pub(crate) struct Building {
+@@ -395,6 +395,11 @@ pub(crate) struct Building {
      /// a bind of a graphics pipeline that holds it static (the runtime's own), which leaves it
      /// unset (Vulkan's dynamic state) ([`loop_needed`](Self::loop_needed)).
      looped: Option<vk::ImageAspectFlags>,
@@ -92,23 +91,23 @@ index 445e94df0bed2c4c4feb32955c0e000b2e590f45..86de2a2edf3ac6999a166dcf5db6e39a
      /// Whether the current segment's command buffer has set 2, the second-plane array, bound at
      /// the compute and at the graphics bind point ([`bind_planes`](Self::bind_planes)).
      planes: [bool; 2],
-@@ -744,6 +749,7 @@ impl CommandBuffer {
-                         views: crate::bound::Held::default(),
+@@ -953,6 +958,7 @@ impl CommandBuffer {
+                         again: Again::default(),
                          drawn: None,
                          looped: None,
 +                        color_writes: None,
                          planes: [false; 2],
                          arrays_at: [0; 2],
                          planes_at: [0; 2],
-@@ -1806,6 +1812,7 @@ impl Building {
+@@ -2120,6 +2126,7 @@ impl Building {
          self.views.unbound();
          self.drawn = None;
          self.looped = None;
 +        self.color_writes = None;
          self.planes = [false; 2];
-         self.pushed.bytes.clear();
-         self.pushed.last_len = 0;
-@@ -2474,12 +2481,13 @@ impl Building {
+         self.pushes_lost();
+         self.vertex.clear();
+@@ -2978,15 +2985,16 @@ impl Building {
      ///
      /// A pipeline whose vertex binding strides are static (`strides` false) leaves every binding
      /// without a dynamic stride once bound, and one whose attachment feedback loop's enable is
@@ -123,18 +122,30 @@ index 445e94df0bed2c4c4feb32955c0e000b2e590f45..86de2a2edf3ac6999a166dcf5db6e39a
 +        (strides, looped, writes): (bool, bool, bool),
      ) -> (bool, bool) {
          let first = self.drawn.is_none() | self.arrays_written(core, 1);
+-        (self.bind_graphics_state(pipeline, (strides, looped)), first)
++        (self.bind_graphics_state(pipeline, (strides, looped, writes)), first)
+     }
+ 
+     /// The other pipeline of an indirect draw shares the first one's array bind.
+@@ -2994,13 +3002,16 @@ impl Building {
+     pub(crate) fn bind_graphics_state(
+         &mut self,
+         pipeline: vk::Pipeline,
+-        (strides, looped): (bool, bool),
++        (strides, looped, writes): (bool, bool, bool),
+     ) -> bool {
          let needed = self.drawn != Some(pipeline);
-@@ -2490,6 +2498,9 @@ impl Building {
-         if needed && !looped {
-             self.looped = None;
+         self.drawn = Some(pipeline);
+         if needed && !strides {
+             self.forget_strides();
          }
 +        if needed && !writes {
 +            self.color_writes = None;
 +        }
-         (needed, first)
-     }
- 
-@@ -2508,6 +2519,13 @@ impl Building {
+         if needed && !looped {
+             self.looped = None;
+         }
+@@ -3022,6 +3033,13 @@ impl Building {
          needed
      }
  
@@ -148,19 +159,19 @@ index 445e94df0bed2c4c4feb32955c0e000b2e590f45..86de2a2edf3ac6999a166dcf5db6e39a
      /// For the device tests: the attachment feedback loop's enable the current command buffer
      /// holds.
      #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
-@@ -2540,6 +2558,7 @@ impl Building {
-         }
+@@ -3055,6 +3073,7 @@ impl Building {
          self.forget_strides();
          self.looped = None;
+         self.gpu.dynamic.forget();
 +        self.color_writes = None;
      }
  
      /// Every vertex binding the command buffer holds, as bound with no dynamic stride.
 diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
-index d089e32e6923ab12727b261b47b6f336650d6a0e..3b1aca2db1c8d0830024d50e933a6d8480197674 100644
+index b9532d76c9edae5a2f61c873831325a8b8feb077..6dc4b756e0434ffcbfa9b1ce7b674f4eaba5894a 100644
 --- a/crates/metal2vulkan-runtime/src/device.rs
 +++ b/crates/metal2vulkan-runtime/src/device.rs
-@@ -318,6 +318,10 @@ pub(crate) struct Core {
+@@ -320,6 +320,10 @@ pub(crate) struct Core {
      /// attachment feedback loop ([`feedback_loop`](Self::feedback_loop)): each draw sets the loop's
      /// enable through it where it changes (`crate::command::Building::loop_needed`).
      pub(crate) loop_enable: Option<ash::ext::attachment_feedback_loop_dynamic_state::Device>,
@@ -171,7 +182,7 @@ index d089e32e6923ab12727b261b47b6f336650d6a0e..3b1aca2db1c8d0830024d50e933a6d84
      /// Device creation enabled the tile image's colour read (`floor::Capabilities::
      /// tile_image_color_read`): eligible render content is lowered under
      /// `VariantKey::tile_image_attachments`, and a draw reads a colour attachment its fragment
-@@ -949,6 +953,7 @@ impl Device {
+@@ -1082,6 +1086,7 @@ impl Device {
              mut maintenance8,
              mut pipeline_robustness,
              mut extended_dynamic_state,
@@ -179,7 +190,7 @@ index d089e32e6923ab12727b261b47b6f336650d6a0e..3b1aca2db1c8d0830024d50e933a6d84
              mut mesh,
              mut tile_image,
              mut unified_layouts,
-@@ -1042,6 +1047,9 @@ impl Device {
+@@ -1176,6 +1181,9 @@ impl Device {
          if enabled(ash::ext::extended_dynamic_state::NAME) {
              features = features.push_next(&mut extended_dynamic_state);
          }
@@ -189,7 +200,7 @@ index d089e32e6923ab12727b261b47b6f336650d6a0e..3b1aca2db1c8d0830024d50e933a6d84
          if enabled(ash::ext::mesh_shader::NAME) {
              features = features.push_next(&mut mesh);
          }
-@@ -1248,6 +1256,9 @@ impl Device {
+@@ -1397,6 +1405,9 @@ impl Device {
          let loop_enable = (capabilities.feedback_loop).then(|| {
              ash::ext::attachment_feedback_loop_dynamic_state::Device::new(vk_instance, &device)
          });
@@ -199,7 +210,7 @@ index d089e32e6923ab12727b261b47b6f336650d6a0e..3b1aca2db1c8d0830024d50e933a6d84
          let sample_locations = (capabilities.extensions)
              .contains(&ash::ext::sample_locations::NAME)
              .then(|| {
-@@ -1393,6 +1404,7 @@ impl Device {
+@@ -1570,6 +1581,7 @@ impl Device {
              feedback_loop: capabilities.feedback_loop,
              render_pass_inputs: capabilities.render_pass_inputs(),
              loop_enable,
@@ -208,7 +219,7 @@ index d089e32e6923ab12727b261b47b6f336650d6a0e..3b1aca2db1c8d0830024d50e933a6d84
              avoid_multisample_tile_read,
              secondary_in_dynamic_rendering: !(capabilities.driver_bugs)
 diff --git a/crates/metal2vulkan-runtime/src/floor.rs b/crates/metal2vulkan-runtime/src/floor.rs
-index f88b858ecbdbf9d807d274474a02ba8737ea5ebc..828ed6ccd42a334a0ac4796b3a4a42381eca8e8c 100644
+index 902ecdbdf341f27263f90ac533cbdc202d0df3ca..37fa28a22543ca4e9537d893a747716ad7725cd2 100644
 --- a/crates/metal2vulkan-runtime/src/floor.rs
 +++ b/crates/metal2vulkan-runtime/src/floor.rs
 @@ -73,7 +73,10 @@ pub(crate) const CALIBRATED_TIMESTAMP_EXTENSIONS: [&CStr; 2] = [
@@ -231,7 +242,7 @@ index f88b858ecbdbf9d807d274474a02ba8737ea5ebc..828ed6ccd42a334a0ac4796b3a4a4238
      ash::ext::sample_locations::NAME,
  ];
  
-@@ -625,6 +629,9 @@ pub struct Features {
+@@ -674,6 +678,9 @@ pub struct Features {
      /// `VkPhysicalDeviceExtendedDynamicStateFeaturesEXT`, of `VK_EXT_extended_dynamic_state`: read
      /// and enabled only where the device lists it ([`OPTIONAL_EXTENSIONS`]).
      pub extended_dynamic_state: vk::PhysicalDeviceExtendedDynamicStateFeaturesEXT<'static>,
@@ -241,7 +252,7 @@ index f88b858ecbdbf9d807d274474a02ba8737ea5ebc..828ed6ccd42a334a0ac4796b3a4a4238
      /// `VkPhysicalDeviceMeshShaderFeaturesEXT`, of `VK_EXT_mesh_shader`: read where the device
      /// lists it, and `taskShader` and `meshShader` enabled with `multiDrawIndirect`
      /// ([`MESH_EXTENSIONS`]); none of its other features.
-@@ -729,6 +736,9 @@ macro_rules! feature {
+@@ -778,6 +785,9 @@ macro_rules! feature {
      (@structure extended_dynamic_state) => {
          "VkPhysicalDeviceExtendedDynamicStateFeaturesEXT"
      };
@@ -251,7 +262,7 @@ index f88b858ecbdbf9d807d274474a02ba8737ea5ebc..828ed6ccd42a334a0ac4796b3a4a4238
      (@structure mesh) => {
          "VkPhysicalDeviceMeshShaderFeaturesEXT"
      };
-@@ -1162,6 +1172,14 @@ pub(crate) const PIPELINE_ROBUSTNESS: &[Feature] =
+@@ -1210,6 +1220,14 @@ pub(crate) const PIPELINE_ROBUSTNESS: &[Feature] =
  /// epilog lookup calls through a null pointer.
  pub(crate) const EXTENDED_DYNAMIC_STATE: &[Feature] =
      &[feature!(extended_dynamic_state.extended_dynamic_state => ExtendedDynamicState)];
@@ -266,15 +277,15 @@ index f88b858ecbdbf9d807d274474a02ba8737ea5ebc..828ed6ccd42a334a0ac4796b3a4a4238
  /// The features of Metal's object and mesh functions ([`MESH_EXTENSIONS`]): enabled together where
  /// the device lists `VK_EXT_mesh_shader` and reports all three, and none otherwise. An object
  /// function is a task shader and a mesh function a mesh shader, and an object grid past the task
-@@ -1222,6 +1240,7 @@ pub(crate) const ENABLED: &[&[Feature]] = &[
+@@ -1281,6 +1299,7 @@ pub(crate) const ENABLED: &[&[Feature]] = &[
      FAULT_REPORTS,
      PIPELINE_ROBUSTNESS,
      EXTENDED_DYNAMIC_STATE,
 +    COLOR_WRITE_ENABLE,
      INDIRECT_COMMAND_FEATURES,
+     INDIRECT_DRAWS,
      MESH_STAGES,
-     TILE_IMAGE,
-@@ -1818,6 +1837,7 @@ unsafe fn query(
+@@ -1982,6 +2001,7 @@ unsafe fn query(
          let maintenance8_listed = listed(MAINTENANCE8);
          let pipeline_robustness_listed = listed(ash::ext::pipeline_robustness::NAME);
          let extended_dynamic_state_listed = listed(ash::ext::extended_dynamic_state::NAME);
@@ -282,7 +293,7 @@ index f88b858ecbdbf9d807d274474a02ba8737ea5ebc..828ed6ccd42a334a0ac4796b3a4a4238
          let mesh_listed = listed(ash::ext::mesh_shader::NAME);
          let unified_layouts_listed = UNIFIED_LAYOUT_EXTENSIONS.iter().all(|&name| listed(name));
  
-@@ -1847,6 +1867,7 @@ unsafe fn query(
+@@ -2011,6 +2031,7 @@ unsafe fn query(
              maintenance8,
              pipeline_robustness,
              extended_dynamic_state,
@@ -290,7 +301,7 @@ index f88b858ecbdbf9d807d274474a02ba8737ea5ebc..828ed6ccd42a334a0ac4796b3a4a4238
              mesh,
              tile_image,
              unified_layouts,
-@@ -1919,6 +1940,9 @@ unsafe fn query(
+@@ -2083,6 +2104,9 @@ unsafe fn query(
          if extended_dynamic_state_listed {
              features = features.push_next(&mut *extended_dynamic_state);
          }
@@ -300,7 +311,7 @@ index f88b858ecbdbf9d807d274474a02ba8737ea5ebc..828ed6ccd42a334a0ac4796b3a4a4238
          if mesh_listed {
              features = features.push_next(&mut *mesh);
          }
-@@ -1957,6 +1981,7 @@ unsafe fn query(
+@@ -2121,6 +2145,7 @@ unsafe fn query(
          maintenance8.p_next = std::ptr::null_mut();
          pipeline_robustness.p_next = std::ptr::null_mut();
          extended_dynamic_state.p_next = std::ptr::null_mut();
@@ -308,7 +319,7 @@ index f88b858ecbdbf9d807d274474a02ba8737ea5ebc..828ed6ccd42a334a0ac4796b3a4a4238
          mesh.p_next = std::ptr::null_mut();
          tile_image.p_next = std::ptr::null_mut();
          unified_layouts.p_next = std::ptr::null_mut();
-@@ -2155,6 +2180,11 @@ pub(crate) fn decide_under(device: &Queried, small: bool) -> Result<Capabilities
+@@ -2323,6 +2348,11 @@ pub(crate) fn decide_under(device: &Queried, small: bool) -> Result<Capabilities
              *(feature.field)(&mut features) = *(feature.field)(&mut reported);
          }
      }
@@ -321,10 +332,10 @@ index f88b858ecbdbf9d807d274474a02ba8737ea5ebc..828ed6ccd42a334a0ac4796b3a4a4238
      let mesh = MESH_EXTENSIONS.iter().all(|&name| listed(name))
          && (MESH_STAGES.iter()).all(|feature| *(feature.field)(&mut reported) == vk::TRUE);
 diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
-index d8fcdd50fd0f7df1de31628cb09fbe60b2e09eb6..642a3f5120fca80771b2c9c416c4917ca55feae0 100644
+index 310dfff12d194ee20dc9c0580a989c56ee83794a..51b80182f41d73567736660449a2ca5146e0755d 100644
 --- a/crates/metal2vulkan-runtime/src/render.rs
 +++ b/crates/metal2vulkan-runtime/src/render.rs
-@@ -198,6 +198,9 @@ pub(crate) struct RenderInner {
+@@ -190,6 +190,9 @@ pub(crate) struct RenderInner {
      pub(crate) tag: AtomicU64,
      /// The samplers the state numbers and the indices the consumer gave them.
      pub(crate) numbered: Numbered,
@@ -334,7 +345,7 @@ index d8fcdd50fd0f7df1de31628cb09fbe60b2e09eb6..642a3f5120fca80771b2c9c416c4917c
      /// The descriptor the state was made of (`newRenderPipelineStateWithDescriptor:error:`'s),
      /// whose functions keep their library: the content of a pass that lacks colours past its last
      /// colour attachment, or that fetches a 2D array attachment, is made of a render pipeline
-@@ -1363,6 +1366,10 @@ struct Fixed {
+@@ -1568,6 +1571,10 @@ struct Fixed {
      /// and every `VkPipeline` of the content takes `depthClampEnable`, which clamps the depth to
      /// the viewport's `[0, 1]` as Metal stores it, in place of the depth clip.
      fold: bool,
@@ -344,90 +355,53 @@ index d8fcdd50fd0f7df1de31628cb09fbe60b2e09eb6..642a3f5120fca80771b2c9c416c4917c
 +    color_writes: bool,
  }
  
- impl crate::Device {
-@@ -1521,6 +1528,7 @@ impl crate::Device {
+ /// What a twin's vertex function folds of the viewport into its position, and whether it fetches
+@@ -1765,6 +1772,7 @@ impl crate::Device {
                  compiled,
                  tag: AtomicU64::new(0),
                  numbered,
 +                unwritten: false,
                  descriptor: None,
-                 mesh_linked,
-                 folded: OnceLock::new(),
-@@ -1560,6 +1568,48 @@ impl crate::Device {
-         if encode {
-             core.counters.count(Metric::ContentLookupsAtEncode);
+                 mesh_linked: Some(Box::new([
+                     linked(descriptor.object.as_ref()),
+@@ -1813,6 +1821,7 @@ fn render_pipeline_state(
+     if asked.encode {
+         core.counters.count(Metric::ContentLookupsAtEncode);
+     }
++    let content = |descriptor: &RenderPipelineDescriptor| -> Result<Arc<RenderCompiled>, Error> {
+     let key = KernelKey {
+         pipeline: core.translator.queried_render_descriptor_key(descriptor),
+         required: None,
+@@ -1930,6 +1939,17 @@ fn render_pipeline_state(
+             made?
          }
-+        let made_for = (arrays, words, aliases, chroma, encode);
-+        // A state that writes no colour takes the content of the state that writes them all, its
-+        // draws turning the writes off, where that content's fragment function runs for more than
-+        // its colours. Any other keeps a content of its own, whose static empty mask lets the
-+        // driver drop the function; so does one whose written form the translator refuses.
-+        let shared = (core.color_writes.as_ref())
-+            .and_then(|_| unwritten(descriptor))
-+            .and_then(|written| self.render_content(&written, made_for).ok())
-+            .filter(|compiled| compiled.sets_color_writes());
-+        let (compiled, unwritten) = match shared {
-+            Some(compiled) => (compiled, true),
-+            None => (self.render_content(descriptor, made_for)?, false),
-+        };
-+        let numbered = number_samplers(
-+            core,
-+            compiled.numbered.clone(),
-+            &compiled.constexprs,
-+            sampler_ids,
-+            constexpr_unstated,
-+        )?;
-+        Ok(RenderPipelineState {
-+            inner: Arc::new(RenderInner {
-+                compiled,
-+                tag: AtomicU64::new(0),
-+                numbered,
-+                unwritten,
-+                descriptor: Some(descriptor.clone()),
-+                mesh_linked: Vec::new(),
-+                folded: OnceLock::new(),
-+                taken: Mutex::default(),
-+            }),
-+        })
-+    }
-+
-+    /// The content of `descriptor` for what [`render_pipeline_state`](Self::render_pipeline_state)
-+    /// states beside it: the device's map's, else made here and kept there.
-+    fn render_content(
-+        &self,
-+        descriptor: &RenderPipelineDescriptor,
-+        (arrays, words, aliases, chroma, encode): (u8, u64, &Aliases, Chroma, bool),
-+    ) -> Result<Arc<RenderCompiled>, Error> {
-+        let core = self.core();
-         let key = KernelKey {
-             pipeline: core.translator.queried_render_descriptor_key(descriptor),
-             required: None,
-@@ -1656,25 +1706,96 @@ impl crate::Device {
-                 made?
-             }
-         };
--        let numbered = number_samplers(
--            core,
--            compiled.numbered.clone(),
--            &compiled.constexprs,
--            sampler_ids,
--            constexpr_unstated,
--        )?;
--        Ok(RenderPipelineState {
--            inner: Arc::new(RenderInner {
--                compiled,
--                tag: AtomicU64::new(0),
--                numbered,
--                descriptor: Some(descriptor.clone()),
--                mesh_linked: Vec::new(),
--                folded: OnceLock::new(),
--                taken: Mutex::default(),
--            }),
--        })
-+        Ok(compiled)
-+    }
-+}
-+
+     };
++    Ok(compiled)
++    };
++    // Disable writes dynamically only if a static mask cannot eliminate the fragment stage.
++    let shared = core.color_writes.as_ref()
++        .and_then(|_| unwritten(descriptor))
++        .and_then(|written| content(&written).ok())
++        .filter(|compiled| compiled.sets_color_writes());
++    let (compiled, unwritten) = match shared {
++        Some(compiled) => (compiled, true),
++        None => (content(descriptor)?, false),
++    };
+     let numbered = number_samplers(
+         core,
+         compiled.numbered.clone(),
+@@ -1942,6 +1962,7 @@ fn render_pipeline_state(
+             compiled,
+             tag: AtomicU64::new(0),
+             numbered,
++            unwritten,
+             descriptor: Some(descriptor.clone()),
+             mesh_linked: None,
+             folded: Default::default(),
+@@ -1951,6 +1972,94 @@ fn render_pipeline_state(
+     })
+ }
+ 
 +/// `descriptor` with every channel of its colours written, where its colour write masks are all
 +/// empty and a draw that turns the colour writes off (`VK_EXT_color_write_enable`) leaves with it
 +/// what the descriptor's own leaves; `None` for any other. Metal programs draw one function both
@@ -442,7 +416,7 @@ index d8fcdd50fd0f7df1de31628cb09fbe60b2e09eb6..642a3f5120fca80771b2c9c416c4917c
 +    let mut written = descriptor.clone();
 +    for color in written.color_attachments.iter_mut().flatten() {
 +        color.write_mask = ColorWriteMask::ALL;
-     }
++    }
 +    writes_plainly(&written).then_some(written)
 +}
 +
@@ -514,10 +488,12 @@ index d8fcdd50fd0f7df1de31628cb09fbe60b2e09eb6..642a3f5120fca80771b2c9c416c4917c
 +            }
 +            false
 +        })
- }
- 
++}
++
  /// Whether a content's lines are drawn by the device's default rule rather than Bresenham's:
-@@ -2425,6 +2546,7 @@ impl Fixed {
+ /// its state enables alpha to coverage or alpha to one, which Vulkan's Bresenham mode does not
+ /// take (`VUID-VkGraphicsPipelineCreateInfo-lineRasterizationMode-02766`).
+@@ -2786,6 +2895,7 @@ impl Fixed {
              stencil: format(g.stencil_format),
              fold: (pipeline.dependencies.iter())
                  .any(|dependency| dependency.fact == RuntimeFact::DepthRangeFold),
@@ -525,7 +501,7 @@ index d8fcdd50fd0f7df1de31628cb09fbe60b2e09eb6..642a3f5120fca80771b2c9c416c4917c
          }
      }
  }
-@@ -2600,6 +2722,9 @@ struct Content {
+@@ -3012,6 +3122,9 @@ struct Content {
      class: PrimitiveTopologyClass,
      /// Its `supportIndirectCommandBuffers`.
      indirect: bool,
@@ -535,7 +511,7 @@ index d8fcdd50fd0f7df1de31628cb09fbe60b2e09eb6..642a3f5120fca80771b2c9c416c4917c
      /// What the content is made for beside its descriptor ([`RenderCompiled::content`]): the
      /// colours its fragment function fetches through elements holding 2D array views
      /// ([`Draws::arrays`]), the buffer slots it holds to 4 and the texture slots it declares as
-@@ -2784,6 +2909,7 @@ impl RenderCompiled {
+@@ -3175,6 +3288,7 @@ impl RenderCompiled {
              colors,
              class,
              indirect: lowered.support_indirect_command_buffers,
@@ -543,26 +519,26 @@ index d8fcdd50fd0f7df1de31628cb09fbe60b2e09eb6..642a3f5120fca80771b2c9c416c4917c
              made_for: content,
              // Lowered, the fragment function is compiled (`lower_stages`, `recorded`).
              reads_position_depth: match &lowered.fragment {
-@@ -2816,6 +2942,7 @@ impl RenderCompiled {
+@@ -3211,6 +3325,7 @@ impl RenderCompiled {
              colors: (d.color_attachments).map(|color| color.map(|c| c.pixel_format)),
              class: PrimitiveTopologyClass::Unspecified,
              indirect: d.support_indirect_command_buffers,
 +            writes_plainly: false,
-             made_for: (0, 0, Aliases::default(), Chroma::default()),
+             made_for: (0, 0, Aliases::default(), Chroma::EXTENDED),
              // A mesh state lowers no function apart from its compile, so a fragment function of
              // its AIR is taken to read it.
-@@ -2953,6 +3080,9 @@ impl RenderCompiled {
-         };
-         let fixed = Fixed {
-             planes: metal2vulkan::metal::format::second_plane_attachments(&content.colors).len(),
+@@ -3348,6 +3463,9 @@ impl RenderCompiled {
+             planes: planes.len(),
+             imageless: imageless_colors(&content.colors),
+             written: written_colors(pipeline, &planes),
 +            color_writes: core.color_writes.is_some()
 +                && content.writes_plainly
 +                && decides_coverage(&pipeline.stages),
              ..Fixed::of(pipeline)
          };
          let made = (|| {
-@@ -3181,6 +3311,12 @@ impl RenderCompiled {
-         self.pass.is_some() && self.bare.is_none()
+@@ -3614,6 +3732,12 @@ impl RenderCompiled {
+         self.fixed.written
      }
  
 +    /// Whether the content's `VkPipeline`s take their colour writes as dynamic state, which each
@@ -574,7 +550,7 @@ index d8fcdd50fd0f7df1de31628cb09fbe60b2e09eb6..642a3f5120fca80771b2c9c416c4917c
      /// The `VkPipeline` of the content for draws of `topology`'s class, a point, line or triangle
      /// one, or for a post-tessellation vertex function's content the patch one, which the encoder
      /// draws alone with it, under `raster`, whose fill mode a line or point class does not take:
-@@ -3827,6 +3963,11 @@ impl RenderCompiled {
+@@ -4293,6 +4417,11 @@ impl RenderCompiled {
                      .strides
                      .then_some(vk::DynamicState::VERTEX_INPUT_BINDING_STRIDE),
              )
@@ -586,33 +562,38 @@ index d8fcdd50fd0f7df1de31628cb09fbe60b2e09eb6..642a3f5120fca80771b2c9c416c4917c
              .collect();
          let dynamic_states = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&states);
          let mut rendering = vk::PipelineRenderingCreateInfo::default()
-@@ -4120,7 +4261,12 @@ impl RenderPipelineState {
-             return Err(viewport());
+@@ -4677,7 +4806,8 @@ impl RenderPipelineState {
+             return Err(refused());
          }
          let compiled = &self.inner.compiled;
--        let twin = compiled.depth_range_twin(descriptor)?;
-+        // The twin is of the content's own descriptor, which writes the colours the state's draws
-+        // turn off.
-+        let written = (self.inner.unwritten)
-+            .then(|| unwritten(descriptor))
-+            .flatten();
-+        let twin = compiled.depth_range_twin(written.as_ref().unwrap_or(descriptor))?;
-         // A function that stores no position rasterizes nothing: it has no depth to fold.
-         if !twin.fixed.fold && !twin.fixed.discard {
-             return Err(viewport());
-@@ -4141,6 +4287,7 @@ impl RenderPipelineState {
+-        let twin = compiled.twin(descriptor, fold)?;
++        let written = self.inner.unwritten.then(|| unwritten(descriptor)).flatten();
++        let twin = compiled.twin(written.as_ref().unwrap_or(descriptor), fold)?;
+         let mapped = (twin.draws.fields.iter())
+             .any(|(_, _, value)| matches!(value, FieldValue::ViewportFold));
+         // A function that stores no position rasterizes nothing: it has nothing to fold.
+@@ -4700,6 +4830,7 @@ impl RenderPipelineState {
                  compiled: twin,
                  tag: AtomicU64::new(0),
                  numbered,
 +                unwritten: self.inner.unwritten,
                  descriptor: Some(descriptor.clone()),
-                 mesh_linked: Vec::new(),
-                 folded: OnceLock::new(),
+                 mesh_linked: None,
+                 folded: Default::default(),
 diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
-index 8c6965aecf9abf6e7bb11234a7c9febfbeeab748..404d523544f7ab12242a8c257e7c3c830096ef5b 100644
+index f7a9ce84325b1fad9cc8c7316adabadb09fb8bb9..1c9e9b7491622acd23ace27b60b04c7572f0b1c4 100644
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
-@@ -1886,8 +1886,9 @@ unsafe fn record_ycbcr_rendering(
+@@ -1298,7 +1298,7 @@ unsafe fn draw_either(
+             None => device.cmd_draw_indirect(command, at.buffer, at.offset, 1, stride),
+         };
+         draw(plain);
+-        building.bind_graphics_state(twin, (strides, looped));
++        building.bind_graphics_state(twin, (strides, looped, false));
+         device.cmd_bind_pipeline(command, vk::PipelineBindPoint::GRAPHICS, twin);
+         if discards {
+             device.cmd_set_rasterizer_discard_enable(command, true);
+@@ -2433,8 +2433,9 @@ unsafe fn record_ycbcr_rendering(
          return;
      };
      let push = block.to_le_bytes();
@@ -624,7 +605,7 @@ index 8c6965aecf9abf6e7bb11234a7c9febfbeeab748..404d523544f7ab12242a8c257e7c3c83
      // SAFETY: the caller's contract; the pipeline is of the device's layout (set 2's where it
      // reads set 2, which agrees with it up to set 1), its viewport and scissor dynamic.
      unsafe {
-@@ -5290,6 +5291,8 @@ impl RenderCommandEncoder {
+@@ -6376,6 +6377,8 @@ impl RenderCommandEncoder {
              && !self.facts.attachments;
          let reaches_unbound = draws.reaches_unbound;
          let strides = draws.strides;
@@ -632,8 +613,8 @@ index 8c6965aecf9abf6e7bb11234a7c9febfbeeab748..404d523544f7ab12242a8c257e7c3c83
 +        let color_writes = (compiled.sets_color_writes()).then_some(!state.inner.unwritten);
          let planes = draws.planes;
          let inputs = draws.inputs && own_inputs;
-         let in_place_colors = draws.in_place_colors != 0;
-@@ -5497,8 +5500,11 @@ impl RenderCommandEncoder {
+         let building = (self.building.as_deref())
+@@ -6674,8 +6677,11 @@ impl RenderCommandEncoder {
              self.fetch_colors = fetch_colors;
          }
          self.fetch_tail = separate_fetches && !split_piece;
@@ -647,7 +628,7 @@ index 8c6965aecf9abf6e7bb11234a7c9febfbeeab748..404d523544f7ab12242a8c257e7c3c83
          // Set 2 before the first draw of the command buffer whose pipeline reads it.
          if planes {
              let point = vk::PipelineBindPoint::GRAPHICS;
-@@ -5668,6 +5674,17 @@ impl RenderCommandEncoder {
+@@ -6838,6 +6844,17 @@ impl RenderCommandEncoder {
                      (enable.fp().cmd_set_attachment_feedback_loop_enable_ext)(command, aspects);
                  }
              }
@@ -662,9 +643,9 @@ index 8c6965aecf9abf6e7bb11234a7c9febfbeeab748..404d523544f7ab12242a8c257e7c3c83
 +                    (command_of.fp().cmd_set_color_write_enable_ext)(command, 8, all.as_ptr());
 +                }
 +            }
-             self.record_state((!mesh).then_some((topology, restart)), hidden);
-             // A mode's query begins at its first draw, after what that draw ended the rendering
-             // to record first: the command buffer is inside the pass's rendering, and keeps the
+             // Nothing set since the last draw, and that one's primitives: every state is held.
+             let primitives = (!mesh).then_some((topology, restart));
+             if self.dirty != 0 || hidden != self.hidden || primitives != self.primitives {
 diff --git a/crates/metal2vulkan-runtime/src/tests/color_writes.rs b/crates/metal2vulkan-runtime/src/tests/color_writes.rs
 new file mode 100644
 index 0000000000000000000000000000000000000000..1251be1f7d1eba10e7b075cc1d548637b0193e76
@@ -914,66 +895,63 @@ index 0000000000000000000000000000000000000000..1251be1f7d1eba10e7b075cc1d548637
 +    }
 +}
 diff --git a/crates/metal2vulkan-runtime/src/tests/command.rs b/crates/metal2vulkan-runtime/src/tests/command.rs
-index f94b220dab68e3bc524e8a7e8d89eb62d3fd79f6..0c093ba599f81c41f398b38f9d9350523aa8519a 100644
+index a64dbd6dcfaf5915fc32c2b50d0bf2a5e46c461d..a6a082f34ee94a636510172d69e9e084b8ec9434 100644
 --- a/crates/metal2vulkan-runtime/src/tests/command.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/command.rs
-@@ -428,15 +428,20 @@ pub(crate) mod on_device {
-         /// `VK_EXT_shader_stencil_export`: the device draws a fragment function's `[[stencil]]`
-         /// output by bits (`depth_stencil::BitDraws`).
-         StencilExport,
+@@ -487,6 +487,9 @@ pub(crate) mod on_device {
+         /// `VK_EXT_device_generated_commands`: the device runs an indirect command buffer's
+         /// commands as multi-draws over their records (`crate::indirect::Form::Draws`).
+         GeneratedCommands,
 +        /// `VK_EXT_color_write_enable`: a state that writes no colour has a content of its own
 +        /// (`crate::render`, `unwritten`).
 +        ColorWriteEnable,
      }
  
      impl Without {
-         /// The extensions the view leaves out.
-         fn extensions(self) -> &'static [&'static std::ffi::CStr] {
+@@ -495,11 +498,13 @@ pub(crate) mod on_device {
              const STENCIL_EXPORT: &[&std::ffi::CStr] = &[ash::ext::shader_stencil_export::NAME];
+             const FEEDBACK_LOOP: &[&std::ffi::CStr] =
+                 &[ash::ext::attachment_feedback_loop_layout::NAME];
 +            const COLOR_WRITE_ENABLE: &[&std::ffi::CStr] = &[ash::ext::color_write_enable::NAME];
              match self {
                  Without::Calibration => &crate::floor::CALIBRATED_TIMESTAMP_EXTENSIONS,
                  Without::StencilExport => STENCIL_EXPORT,
+                 Without::FeedbackLoop => FEEDBACK_LOOP,
+                 Without::GeneratedCommands => &[crate::dgc::NAME],
 +                Without::ColorWriteEnable => COLOR_WRITE_ENABLE,
              }
          }
  
-@@ -445,6 +450,7 @@ pub(crate) mod on_device {
-             match self {
-                 Without::Calibration => ", without calibration",
+@@ -510,6 +515,7 @@ pub(crate) mod on_device {
                  Without::StencilExport => ", without stencil export",
+                 Without::FeedbackLoop => ", without the feedback loop",
+                 Without::GeneratedCommands => ", without generated commands",
 +                Without::ColorWriteEnable => ", without color write enable",
              }
          }
  
-@@ -453,6 +459,7 @@ pub(crate) mod on_device {
-             match self {
-                 Without::Calibration => test.uncalibrated(),
+@@ -520,6 +526,7 @@ pub(crate) mod on_device {
                  Without::StencilExport => test.without_stencil_export(),
+                 Without::FeedbackLoop => test.without_feedback_loop(),
+                 Without::GeneratedCommands => test.without_generated_commands(),
 +                Without::ColorWriteEnable => test.without_color_write_enable(),
              }
          }
  
 diff --git a/crates/metal2vulkan-runtime/src/tests/floor.rs b/crates/metal2vulkan-runtime/src/tests/floor.rs
-index 47c20c3041701ebdeaa297377306759fddd5455a..146b10472feac791f66a2a39391da54aa734ebc7 100644
+index 192218778fc22c54759a0e4021a2cc06d8a85e45..0adcde9b89a74a4b105841138a441e74ec47d8f4 100644
 --- a/crates/metal2vulkan-runtime/src/tests/floor.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/floor.rs
-@@ -8,10 +8,10 @@ use crate::floor::{
+@@ -8,7 +8,7 @@ use crate::floor::{
      choose, decide, flag_names, limits, vulkan_name, BelowFloor, DriverBug, Features,
-     IndirectCommandLimits, MemoryTypes, Missing, Queried, ALPHA_TO_ONE, ATTACHMENT_READS,
-     ATTACHMENT_READ_EXTENSIONS, BARYCENTRICS, BARYCENTRIC_EXTENSIONS, BORDER_SWIZZLE,
--    BORDER_SWIZZLE_EXTENSIONS, CALIBRATED_TIMESTAMP_EXTENSIONS, CLIP_DISTANCES, DEVICE_EXTENSIONS,
--    DUAL_SOURCE_BLENDS, EXTENDED_DYNAMIC_STATE, FAULT_REPORTS, FILL_MODES, INDIRECT_COMMANDS,
--    INSTANCE_EXTENSIONS, LINEAR_ATTACHMENTS, LOGIC_OPS, MEMORY_FLAG_NAMES, MIN_LOD_CLAMPS,
--    MULTI_VIEWPORTS, OPTIONAL, OPTIONAL_EXTENSIONS, OPTIONAL_INSTANCE_EXTENSIONS,
-+    BORDER_SWIZZLE_EXTENSIONS, CALIBRATED_TIMESTAMP_EXTENSIONS, CLIP_DISTANCES, COLOR_WRITE_ENABLE,
-+    DEVICE_EXTENSIONS, DUAL_SOURCE_BLENDS, EXTENDED_DYNAMIC_STATE, FAULT_REPORTS, FILL_MODES,
-+    INDIRECT_COMMANDS, INSTANCE_EXTENSIONS, LINEAR_ATTACHMENTS, LOGIC_OPS, MEMORY_FLAG_NAMES,
-+    MIN_LOD_CLAMPS, MULTI_VIEWPORTS, OPTIONAL, OPTIONAL_EXTENSIONS, OPTIONAL_INSTANCE_EXTENSIONS,
-     PIPELINE_ROBUSTNESS, PIXEL_INTERLOCK, PORTABILITY, PORTABILITY_STATED, PRIVATE_MEMORY,
-     QUAD_CONTROL, REQUIRED, RING_MEMORY, SHARED_MEMORY, STEP_RATES, TESS_POINT_SIZES,
-     TILE_IMAGE_EXTENSIONS, TIMESTAMP_BITS, TIME_DOMAINS, UNIFIED_LAYOUTS,
-@@ -2020,6 +2020,28 @@ fn the_extended_dynamic_state_is_enabled_where_listed_and_reported() {
+     IndirectCommandForm, IndirectCommandLimits, MemoryTypes, Missing, Queried, ALPHA_TO_ONE,
+     ATTACHMENT_READS, ATTACHMENT_READ_EXTENSIONS, BARYCENTRICS, BARYCENTRIC_EXTENSIONS,
+-    BORDER_SWIZZLE, BORDER_SWIZZLE_EXTENSIONS, CALIBRATED_TIMESTAMP_EXTENSIONS, CLIP_DISTANCES,
++    BORDER_SWIZZLE, BORDER_SWIZZLE_EXTENSIONS, CALIBRATED_TIMESTAMP_EXTENSIONS, CLIP_DISTANCES, COLOR_WRITE_ENABLE,
+     DEVICE_EXTENSIONS, EXTENDED_DYNAMIC_STATE, FAULT_REPORTS, FILL_MODES, INDIRECT_COMMANDS,
+     INDIRECT_DRAWS, INSTANCE_EXTENSIONS, LINEAR_ATTACHMENTS, LOGIC_OPS, MEMORY_FLAG_NAMES,
+     MIN_LOD_CLAMPS, MULTI_VIEWPORTS, OPTIONAL, OPTIONAL_EXTENSIONS, OPTIONAL_INSTANCE_EXTENSIONS,
+@@ -2113,6 +2113,28 @@ fn the_extended_dynamic_state_is_enabled_where_listed_and_reported() {
      );
  }
  
@@ -1002,7 +980,7 @@ index 47c20c3041701ebdeaa297377306759fddd5455a..146b10472feac791f66a2a39391da54a
  /// A device that lists `VK_KHR_maintenance8` and reports `maintenance8` has both enabled, and the
  /// translator is told of both, so a sample at a texel offset the shader computes takes it as its
  /// own `Offset` operand; a device at the floor has neither, and the translator, told of neither,
-@@ -2555,6 +2577,10 @@ fn the_readme_states_the_floor() {
+@@ -2650,6 +2672,10 @@ fn the_readme_states_the_floor() {
              ["Extended-dynamic-state feature", "Structure", "Used for"],
              EXTENDED_DYNAMIC_STATE,
          ),
@@ -1013,7 +991,7 @@ index 47c20c3041701ebdeaa297377306759fddd5455a..146b10472feac791f66a2a39391da54a
          (
              ["Logic-operation feature", "Structure", "Used for"],
              LOGIC_OPS,
-@@ -2764,6 +2790,7 @@ fn every_device_the_loader_lists_is_above_the_floor() {
+@@ -2859,6 +2885,7 @@ fn every_device_the_loader_lists_is_above_the_floor() {
              mut maintenance8,
              mut pipeline_robustness,
              mut extended_dynamic_state,
@@ -1021,7 +999,7 @@ index 47c20c3041701ebdeaa297377306759fddd5455a..146b10472feac791f66a2a39391da54a
              mut mesh,
              mut tile_image,
              mut unified_layouts,
-@@ -2841,6 +2868,9 @@ fn every_device_the_loader_lists_is_above_the_floor() {
+@@ -2936,6 +2963,9 @@ fn every_device_the_loader_lists_is_above_the_floor() {
          if enabled(ash::ext::extended_dynamic_state::NAME) {
              features = features.push_next(&mut extended_dynamic_state);
          }
@@ -1032,23 +1010,22 @@ index 47c20c3041701ebdeaa297377306759fddd5455a..146b10472feac791f66a2a39391da54a
              features = features.push_next(&mut mesh);
          }
 diff --git a/crates/metal2vulkan-runtime/src/tests/labels.rs b/crates/metal2vulkan-runtime/src/tests/labels.rs
-index 4f834920da4d1542a4a4baa88ca5b6b40a83c3f5..433b383f4bf3cc2d8a0817ff4d3cfb5a9f9f8bff 100644
+index 6856969acc9c1f8b6713590ea1e1ccc31ab4da50..7fbaa9244822af43b81b00a09c44c1068b4c62da 100644
 --- a/crates/metal2vulkan-runtime/src/tests/labels.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
-@@ -26,6 +26,10 @@ pub(crate) const UNCALIBRATED: &str = "_uncalibrated";
- /// `VK_EXT_shader_stencil_export`, appends to its label ([`Label::without_stencil_export`]).
- pub(crate) const WITHOUT_STENCIL_EXPORT: &str = "_without_stencil_export";
- 
+@@ -36,6 +36,9 @@ pub(crate) const WITHOUT_FEEDBACK_LOOP: &str = "_without_feedback_loop";
+ /// `VK_EXT_device_generated_commands`, appends to its label
+ /// ([`Label::without_generated_commands`]).
+ pub(crate) const WITHOUT_GENERATED_COMMANDS: &str = "_without_generated_commands";
 +/// What a colour write test's second run, through the view without `VK_EXT_color_write_enable`,
 +/// appends to its label ([`Label::without_color_write_enable`]).
 +pub(crate) const WITHOUT_COLOR_WRITE_ENABLE: &str = "_without_color_write_enable";
-+
+ 
  /// The table: each row a variant and the name its records' keys start with.
  macro_rules! labels {
-     ($($variant:ident = $name:literal,)*) => {
-@@ -68,6 +72,12 @@ impl Label {
-     pub(crate) fn without_stencil_export(self) -> String {
-         format!("{}{WITHOUT_STENCIL_EXPORT}", self.name())
+@@ -91,6 +94,12 @@ impl Label {
+     pub(crate) fn without_generated_commands(self) -> String {
+         format!("{}{WITHOUT_GENERATED_COMMANDS}", self.name())
      }
 +
 +    /// The label of a colour write test's second run, through the view without
@@ -1059,7 +1036,7 @@ index 4f834920da4d1542a4a4baa88ca5b6b40a83c3f5..433b383f4bf3cc2d8a0817ff4d3cfb5a
  }
  
  impl std::fmt::Display for Label {
-@@ -204,6 +214,7 @@ labels! {
+@@ -245,6 +254,7 @@ labels! {
      CoherenceWroteBlock = "coherence_wrote_block",
      CoherentTexels = "coherent_texels",
      CoherentTexelsBetweenThreadgroups = "coherent_texels_between_threadgroups",
@@ -1067,72 +1044,52 @@ index 4f834920da4d1542a4a4baa88ca5b6b40a83c3f5..433b383f4bf3cc2d8a0817ff4d3cfb5a
      CommandAbandon = "command_abandon",
      CommandBurst = "command_burst",
      CommandCalibration = "command_calibration",
-@@ -1229,9 +1240,10 @@ fn is_key_part(name: &str) -> bool {
-         && (name.bytes()).all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
- }
- 
--/// Each name is a key part ([`is_key_part`]), no name ends in [`TWO_COPIES`], [`UNCALIBRATED`] or
--/// [`WITHOUT_STENCIL_EXPORT`], and the names and the second runs' labels ([`Label::two_copies`],
--/// [`Label::uncalibrated`], [`Label::without_stencil_export`]) are all different: no two runs of a
-+/// Each name is a key part ([`is_key_part`]), no name ends in [`TWO_COPIES`], [`UNCALIBRATED`],
-+/// [`WITHOUT_STENCIL_EXPORT`] or [`WITHOUT_COLOR_WRITE_ENABLE`], and the names and the second runs' labels ([`Label::two_copies`],
-+/// [`Label::uncalibrated`], [`Label::without_stencil_export`],
-+/// [`Label::without_color_write_enable`]) are all different: no two runs of a
- /// leg print under one label, whichever tests the leg runs.
- #[test]
- fn every_label_is_a_key_part_of_its_own() {
-@@ -1245,7 +1257,12 @@ fn every_label_is_a_key_part_of_its_own() {
-                  labels.rs to lower-case letters, digits and _"
-             ));
-         }
--        for suffix in [TWO_COPIES, UNCALIBRATED, WITHOUT_STENCIL_EXPORT] {
-+        for suffix in [
-+            TWO_COPIES,
-+            UNCALIBRATED,
-+            WITHOUT_STENCIL_EXPORT,
+@@ -1601,6 +1611,7 @@ fn every_label_is_a_key_part_of_its_own() {
+             WITHOUT_STENCIL_EXPORT,
+             WITHOUT_FEEDBACK_LOOP,
+             WITHOUT_GENERATED_COMMANDS,
 +            WITHOUT_COLOR_WRITE_ENABLE,
-+        ] {
+         ] {
              if name.ends_with(suffix) {
                  problems.push(format!(
-                     "{label:?}: {name:?} ends in {suffix}, as a second run's label does: rename \
-@@ -1258,6 +1275,7 @@ fn every_label_is_a_key_part_of_its_own() {
-             label.two_copies(),
-             label.uncalibrated(),
+@@ -1616,6 +1627,7 @@ fn every_label_is_a_key_part_of_its_own() {
              label.without_stencil_export(),
+             label.without_feedback_loop(),
+             label.without_generated_commands(),
 +            label.without_color_write_enable(),
          ];
          for printed in printed {
              if let Some(other) = seen.insert(printed.clone(), label) {
 diff --git a/crates/metal2vulkan-runtime/src/tests/mod.rs b/crates/metal2vulkan-runtime/src/tests/mod.rs
-index f05fded8f291bb6161a50785178c5b7b408b735c..311dbde81f20ca0edbe8a8afef3fbf7dc098d981 100644
+index 3e1702db7393dfb897de20720f668c9233f5e84a..62a35c0811b3ff3af72735f7867c69757d70feae 100644
 --- a/crates/metal2vulkan-runtime/src/tests/mod.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/mod.rs
-@@ -32,6 +32,7 @@ mod chroma_pairs;
+@@ -35,6 +35,7 @@ mod chroma_pairs;
  mod chroma_time;
  mod coherence;
  mod coherent_texels;
 +mod color_writes;
  pub(crate) mod command;
+ mod command_states;
  #[cfg(any(m2v_gpu, m2v_cpu_icd))]
- mod completion_orders;
 diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
-index e37b9fbec649d9534995f41a4c97c592d5aedef7..75d823248eeed5d83965606b309e231baae3ee69 100644
+index e58dba9a947920e47aae902f93559979f06faeb4..053594672237a26460479aa2938e3b2f0637fe69 100644
 --- a/crates/metal2vulkan/src/cache/mod.rs
 +++ b/crates/metal2vulkan/src/cache/mod.rs
-@@ -93,7 +93,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 643;
+@@ -93,7 +93,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 650;
  /// changes no behaviour, and then updates that hash alone with the commit saying why, or changes
  /// behaviour and also bumps this version. The commit that bumps it says what changed; this comment
  /// keeps no history.
--pub const RUNTIME_VERSION: u32 = 2668;
-+pub const RUNTIME_VERSION: u32 = 2669;
+-pub const RUNTIME_VERSION: u32 = 2724;
++pub const RUNTIME_VERSION: u32 = 2725;
  
  /// Writes a digest as lowercase hex.
  pub(crate) fn write_hex(f: &mut fmt::Formatter<'_>, name: &str, hash: &Hash256) -> fmt::Result {
 diff --git a/crates/metal2vulkan/tests/api_signatures.tsv b/crates/metal2vulkan/tests/api_signatures.tsv
-index de532e4d21cf2c3eeb9c81c9dd99b2d208431d79..d6d13d225cc9e3c7efa465804003c7b71d7a2b05 100644
+index be49563a6825e4ccc7777d88c78acf0d750afc6d..5e2a5fbb0fffd6608bc6df5e9554509b526196a1 100644
 --- a/crates/metal2vulkan/tests/api_signatures.tsv
 +++ b/crates/metal2vulkan/tests/api_signatures.tsv
-@@ -512,7 +512,7 @@ const-value	metal2vulkan-runtime::floor::INDIRECT_COMMANDS	&[crate::dgc::NAME, a
+@@ -502,7 +502,7 @@ const-value	metal2vulkan-runtime::floor::INDIRECT_COMMANDS	&[crate::dgc::NAME, a
  const-value	metal2vulkan-runtime::floor::INSTANCE_EXTENSIONS	&[ash::khr::surface::NAME]
  const-value	metal2vulkan-runtime::floor::MAINTENANCE8	c"VK_KHR_maintenance8"
  const-value	metal2vulkan-runtime::floor::MESH_EXTENSIONS	&[ash::ext::mesh_shader::NAME]
@@ -1141,7 +1098,7 @@ index de532e4d21cf2c3eeb9c81c9dd99b2d208431d79..d6d13d225cc9e3c7efa465804003c7b7
  const-value	metal2vulkan-runtime::floor::OPTIONAL_INSTANCE_EXTENSIONS	&[ash::khr::portability_enumeration::NAME]
  const-value	metal2vulkan-runtime::floor::PIPELINE_LIBRARY_EXTENSIONS	&[ash::khr::pipeline_library::NAME, ash::ext::graphics_pipeline_library::NAME]
  const-value	metal2vulkan-runtime::floor::RASTER_ORDER_EXTENSIONS	&[ash::ext::rasterization_order_attachment_access::NAME]
-@@ -2214,6 +2214,7 @@ field	metal2vulkan-runtime::floor::DgcFeatures.device_generated_commands	pub dev
+@@ -2254,6 +2254,7 @@ field	metal2vulkan-runtime::floor::DgcFeatures.device_generated_commands	pub dev
  field	metal2vulkan-runtime::floor::DgcFeatures.dynamic_generated_pipeline_layout	pub dynamic_generated_pipeline_layout: vk::Bool32
  field	metal2vulkan-runtime::floor::Features.barycentric	pub barycentric: vk::PhysicalDeviceFragmentShaderBarycentricFeaturesKHR<'static>
  field	metal2vulkan-runtime::floor::Features.border_swizzle	pub border_swizzle: vk::PhysicalDeviceBorderColorSwizzleFeaturesEXT<'static>

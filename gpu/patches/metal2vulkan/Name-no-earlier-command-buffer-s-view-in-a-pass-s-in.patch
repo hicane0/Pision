@@ -26,19 +26,20 @@ Upstream-Status: Pending
 Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
 Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
 ---
- crates/metal2vulkan-runtime/src/bound.rs      | 204 +++++++++++++++++-
+ crates/metal2vulkan-runtime/src/bound.rs      | 200 +++++++++++++++++-
  crates/metal2vulkan-runtime/src/command.rs    |  12 +-
- .../src/render_encoder.rs                     |  43 +++-
- .../src/tests/in_place_reads.rs               | 115 ++++++++++
- .../src/tests/input_writes.rs                 |  53 ++++-
+ .../src/render_encoder.rs                     |  93 +++++---
+ .../metal2vulkan-runtime/src/tests/arrays.rs  |   2 +-
+ .../src/tests/in_place_reads.rs               | 116 ++++++++++
+ .../src/tests/input_writes.rs                 |  56 ++++-
  .../metal2vulkan-runtime/src/tests/labels.rs  |   1 +
- 6 files changed, 405 insertions(+), 23 deletions(-)
+ 7 files changed, 437 insertions(+), 43 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/bound.rs b/crates/metal2vulkan-runtime/src/bound.rs
-index ebd1b9302542fe5f4b0611ad168eab571c48c7c1..e27d9ab5c0895477d7c0e044d54cce9abd59a8e5 100644
+index e0cdbc24061791cabd343b17affe70bf047e9bf0..4b34855c5d545e3a3497f223cc40a582301b1524 100644
 --- a/crates/metal2vulkan-runtime/src/bound.rs
 +++ b/crates/metal2vulkan-runtime/src/bound.rs
-@@ -64,7 +64,18 @@
+@@ -60,7 +60,18 @@
  //! A device without the attachment feedback loop shares sets of set 3, the input attachments, the
  //! same way ([`Kind::Inputs`], [`Gauge::InputSetPools`]): a pass whose draws read a colour
  //! attachment in place takes one from its command buffer's runs and writes it once, with the views
@@ -58,7 +59,7 @@ index ebd1b9302542fe5f4b0611ad168eab571c48c7c1..e27d9ab5c0895477d7c0e044d54cce9a
  //!
  //! The device's one lock over its pools ([`SetPools`]) orders what Vulkan synchronizes on a pool:
  //! a pool's making and its sets' allocation, a run's take and give-back, and a pool's destruction,
-@@ -74,7 +85,7 @@
+@@ -70,7 +81,7 @@
  use crate::counters::{Counters, Gauge};
  use crate::device::{lock, Core};
  use crate::error::Error;
@@ -67,17 +68,16 @@ index ebd1b9302542fe5f4b0611ad168eab571c48c7c1..e27d9ab5c0895477d7c0e044d54cce9a
  use metal2vulkan::device::KERNEL_BUFFER_BINDINGS;
  use metal2vulkan::pipeline::IN_PLACE_COLORS;
  use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-@@ -160,6 +171,9 @@ struct Pool {
+@@ -158,6 +169,8 @@ struct Pool {
  pub(crate) struct SetPools {
      kind: Kind,
      pools: Mutex<Pools>,
-+    /// The raw handle of [`Pools::stand_in`]'s view, 0 where there is none, read without the lock
-+    /// ([`SetPools::stand_in`]).
++    /// View used to clear stale input slots. Zero if unavailable.
 +    stand_in: AtomicU64,
-     /// For the device tests: each call [`Held::bind`] made to write a set of these pools, the set
-     /// and each element it writes in the call's order ([`SetPools::calls`]).
-     #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
-@@ -184,6 +198,117 @@ struct Pools {
+     /// For the device tests: each call [`Held::bind`] made to write a set of these pools since a
+     /// test asked for them ([`SetPools::watch`]), the set and each element it writes in the call's
+     /// order ([`SetPools::calls`]). None is kept before, so a test that counts instructions counts
+@@ -184,6 +197,117 @@ struct Pools {
      out: Vec<Pool>,
      /// The pools no command buffer holds a set of: at most [`FREE_POOLS`].
      free: Vec<Pool>,
@@ -195,7 +195,7 @@ index ebd1b9302542fe5f4b0611ad168eab571c48c7c1..e27d9ab5c0895477d7c0e044d54cce9a
  }
  
  /// Sets of one pool a command buffer took: the pool's sets, and how many of them.
-@@ -194,8 +319,9 @@ struct Taken {
+@@ -194,8 +318,9 @@ struct Taken {
  
  /// One set of a pool, and the bindings of set 0 its last write left naming a buffer
  /// ([`Held::bind`]), bit `b` for binding `b`: the next write of the set nulls each of them it does
@@ -207,23 +207,16 @@ index ebd1b9302542fe5f4b0611ad168eab571c48c7c1..e27d9ab5c0895477d7c0e044d54cce9a
  /// command buffer that holds the set reads or writes the bindings, and a set passes from one
  /// command buffer to the next under the pools' lock, so a relaxed access sees the last holder's.
  struct Pooled {
-@@ -225,18 +351,34 @@ impl SetPools {
+@@ -225,6 +350,7 @@ impl SetPools {
          SetPools {
              kind,
              pools: Mutex::new(Pools::default()),
 +            stand_in: AtomicU64::new(0),
              #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
-             calls: Mutex::new(Vec::new()),
+             calls: OnceLock::new(),
          }
-     }
- 
-     /// For the device tests: each call [`Held::bind`] made to write a set of these pools, the set
--    /// and each element it writes in the call's order.
-+    /// and each element it writes in the call's order; for set 3's pools, each write of a pass's
-+    /// set ([`SetPools::wrote_inputs`]).
-     #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
-     pub(crate) fn calls(&self) -> Vec<Call> {
-         lock(&self.calls).clone()
+@@ -243,6 +369,20 @@ impl SetPools {
+         lock(self.calls.get().expect("a test watches the calls")).clone()
      }
  
 +    /// For the device tests: a pass wrote `set` of these pools, set 3's, a view of its own at each
@@ -237,13 +230,13 @@ index ebd1b9302542fe5f4b0611ad168eab571c48c7c1..e27d9ab5c0895477d7c0e044d54cce9a
 +                .map(move |binding| (binding, false, null))
 +        };
 +        let call = written(views, false).chain(written(nulls, true)).collect();
-+        lock(&self.calls).push((set, call));
++        if let Some(calls) = self.calls.get() { lock(calls).push((set, call)); }
 +    }
 +
      /// A run of at most `want` sets, from the pool the device hands out from: its sets from
      /// `.1` on, `.2` of them, at least one. Where that pool's every set is handed out, the next
      /// is a free one, else a new one.
-@@ -252,7 +394,20 @@ impl SetPools {
+@@ -258,7 +398,20 @@ impl SetPools {
          {
              let next = match pools.free.pop() {
                  Some(pool) => pool,
@@ -265,7 +258,7 @@ index ebd1b9302542fe5f4b0611ad168eab571c48c7c1..e27d9ab5c0895477d7c0e044d54cce9a
              };
              // A pool whose every set is handed out has some held: one whose last set came back
              // started again at its first.
-@@ -313,7 +468,7 @@ impl SetPools {
+@@ -319,7 +472,7 @@ impl SetPools {
          }
      }
  
@@ -274,7 +267,7 @@ index ebd1b9302542fe5f4b0611ad168eab571c48c7c1..e27d9ab5c0895477d7c0e044d54cce9a
      pub(crate) fn destroy(&mut self, device: &ash::Device, counters: &Counters) {
          let pools = self.pools.get_mut().unwrap_or_else(PoisonError::into_inner);
          let all = (pools.current.take().into_iter())
-@@ -324,13 +479,26 @@ impl SetPools {
+@@ -330,13 +483,26 @@ impl SetPools {
              unsafe { device.destroy_descriptor_pool(pool.pool, None) };
              counters.fall(self.kind.gauge());
          }
@@ -303,7 +296,7 @@ index ebd1b9302542fe5f4b0611ad168eab571c48c7c1..e27d9ab5c0895477d7c0e044d54cce9a
      let (types, count, layout) = kind.of(core);
      let mut sizes = [vk::DescriptorPoolSize::default(); 2];
      for (size, &ty) in sizes.iter_mut().zip(types) {
-@@ -353,6 +521,24 @@ fn make(core: &Core, kind: Kind) -> Result<Pool, Error> {
+@@ -359,6 +525,24 @@ fn make(core: &Core, kind: Kind) -> Result<Pool, Error> {
      match unsafe { core.device.allocate_descriptor_sets(&info) } {
          Ok(sets) => {
              core.counters.rise(kind.gauge());
@@ -329,10 +322,10 @@ index ebd1b9302542fe5f4b0611ad168eab571c48c7c1..e27d9ab5c0895477d7c0e044d54cce9a
                  set,
                  named: AtomicU64::new(0),
 diff --git a/crates/metal2vulkan-runtime/src/command.rs b/crates/metal2vulkan-runtime/src/command.rs
-index 86ffa014fe30070d63060be0ee20f3265631e42e..e052cf3e80c3079fc8add8e6f324f86c2a7ebb86 100644
+index cf4b453ffdfd088ac675646c25dd7dbf0d43ce8e..5bf2f5fdc41e2b83a30a9e77883d304b98e0cf55 100644
 --- a/crates/metal2vulkan-runtime/src/command.rs
 +++ b/crates/metal2vulkan-runtime/src/command.rs
-@@ -2422,12 +2422,16 @@ impl Building {
+@@ -2931,12 +2931,16 @@ impl Building {
  
      /// The next set of set 3, the input attachments, of the command buffer's runs from the
      /// device's pools (`crate::bound`), which it keeps until it retires: no pending work names it.
@@ -352,12 +345,12 @@ index 86ffa014fe30070d63060be0ee20f3265631e42e..e052cf3e80c3079fc8add8e6f324f86c
 +        self.gpu.input_sets.take(core, &core.input_sets)
      }
  
-     /// Takes recycled render binding tables if a prior render pass returned them, else allocates
+     /// The dynamic state the current command buffer holds.
 diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
-index a00bf1d538670531ee82e478055cc11d67290dcb..c14b5f9f53f87e7807c54316d158c11715e68e18 100644
+index ec399542bb8a4cf3ef49cfdbbea14b0ad4c917b1..2f963c1820b3a03c5b5870085dcea9b2fff2616b 100644
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
-@@ -3709,6 +3709,14 @@ impl RenderCommandEncoder {
+@@ -4480,6 +4480,14 @@ impl RenderCommandEncoder {
      /// (`crate::transient`). A draw that reads a colour the set lacks takes a new set, as the
      /// command buffer may have bound this one.
      ///
@@ -372,7 +365,7 @@ index a00bf1d538670531ee82e478055cc11d67290dcb..c14b5f9f53f87e7807c54316d158c117
      /// Err: [`Error::Vulkan`] where the device makes no pool for set 3.
      fn inputs_written(&mut self, read: u8) -> Result<(), Error> {
          let core = &*self.core;
-@@ -3718,7 +3726,6 @@ impl RenderCommandEncoder {
+@@ -4489,21 +4497,40 @@ impl RenderCommandEncoder {
          }
          let building = (self.building.as_deref_mut())
              .expect("an encoder holds its command buffer's recording until it ends");
@@ -380,10 +373,29 @@ index a00bf1d538670531ee82e478055cc11d67290dcb..c14b5f9f53f87e7807c54316d158c117
          let wanted = written | read;
          // Binding `c` the view of colour `c` (including second planes below `IN_PLACE_COLORS`)
          // where the pass renders it as its own input, in the layout it renders it in; the
-@@ -3735,8 +3742,23 @@ impl RenderCommandEncoder {
-                     ))
-                 })
-         };
+         // others stay unwritten, as no read takes them (a partially bound binding).
+-        let inputs = || self
+-            .pass
+-            .input_colors()
+-            .enumerate()
+-            .map(|(color, t)| {
+-                t.filter(|t| wanted & 1u8.checked_shl(color as u32).unwrap_or(0) != 0 && crate::render_pass::own_input(t))
+-            });
+-        let views = inputs().map(|t| t.map(|t| (t.attachment.view, t.layout)));
+-        with_input_writes(set, views, |writes| {
+-            let images = inputs().flatten().filter_map(|t| t.texture.uncommitted());
++        let inputs = || {
++            self.pass
++                .input_colors()
++                .enumerate()
++                .filter(|&(color, _)| wanted & 1u8.checked_shl(color as u32).unwrap_or(0) != 0)
++                .filter_map(|(color, t)| {
++                    Some((
++                        color as u32,
++                        t.filter(|t| crate::render_pass::own_input(t))?,
++                    ))
++                })
++        };
 +        // The bindings this write names a view at, which the set keeps for its next write; and
 +        // those its last write named one at and this one does not.
 +        let naming = inputs().fold(0u8, |bits, (color, _)| bits | 1 << color);
@@ -399,47 +411,88 @@ index a00bf1d538670531ee82e478055cc11d67290dcb..c14b5f9f53f87e7807c54316d158c117
 +        };
 +        #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
 +        core.input_sets.wrote_inputs(set, naming, left);
-         let views = inputs().map(|(color, t)| (color, t.attachment.view, t.layout));
--        with_input_writes(set, views, |writes| {
++        let views = inputs().map(|(color, t)| (color, t.attachment.view, t.layout));
 +        with_input_writes(set, views, (left, stand_in), |writes| {
-             let images = inputs().filter_map(|(_, t)| t.texture.uncommitted());
++            let images = inputs().filter_map(|(_, t)| t.texture.uncommitted());
              crate::texture::committing(images, || {
                  // SAFETY: the set is the command buffer's, which no pending work names and nothing
-@@ -8307,19 +8329,22 @@ mod offset_tests;
- mod input_write_tests;
+                 // has bound; each view is kept by the command buffer until it retires.
+@@ -9690,30 +9717,40 @@ mod offset_tests;
+ #[path = "tests/input_writes.rs"]
+ mod input_tests;
  
- /// The single set-3 update of a pass: at most the ABI's input colour slots, with holes left
--/// unwritten. Both descriptor arrays live through `write`, without temporary heap storage.
+-/// Set 3, binding `c` for colour `c` where the pass renders it as its own input, in the general
+-/// layout it renders it in. Leave the other bindings unwritten. `Pass::input_colors` yields at
+-/// most `IN_PLACE_COLORS` entries, holes included. The image infos live through `update`.
++/// The single set-3 update of a pass: at most the ABI's input colour slots, with holes left
 +/// unwritten, and after the views the stand-in `left.1` at each binding of `left.0`, one bit a
 +/// binding, none of them one of `views`' (`crate::bound`'s `StandIn`). Both descriptor arrays
 +/// live through `write`, without temporary heap storage.
  fn with_input_writes(
      set: vk::DescriptorSet,
--    mut views: impl Iterator<Item = (u32, vk::ImageView, vk::ImageLayout)>,
+-    views: impl Iterator<Item = Option<(vk::ImageView, vk::ImageLayout)>>,
+-    update: impl FnOnce(&[vk::WriteDescriptorSet<'_>]),
 +    views: impl Iterator<Item = (u32, vk::ImageView, vk::ImageLayout)>,
 +    left: (u8, vk::ImageView),
-     write: impl FnOnce(&[vk::WriteDescriptorSet<'_>]),
++    write: impl FnOnce(&[vk::WriteDescriptorSet<'_>]),
  ) {
--    let Some(first) = views.next() else {
--        write(&[]);
--        return;
--    };
+-    let mut infos = [vk::DescriptorImageInfo::default(); IN_PLACE_COLORS as usize];
+-    let mut writes = [vk::WriteDescriptorSet::default(); IN_PLACE_COLORS as usize];
 +    // No draw reads the stand-in, so nothing reads its layout: one an input attachment takes.
 +    let nulls = (0..IN_PLACE_COLORS)
 +        .filter(|color| left.0 & 1 << color != 0)
 +        .map(|color| (color, left.1, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL));
-     let mut infos = [(0, [vk::DescriptorImageInfo::default()]); IN_PLACE_COLORS as usize];
++    let mut infos = [(0, [vk::DescriptorImageInfo::default()]); IN_PLACE_COLORS as usize];
      let mut count = 0;
--    for (at, (color, view, layout)) in std::iter::once(first).chain(views).enumerate() {
+-    for (color, (view, info)) in views.zip(&mut infos).enumerate() {
+-        let Some((view, layout)) = view else { continue };
+-        *info = vk::DescriptorImageInfo::default()
+-            .image_view(view)
+-            .image_layout(layout);
+-        writes[count] = vk::WriteDescriptorSet::default()
 +    for (at, (color, view, layout)) in (views.chain(nulls).enumerate()).take(infos.len()) {
-         infos[at] = (
-             color,
-             [vk::DescriptorImageInfo::default()
++        infos[at] = (
++            color,
++            [vk::DescriptorImageInfo::default()
++                .image_view(view)
++                .image_layout(layout)],
++        );
++        count = at + 1;
++    }
++    let mut writes = [vk::WriteDescriptorSet::default(); IN_PLACE_COLORS as usize];
++    for (at, (color, info)) in writes.iter_mut().zip(&infos[..count]) {
++        *at = vk::WriteDescriptorSet::default()
+             .dst_set(set)
+-            .dst_binding(color as u32)
++            .dst_binding(*color)
+             .descriptor_type(vk::DescriptorType::INPUT_ATTACHMENT)
+-            .image_info(std::slice::from_ref(info));
+-        count += 1;
++            .image_info(info);
+     }
+-    update(&writes[..count]);
++    write(&writes[..count]);
+ }
+ 
+ impl Drop for RenderCommandEncoder {
+diff --git a/crates/metal2vulkan-runtime/src/tests/arrays.rs b/crates/metal2vulkan-runtime/src/tests/arrays.rs
+index c22c75885d30391e113ebc6d6a87e5290fa3de83..25f62b2d58c30bbf3cc4cd22cad28d1fda6e80ea 100644
+--- a/crates/metal2vulkan-runtime/src/tests/arrays.rs
++++ b/crates/metal2vulkan-runtime/src/tests/arrays.rs
+@@ -115,7 +115,7 @@ fn every_later_write_of_set_1_and_set_2_goes_through_one_call() {
+         .collect();
+     let want = [
+         ("arrays.rs", 3),
+-        ("bound.rs", 1),
++        ("bound.rs", 2),
+         ("own.rs", 1),
+         ("render_encoder.rs", 1),
+     ];
 diff --git a/crates/metal2vulkan-runtime/src/tests/in_place_reads.rs b/crates/metal2vulkan-runtime/src/tests/in_place_reads.rs
-index fdd73c56da0a7675e5a813f6288fc71a6a3f3774..b3a23f2995cdebe3054c22235b25c9e083c4b132 100644
+index 30c47805f791602a8844f572231a528f4bacedbd..6f6fae7fea9f36b596e13c5dd4d1bfae29d63194 100644
 --- a/crates/metal2vulkan-runtime/src/tests/in_place_reads.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/in_place_reads.rs
-@@ -218,6 +218,121 @@ mod on_device {
+@@ -358,6 +358,122 @@ mod on_device {
          });
      }
  
@@ -483,6 +536,7 @@ index fdd73c56da0a7675e5a813f6288fc71a6a3f3774..b3a23f2995cdebe3054c22235b25c9e0
 +            let c = &mut pass.color_attachments[0];
 +            c.load_action = LoadAction::Clear;
 +            c.store_action = StoreAction::Store;
++            device.core().input_sets.watch();
 +            // The other texture's blue, then the first target: the other's blue plus none, read
 +            // through a set that names nothing, then each pixel read in place plus green, through
 +            // a second set, which names the target.
@@ -562,19 +616,30 @@ index fdd73c56da0a7675e5a813f6288fc71a6a3f3774..b3a23f2995cdebe3054c22235b25c9e0
      /// takes the input attachment usage where the device's query gives it, colour 1 a texture over
      /// a Shared buffer laid in place as a linear image whose linear query refuses that usage (the
 diff --git a/crates/metal2vulkan-runtime/src/tests/input_writes.rs b/crates/metal2vulkan-runtime/src/tests/input_writes.rs
-index 889a89eecf9b4d4798759ae0d4d7930cee65b4f3..8cb190904c8342cf18c871194a3f46718a0846f2 100644
+index 362a40407df8711710a223ea92f57a342b09b1da..15f40d4f96aa306b862c05a157dfd1324f302cbb 100644
 --- a/crates/metal2vulkan-runtime/src/tests/input_writes.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/input_writes.rs
-@@ -26,7 +26,7 @@ fn input_updates_keep_sparse_bindings_and_live_image_infos() {
+@@ -36,16 +36,17 @@ fn input_writes_keep_the_binding_of_each_view_past_holes() {
+                 vk::ImageLayout::ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT
+             }
+         };
+-        let views = (0..IN_PLACE_COLORS).map(|color| {
++        let views = (0..IN_PLACE_COLORS).filter_map(|color| {
+             (mask & (1 << color) != 0).then(|| {
+                 (
++                    color,
+                     vk::ImageView::from_raw(100 + u64::from(color)),
+                     layout_for(color),
                  )
-             });
+             })
+         });
          let mut calls = 0;
 -        with_input_writes(set, views, |writes| {
 +        with_input_writes(set, views, (0, vk::ImageView::null()), |writes| {
              calls += 1;
              assert_eq!(writes.len(), mask.count_ones() as usize);
-             let mut found = 0;
-@@ -58,3 +58,54 @@ fn input_updates_keep_sparse_bindings_and_live_image_infos() {
+             let colors = (0..IN_PLACE_COLORS).filter(|color| mask & (1 << color) != 0);
+@@ -70,3 +71,54 @@ fn input_writes_keep_the_binding_of_each_view_past_holes() {
          assert_eq!(calls, 1);
      }
  }
@@ -630,14 +695,14 @@ index 889a89eecf9b4d4798759ae0d4d7930cee65b4f3..8cb190904c8342cf18c871194a3f4671
 +    }
 +}
 diff --git a/crates/metal2vulkan-runtime/src/tests/labels.rs b/crates/metal2vulkan-runtime/src/tests/labels.rs
-index c2dfb4c2c9158f52e761b4cbed70e6e128ab16f2..adbebfc0ea24819e336be4e1cc3477fa173c0d8f 100644
+index 36608a216eb5c3fc5a358e81bf70b65bb1204f85..9363460718f5200fcb6639cf6e26b4364761b480 100644
 --- a/crates/metal2vulkan-runtime/src/tests/labels.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
-@@ -708,6 +708,7 @@ labels! {
+@@ -854,6 +854,7 @@ labels! {
      InputsAsTheyAre = "inputs_as_they_are",
      InputsAtOffset = "inputs_at_offset",
      InputsWritten = "inputs_written",
 +    InputsNulled = "inputs_nulled",
      InPlaceReadsBlended = "in_place_reads_blended",
      InPlaceReadsBeyond = "in_place_reads_beyond",
-     InPlaceViews = "in_place_views",
+     InPlaceReadsUnordered = "in_place_reads_unordered",

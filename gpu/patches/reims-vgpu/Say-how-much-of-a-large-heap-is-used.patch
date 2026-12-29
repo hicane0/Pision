@@ -18,7 +18,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  1 file changed, 78 insertions(+), 10 deletions(-)
 
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/heap.rs b/crates/reims-vgpu-vulkan/src/rt_platform/heap.rs
-index 1a1183367709c60ff74f1dd2304b0d27d7aed197..de54690ff955ff1c2d6cb35fa619ea3e8f39bf8e 100644
+index 72ce7867c15e3f2bd334bb515e0a9c68e81a61b9..792617aaa158763658b2146b067d011a76d89490 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/heap.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/heap.rs
 @@ -79,7 +79,7 @@
@@ -30,7 +30,7 @@ index 1a1183367709c60ff74f1dd2304b0d27d7aed197..de54690ff955ff1c2d6cb35fa619ea3e
  
  use metal2vulkan_runtime as rt;
  
-@@ -125,6 +125,44 @@ const MODES: u64 = 0xff;
+@@ -126,6 +126,44 @@ const MODES: u64 = 0xff;
  /// ([`texture::STORAGE_BITS`]).
  const MEMORYLESS: u64 = 0x30;
  
@@ -75,7 +75,7 @@ index 1a1183367709c60ff74f1dd2304b0d27d7aed197..de54690ff955ff1c2d6cb35fa619ea3e
  /// `id<MTLHeap>` on metal2vulkan-runtime: its range of a block and what the platform answers of it.
  pub struct RtHeap {
      /// The block it is a range of, held.
-@@ -140,6 +178,8 @@ pub struct RtHeap {
+@@ -141,6 +179,8 @@ pub struct RtHeap {
      placement: bool,
      /// The resource options it answers (the module's docs).
      options: u64,
@@ -84,7 +84,7 @@ index 1a1183367709c60ff74f1dd2304b0d27d7aed197..de54690ff955ff1c2d6cb35fa619ea3e
      /// The device that made it.
      device: RtObj<RtDevice>,
      /// Its purgeable state, as Metal keeps it (`super::texture::set_purgeable`).
-@@ -181,6 +221,17 @@ impl Drop for RtHeap {
+@@ -182,6 +222,17 @@ impl Drop for RtHeap {
  }
  
  impl RtHeap {
@@ -102,7 +102,7 @@ index 1a1183367709c60ff74f1dd2304b0d27d7aed197..de54690ff955ff1c2d6cb35fa619ea3e
      /// The copy of host pages it lies over, where it lies over one (`super::copied`).
      pub(super) fn copied(&self) -> Option<&Arc<super::copied::Copied>> {
          self.copied.as_ref()
-@@ -416,6 +467,7 @@ fn heap(
+@@ -417,6 +468,7 @@ fn heap(
          size,
          placement,
          options,
@@ -110,7 +110,7 @@ index 1a1183367709c60ff74f1dd2304b0d27d7aed197..de54690ff955ff1c2d6cb35fa619ea3e
          device: device.clone_ref(),
          purgeable: texture::purgeable_state(),
          copied: super::copied::of(block.id),
-@@ -550,6 +602,7 @@ impl Heap<RtPlatform> for RtObj<RtHeap> {
+@@ -560,6 +612,7 @@ impl Heap<RtPlatform> for RtObj<RtHeap> {
              };
              let placed = (true, self.copied.clone(), self.escaped_import.clone());
              let buffer = buffer::buffer_of(&self.device, made, self.options, placed, None);
@@ -118,7 +118,7 @@ index 1a1183367709c60ff74f1dd2304b0d27d7aed197..de54690ff955ff1c2d6cb35fa619ea3e
              Ok(Some(buffer))
          });
          crate::recorder::rec_done!(recorded_call, recorded_answer);
-@@ -594,15 +647,11 @@ impl Heap<RtPlatform> for RtObj<RtHeap> {
+@@ -604,15 +657,11 @@ impl Heap<RtPlatform> for RtObj<RtHeap> {
                  false => ((self.options, FIELDS), self.copied.as_ref()),
              };
              let made = |shape: &diag::Shape| Made::new(Call::InHeap, shape);
@@ -139,7 +139,7 @@ index 1a1183367709c60ff74f1dd2304b0d27d7aed197..de54690ff955ff1c2d6cb35fa619ea3e
          });
          crate::recorder::rec_done!(recorded_call, recorded_answer);
          recorded_answer
-@@ -690,6 +739,25 @@ mod tests {
+@@ -700,6 +749,25 @@ mod tests {
      /// A heap over host memory Metal or rt refuses on the GPU the test holds drops its deallocator
      /// unrun before the make returns, on the caller's thread ([`over_host_memory`]): a Private
      /// one, and one over fewer bytes than its size.

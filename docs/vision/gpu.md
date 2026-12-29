@@ -22,8 +22,9 @@ to an app, but QuartzCore ends its process when a pipeline of its own is refused
 ## What visionOS needed
 
 - **Extended-range colours.** `BGRA10_XR` (552), `BGR10_XR` (554) and their sRGB twins (553, 555) lie as Metal's codes in ordinary
-  images; the shader does the sRGB transfer. A sample between two texels of 553 or 555 filters the codes and not the
-  light, so edges of scaled layers are a little darker than on Apple's hardware. `BGR10A2Unorm_sRGB` (628) is 586 with red and
+  images. The shader does the sRGB transfer on colour and leaves alpha linear. For 555 it can decode before filtering a 2D or
+  2D array texture bound at a slot. For 553 and for 555 through a handle or an anisotropic sampler, it filters the codes first,
+  so edges of scaled layers can be darker than on Apple's hardware. `BGR10A2Unorm_sRGB` (628) is 586 with red and
   blue exchanged, bit for bit. **[T]**
 - **The layers' material, `fsCALayer`,** reads the colour below it. Where that reading is only a blend (`factor * colour + own`),
   the translator makes a device blend of it, which runs once a pixel and not once a sample. **[M]** The Home View then costs 12 %
@@ -66,9 +67,9 @@ that empties the driver's cache the app has them made again before it starts vis
 in 3 minutes, and no draw waits longer than 0.16 s afterwards. It gives up after 15 minutes, or 3 without a step. With the display
 asleep Android gives the app two processors instead of six, so it takes much longer.
 
-A replay interrupted with one or more pipelines in progress gives each a second chance. After two interruptions the host
-leaves that pipeline out of replay but keeps its record under the usual size limit. A change of GPU cache key (including
-a compiler or system update) clears this history before replay.
+Each worker records the pipeline it is making and, while it builds a library, the library as well. If replay is interrupted,
+the next run skips those pipelines. Two runs interrupted in the same library exclude all pipelines that use it. A change of
+GPU cache key (including a compiler or system update) clears this history before replay.
 
 **On a new install** there is nothing kept, so pipelines are made while visionOS runs, and the app says so
 ([starting.md](starting.md)). A developer's package can bring a list, `gpu/pipelines/vision.txt`, made with

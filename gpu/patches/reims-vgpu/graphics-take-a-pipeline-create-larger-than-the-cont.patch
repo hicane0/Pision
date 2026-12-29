@@ -26,35 +26,36 @@ Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
  crates/reims-vgpu-graphics/cbindgen.toml      |   1 +
  .../include/reims_graphics_wire.h             |  39 +++-
  .../include/reims_graphics_wire_sizes.h       |   1 +
+ .../src/device/tests/suspended.rs             |   1 +
  crates/reims-vgpu-graphics/src/wire.rs        |  41 +++-
  crates/reims-vgpu-graphics/tests/header.rs    |   6 +
- crates/reims-vgpu/src/graphics.rs             |  59 +++--
+ crates/reims-vgpu/src/graphics.rs             |  33 ++-
  .../reims-vgpu/src/graphics/create_parts.rs   | 220 ++++++++++++++++++
- crates/reims-vgpu/src/graphics/decode/fuzz.rs |  67 +++---
+ crates/reims-vgpu/src/graphics/decode/fuzz.rs |   9 +-
  crates/reims-vgpu/src/graphics/tests.rs       |  65 +++++-
  guest/bundle/src/RgfxCaps.hpp                 |   7 +
  guest/bundle/src/RgfxMetalDevice.mm           |   3 +-
  guest/bundle/tests/serializer_tests.cpp       |   4 +
- 12 files changed, 455 insertions(+), 58 deletions(-)
+ 13 files changed, 413 insertions(+), 17 deletions(-)
  create mode 100644 crates/reims-vgpu/src/graphics/create_parts.rs
 
 diff --git a/crates/reims-vgpu-graphics/cbindgen.toml b/crates/reims-vgpu-graphics/cbindgen.toml
-index e8a463cd5858a3390298432339c646f01f3987cc..9cb0d10e95cc258a6d01d28e2d4436c1798ba843 100644
+index b7a68dfd5eb7d6ff18d49e8910559d41ff22c941..2858acfedb2063c3b07812737f5756965b76d78d 100644
 --- a/crates/reims-vgpu-graphics/cbindgen.toml
 +++ b/crates/reims-vgpu-graphics/cbindgen.toml
-@@ -286,6 +286,7 @@ include = [
-     "RgfxPagesAnswer",
+@@ -287,6 +287,7 @@ include = [
      "RgfxPagesBufferAddress",
+     "RgfxManagedTexturePlace",
      "RgfxPipelineAnswersQuery",
 +    "RgfxPipelineCreatePart",
      "RgfxPipelineLibrary",
      "RgfxPipelineReflection",
      "RgfxPointerLook",
 diff --git a/crates/reims-vgpu-graphics/include/reims_graphics_wire.h b/crates/reims-vgpu-graphics/include/reims_graphics_wire.h
-index a42a42038396fec7e4c001daa8ba20beccffbe20..014ef20a6d88695409f9a53c08571dd9dead6b10 100644
+index 4e36faab3a2fcad40b200fbad0388c0d0ebe17a0..1035b9d2ae7c8e0b5e4cee297bc8ef2fd34be0a4 100644
 --- a/crates/reims-vgpu-graphics/include/reims_graphics_wire.h
 +++ b/crates/reims-vgpu-graphics/include/reims_graphics_wire.h
-@@ -2833,6 +2833,18 @@
+@@ -2907,6 +2907,18 @@
  // message as one it does not know, and a guest that finds it clear sends none.
  #define RGFX_CMD_TILE_RENDER_PIPELINE_CREATE 579
  
@@ -73,7 +74,7 @@ index a42a42038396fec7e4c001daa8ba20beccffbe20..014ef20a6d88695409f9a53c08571dd9
  // `CONTEXT_CLOSE` ([`RgfxContextClose`]), on ring 0 from the accelerator kext: the process that
  // held context `context` closed the device or died. The host ends the context's command queues
  // and drops every object whose id lies in its range ([`RGFX_CONTEXT_OBJ_ID_SHIFT`]), then answers
-@@ -3787,6 +3799,12 @@
+@@ -3909,6 +3921,12 @@
  // `supportsTileShaders` answers, which is the lane's own (no).
  #define RGFX_DEVICE_INFO_TILE_PIPELINES (1 << 1)
  
@@ -86,7 +87,7 @@ index a42a42038396fec7e4c001daa8ba20beccffbe20..014ef20a6d88695409f9a53c08571dd9
  // The most bytes of a device name [`RgfxDeviceInfo`] carries: Vulkan's
  // `VK_MAX_PHYSICAL_DEVICE_NAME_SIZE`, so no host GPU's name is cut short.
  #define RGFX_DEVICE_NAME_LEN 256
-@@ -5554,12 +5572,13 @@ typedef struct {
+@@ -5676,12 +5694,13 @@ typedef struct {
    // the sampler's [`RgfxSamplerCreateExt`]; 0 from every other host, which wrote it as zero.
    // No host writes it yet.
    uint8_t sampler_reduction_support;
@@ -102,7 +103,7 @@ index a42a42038396fec7e4c001daa8ba20beccffbe20..014ef20a6d88695409f9a53c08571dd9
    uint8_t integrated;
    // The bytes the host's GPU aligns the offset and rows of a linear BGRA8 image to, to make
    // one over a surface's bytes in place there, where the host offers the surfaces' pages
-@@ -9193,6 +9212,22 @@ typedef struct {
+@@ -9360,6 +9379,22 @@ typedef struct {
    uint32_t color_pixel_formats[8];
  } RgfxTileRenderPipelineCreate;
  
@@ -126,10 +127,10 @@ index a42a42038396fec7e4c001daa8ba20beccffbe20..014ef20a6d88695409f9a53c08571dd9
  // wrote there from its start.
  typedef struct {
 diff --git a/crates/reims-vgpu-graphics/include/reims_graphics_wire_sizes.h b/crates/reims-vgpu-graphics/include/reims_graphics_wire_sizes.h
-index 6fc8416e927f639e8dab8493bc671645f153063b..2dac4472faa847d8db36ce2a8840131d82026a47 100644
+index 56299a3b931e9a139653c10004e691de19cf9078..0ae3cf9ea8956f636cec26130926f946eca187cb 100644
 --- a/crates/reims-vgpu-graphics/include/reims_graphics_wire_sizes.h
 +++ b/crates/reims-vgpu-graphics/include/reims_graphics_wire_sizes.h
-@@ -359,6 +359,7 @@ RGFX_WIRE_SIZE(RgfxTextureFromIOSurface, 120)
+@@ -362,6 +362,7 @@ RGFX_WIRE_SIZE(RgfxTextureFromIOSurface, 120)
  RGFX_WIRE_SIZE(RgfxTextureReplaceRegion, 56)
  RGFX_WIRE_SIZE(RgfxTextureView, 72)
  RGFX_WIRE_SIZE(RgfxTileRenderPipelineCreate, 128)
@@ -137,11 +138,23 @@ index 6fc8416e927f639e8dab8493bc671645f153063b..2dac4472faa847d8db36ce2a8840131d
  RGFX_WIRE_SIZE(RgfxUploadWritten, 16)
  RGFX_WIRE_SIZE(RgfxVblank, 40)
  RGFX_WIRE_SIZE(RgfxVertexAttribute, 16)
+diff --git a/crates/reims-vgpu-graphics/src/device/tests/suspended.rs b/crates/reims-vgpu-graphics/src/device/tests/suspended.rs
+index a97eac59651d66bcb1f6660389f03ff6c416b852..d97cb1c58a6d23f9e723ebb06d1370e0bb05c26b 100644
+--- a/crates/reims-vgpu-graphics/src/device/tests/suspended.rs
++++ b/crates/reims-vgpu-graphics/src/device/tests/suspended.rs
+@@ -225,6 +225,7 @@ const COMMANDS: &[(&[&str], Leaves)] = &[
+             "DYNAMIC_LIBRARY_CREATE",
+             "RENDER_PIPELINE_CREATE",
+             "TILE_RENDER_PIPELINE_CREATE",
++            "PIPELINE_CREATE_PART",
+             "MESH_RENDER_PIPELINE_CREATE",
+             "COMPUTE_PIPELINE_CREATE",
+             "FUNCTION_HANDLE_CREATE",
 diff --git a/crates/reims-vgpu-graphics/src/wire.rs b/crates/reims-vgpu-graphics/src/wire.rs
-index b352a499cf84ae4cc43c482945d646eb329be743..e345da7ea1fc8079620e4824bceaa85e46a9c289 100644
+index 39007d7484efebdc5b05c3df1d3bc2c2eecee3b5..d9da57abd95270156460211249f3f360e78405e9 100644
 --- a/crates/reims-vgpu-graphics/src/wire.rs
 +++ b/crates/reims-vgpu-graphics/src/wire.rs
-@@ -1609,6 +1609,16 @@ pub const RGFX_CMD_SHARED_TEXTURE_UNNAME: u32 = 0x241;
+@@ -1678,6 +1678,16 @@ pub const RGFX_CMD_MANAGED_TEXTURE_PLACE: u32 = 0x242;
  /// drops it, as a render pipeline. A host whose device info does not set the bit refuses the
  /// message as one it does not know, and a guest that finds it clear sends none.
  pub const RGFX_CMD_TILE_RENDER_PIPELINE_CREATE: u32 = 0x243;
@@ -158,7 +171,7 @@ index b352a499cf84ae4cc43c482945d646eb329be743..e345da7ea1fc8079620e4824bceaa85e
  
  /// `CONTEXT_CLOSE` ([`RgfxContextClose`]), on ring 0 from the accelerator kext: the process that
  /// held context `context` closed the device or died. The host ends the context's command queues
-@@ -5452,6 +5462,11 @@ pub const RGFX_DEVICE_INFO_VERSION: u32 = 3;
+@@ -5629,6 +5639,11 @@ pub const RGFX_DEVICE_INFO_VERSION: u32 = 3;
  /// makes a tile render pipeline a process asks for with it, whatever its
  /// `supportsTileShaders` answers, which is the lane's own (no).
  pub const RGFX_DEVICE_INFO_TILE_PIPELINES: u8 = 1 << 1;
@@ -170,7 +183,7 @@ index b352a499cf84ae4cc43c482945d646eb329be743..e345da7ea1fc8079620e4824bceaa85e
  
  /// The most bytes of a device name [`RgfxDeviceInfo`] carries: Vulkan's
  /// `VK_MAX_PHYSICAL_DEVICE_NAME_SIZE`, so no host GPU's name is cut short.
-@@ -5588,12 +5603,13 @@ pub struct RgfxDeviceInfo {
+@@ -5765,12 +5780,13 @@ pub struct RgfxDeviceInfo {
      /// the sampler's [`RgfxSamplerCreateExt`]; 0 from every other host, which wrote it as zero.
      /// No host writes it yet.
      pub sampler_reduction_support: u8,
@@ -186,7 +199,7 @@ index b352a499cf84ae4cc43c482945d646eb329be743..e345da7ea1fc8079620e4824bceaa85e
      pub integrated: u8,
      /// The bytes the host's GPU aligns the offset and rows of a linear BGRA8 image to, to make
      /// one over a surface's bytes in place there, where the host offers the surfaces' pages
-@@ -6422,6 +6438,26 @@ pub struct RgfxTileRenderPipelineCreate {
+@@ -6599,6 +6615,26 @@ pub struct RgfxTileRenderPipelineCreate {
      pub color_pixel_formats: [u32; 8],
  }
  
@@ -213,7 +226,7 @@ index b352a499cf84ae4cc43c482945d646eb329be743..e345da7ea1fc8079620e4824bceaa85e
  /// Where a [`RGFX_PIPELINE_KIND_MESH`] reply's [`RgfxMeshPipelineReflection`] starts: right after
  /// its [`RgfxPipelineReflection`].
  pub const RGFX_PIPELINE_REFLECTION_MESH_OFFSET: u32 = 80;
-@@ -6632,6 +6668,7 @@ const _: () = {
+@@ -6810,6 +6846,7 @@ const _: () = {
      assert!(size_of::<RgfxMeshRenderPipelineCreate>() == 512);
      assert!(core::mem::offset_of!(RgfxMeshRenderPipelineCreate, colors) == 192);
      assert!(size_of::<RgfxTileRenderPipelineCreate>() == 128);
@@ -222,10 +235,10 @@ index b352a499cf84ae4cc43c482945d646eb329be743..e345da7ea1fc8079620e4824bceaa85e
      assert!(RGFX_PIPELINE_REFLECTION_MESH_OFFSET as usize == size_of::<RgfxPipelineReflection>());
      assert!(size_of::<RgfxMeshPipelineReflection>() == 24);
 diff --git a/crates/reims-vgpu-graphics/tests/header.rs b/crates/reims-vgpu-graphics/tests/header.rs
-index 2c992116bd85492bf022b151eea90b746757f4d0..1af903fa36ea8002a765174b400422099001a842 100644
+index 5b9f8a1bca4ae6adaa693580e1e9be19e750909a..906842594eaa1e1965199dab8ca4f8d193fb763c 100644
 --- a/crates/reims-vgpu-graphics/tests/header.rs
 +++ b/crates/reims-vgpu-graphics/tests/header.rs
-@@ -296,6 +296,12 @@ CHECK(sizeof(RgfxTileRenderPipelineCreate) == 128);
+@@ -306,6 +306,12 @@ CHECK(sizeof(RgfxTileRenderPipelineCreate) == 128);
  CHECK(offsetof(RgfxTileRenderPipelineCreate, color_pixel_formats) == 96);
  CHECK(RGFX_PIPELINE_KIND_TILE == 3);
  CHECK(RGFX_DEVICE_INFO_TILE_PIPELINES == (1 << 1));
@@ -239,47 +252,25 @@ index 2c992116bd85492bf022b151eea90b746757f4d0..1af903fa36ea8002a765174b40042209
  CHECK(RGFX_PIPELINE_REFLECTION_MESH_OFFSET == sizeof(RgfxPipelineReflection));
  CHECK(sizeof(RgfxPipelineReflection) + sizeof(RgfxMeshPipelineReflection) == 104);
 diff --git a/crates/reims-vgpu/src/graphics.rs b/crates/reims-vgpu/src/graphics.rs
-index 19c24388bef3d65f77ad8d4ae8cf59b5ef212240..69cab79b733a8203e24e0cb41f04057b1bab484e 100644
+index 7be7d43dc3ae83b52d367110ed5a70648f4a0579..d1cc29a528e880bf0dffdc2243bf46ae238cd424 100644
 --- a/crates/reims-vgpu/src/graphics.rs
 +++ b/crates/reims-vgpu/src/graphics.rs
-@@ -80,20 +80,22 @@ use reims_vgpu_graphics::wire::{
+@@ -82,12 +82,12 @@ use reims_vgpu_graphics::wire::{
      RGFX_CMD_ICB_SLOTS_IN_PAGES, RGFX_CMD_ICB_WRITE, RGFX_CMD_LIBRARY_CREATE,
      RGFX_CMD_LIBRARY_FROM_REGION, RGFX_CMD_LIBRARY_LOOKUP, RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER,
-     RGFX_CMD_MESH_RENDER_PIPELINE_CREATE, RGFX_CMD_OBJECT_DESTROY, RGFX_CMD_PAGES_BUFFER_ADDRESS,
--    RGFX_CMD_PIPELINE_ANSWERS, RGFX_CMD_RATE_MAP_CREATE, RGFX_CMD_RATE_MAP_QUERY,
--    RGFX_CMD_RATE_MAP_RESET, RGFX_CMD_RENDER_PIPELINE_CREATE, RGFX_CMD_SAMPLER_CREATE,
--    RGFX_CMD_SHARED_EVENT_IMPORT, RGFX_CMD_SHARED_EVENT_NAME, RGFX_CMD_SHARED_EVENT_UNNAME,
--    RGFX_CMD_SHARED_TEXTURE_IMPORT, RGFX_CMD_SHARED_TEXTURE_NAME, RGFX_CMD_SHARED_TEXTURE_UNNAME,
--    RGFX_CMD_TEXTURE_FROM_BUFFER, RGFX_CMD_TILE_RENDER_PIPELINE_CREATE, RGFX_CONTEXT_OBJ_ID_SHIFT,
--    RGFX_DEVICE_INFO_MAX_BUFFER_LENGTH, RGFX_DEVICE_INFO_OFFSET, RGFX_DEVICE_INFO_TILE_PIPELINES,
--    RGFX_DISPLAYS_MAX, RGFX_EVT_COMPLETE, RGFX_EVT_FUNCTION_POINTER_STATE, RGFX_EVT_ICB_STATE,
--    RGFX_EVT_RATE_MAP_ANSWER, RGFX_EVT_RATE_MAP_STATE, RGFX_EVT_SAMPLER_STATE,
--    RGFX_EVT_SHARED_TEXTURE, RGFX_FEATURE_BUFFER_ESCAPED, RGFX_FEATURE_CB_SUBMITTED,
--    RGFX_FEATURE_COMMIT_ORDER, RGFX_FEATURE_CURSOR_COLOR, RGFX_FEATURE_DISPLAY_COLOR,
--    RGFX_FEATURE_DISPLAY_POWER, RGFX_FEATURE_DISPLAY_SCALE, RGFX_FEATURE_DOORBELL_ASKS,
--    RGFX_FEATURE_DOORBELL_PAGES, RGFX_FEATURE_DYNAMIC_LIBRARIES, RGFX_FEATURE_EXT_DISPLAY_RATE,
--    RGFX_FEATURE_EXT_QUEUE_COUNT, RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES,
--    RGFX_FEATURE_EXT_STOP_REQUEST, RGFX_FEATURE_EXT_SURFACE_HOLD, RGFX_FEATURE_EXT_TEXTURE_CREATOR,
-+    RGFX_CMD_PIPELINE_ANSWERS, RGFX_CMD_PIPELINE_CREATE_PART, RGFX_CMD_RATE_MAP_CREATE,
-+    RGFX_CMD_RATE_MAP_QUERY, RGFX_CMD_RATE_MAP_RESET, RGFX_CMD_RENDER_PIPELINE_CREATE,
-+    RGFX_CMD_SAMPLER_CREATE, RGFX_CMD_SHARED_EVENT_IMPORT, RGFX_CMD_SHARED_EVENT_NAME,
-+    RGFX_CMD_SHARED_EVENT_UNNAME, RGFX_CMD_SHARED_TEXTURE_IMPORT, RGFX_CMD_SHARED_TEXTURE_NAME,
-+    RGFX_CMD_SHARED_TEXTURE_UNNAME, RGFX_CMD_TEXTURE_FROM_BUFFER,
-+    RGFX_CMD_TILE_RENDER_PIPELINE_CREATE, RGFX_CONTEXT_OBJ_ID_SHIFT,
-+    RGFX_DEVICE_INFO_LARGE_CREATES, RGFX_DEVICE_INFO_MAX_BUFFER_LENGTH, RGFX_DEVICE_INFO_OFFSET,
-+    RGFX_DEVICE_INFO_TILE_PIPELINES, RGFX_DISPLAYS_MAX, RGFX_EVT_COMPLETE,
-+    RGFX_EVT_FUNCTION_POINTER_STATE, RGFX_EVT_ICB_STATE, RGFX_EVT_RATE_MAP_ANSWER,
-+    RGFX_EVT_RATE_MAP_STATE, RGFX_EVT_SAMPLER_STATE, RGFX_EVT_SHARED_TEXTURE,
-+    RGFX_FEATURE_BUFFER_ESCAPED, RGFX_FEATURE_CB_SUBMITTED, RGFX_FEATURE_COMMIT_ORDER,
-+    RGFX_FEATURE_CURSOR_COLOR, RGFX_FEATURE_DISPLAY_COLOR, RGFX_FEATURE_DISPLAY_POWER,
-+    RGFX_FEATURE_DISPLAY_SCALE, RGFX_FEATURE_DOORBELL_ASKS, RGFX_FEATURE_DOORBELL_PAGES,
-+    RGFX_FEATURE_DYNAMIC_LIBRARIES, RGFX_FEATURE_EXT_DISPLAY_RATE, RGFX_FEATURE_EXT_QUEUE_COUNT,
-+    RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES, RGFX_FEATURE_EXT_STOP_REQUEST,
-+    RGFX_FEATURE_EXT_SURFACE_HOLD, RGFX_FEATURE_EXT_TEXTURE_CREATOR,
-     RGFX_FEATURE_FUNCTION_POINTERS, RGFX_FEATURE_GUEST_TIMES, RGFX_FEATURE_HEAP_OVER_PAGES,
-     RGFX_FEATURE_HOST_TIME, RGFX_FEATURE_ICB_SLOTS, RGFX_FEATURE_ICB_SLOTS_IN_PAGES,
-     RGFX_FEATURE_IMPORT_ADDRESSES, RGFX_FEATURE_IMPORT_ADDRESSES_LATER,
-@@ -201,6 +203,7 @@ mod color;
+     RGFX_CMD_TILE_RENDER_PIPELINE_CREATE, RGFX_CMD_MANAGED_TEXTURE_PLACE, RGFX_CMD_MESH_RENDER_PIPELINE_CREATE, RGFX_CMD_OBJECT_DESTROY,
+-    RGFX_CMD_PAGES_BUFFER_ADDRESS, RGFX_CMD_PIPELINE_ANSWERS, RGFX_CMD_RATE_MAP_CREATE,
++    RGFX_CMD_PAGES_BUFFER_ADDRESS, RGFX_CMD_PIPELINE_ANSWERS, RGFX_CMD_PIPELINE_CREATE_PART, RGFX_CMD_RATE_MAP_CREATE,
+     RGFX_CMD_RATE_MAP_QUERY, RGFX_CMD_RATE_MAP_RESET, RGFX_CMD_RENDER_PIPELINE_CREATE,
+     RGFX_CMD_SAMPLER_CREATE, RGFX_CMD_SHARED_EVENT_IMPORT, RGFX_CMD_SHARED_EVENT_NAME,
+     RGFX_CMD_SHARED_EVENT_UNNAME, RGFX_CMD_SHARED_TEXTURE_IMPORT, RGFX_CMD_SHARED_TEXTURE_NAME,
+     RGFX_CMD_SHARED_TEXTURE_UNNAME, RGFX_CMD_TEXTURE_FROM_BUFFER, RGFX_CONTEXT_OBJ_ID_SHIFT,
+-    RGFX_DEVICE_INFO_MAX_BUFFER_LENGTH, RGFX_DEVICE_INFO_TILE_PIPELINES, RGFX_DEVICE_INFO_OFFSET, RGFX_DISPLAYS_MAX,
++    RGFX_DEVICE_INFO_MAX_BUFFER_LENGTH, RGFX_DEVICE_INFO_LARGE_CREATES, RGFX_DEVICE_INFO_TILE_PIPELINES, RGFX_DEVICE_INFO_OFFSET, RGFX_DISPLAYS_MAX,
+     RGFX_EVT_COMPLETE, RGFX_EVT_FUNCTION_POINTER_STATE, RGFX_EVT_ICB_STATE,
+     RGFX_EVT_RATE_MAP_ANSWER, RGFX_EVT_RATE_MAP_STATE, RGFX_EVT_SAMPLER_STATE,
+     RGFX_EVT_SHARED_TEXTURE, RGFX_FEATURE_BUFFER_ESCAPED, RGFX_FEATURE_CB_SUBMITTED,
+@@ -211,6 +211,7 @@ mod color;
  mod compile;
  mod completion;
  mod copy_counts;
@@ -287,7 +278,7 @@ index 19c24388bef3d65f77ad8d4ae8cf59b5ef212240..69cab79b733a8203e24e0cb41f04057b
  mod create_waits;
  #[cfg(any(windows, test))]
  mod d3d_removed;
-@@ -1417,9 +1420,11 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
+@@ -1518,9 +1519,11 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
              }
              // Whether the host's GPU is an integrated one. Nothing in the guest reads it: the
              // bundle's `rgfxMetalNameOf` gives every type the same prefix.
@@ -302,7 +293,7 @@ index 19c24388bef3d65f77ad8d4ae8cf59b5ef212240..69cab79b733a8203e24e0cb41f04057b
              region.write(RGFX_DEVICE_INFO_OFFSET, info.as_bytes());
              // The host's hardware video, whose codecs the video caps after the device info list
              // for the guest's video driver, and whose decoders and encoders VideoToolbox's
-@@ -1534,6 +1539,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
+@@ -1631,6 +1634,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                      let clock = Arc::clone(&platform);
                      create_waits::CreateWaits::new(Box::new(move || clock.clock().now_mono()))
                  },
@@ -310,7 +301,7 @@ index 19c24388bef3d65f77ad8d4ae8cf59b5ef212240..69cab79b733a8203e24e0cb41f04057b
              });
              GraphicsControl::start_precompile(&control);
              let cursors: Vec<Arc<HostCursor>> = (0..count)
-@@ -2735,6 +2741,8 @@ struct GraphicsControl<P: ApiPlatform> {
+@@ -3219,6 +3223,8 @@ struct GraphicsControl<P: ApiPlatform> {
      /// The pipeline creates waiting for their replies, timed for the counts line
      /// (`create_waits`): from their take ([`Self::handle_stage3`]) to their reply's post.
      create_waits: create_waits::CreateWaits,
@@ -319,7 +310,7 @@ index 19c24388bef3d65f77ad8d4ae8cf59b5ef212240..69cab79b733a8203e24e0cb41f04057b
  }
  
  /// The longest `COMMAND_BUFFER` message, in bytes, that is walked and committed on its queue's
-@@ -3923,6 +3931,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
+@@ -4500,6 +4506,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
              self.pending.cancel_context(context);
              let (dropped, closed) = decoder.close_tables(&self.device, context);
              self.pool.context_closed(context);
@@ -327,7 +318,7 @@ index 19c24388bef3d65f77ad8d4ae8cf59b5ef212240..69cab79b733a8203e24e0cb41f04057b
              self.presents.context_gone(context);
              self.queue_sinks
                  .write()
-@@ -4157,6 +4166,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
+@@ -4734,6 +4741,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                  self.pending.resetting();
                  let _alone = self.reset_gate.write();
                  self.pending.reset();
@@ -335,7 +326,7 @@ index 19c24388bef3d65f77ad8d4ae8cf59b5ef212240..69cab79b733a8203e24e0cb41f04057b
                  let decoder = self.decoder();
                  // After the closes before it let go of their objects, as the guest's next creates
                  // may take the texture resource ids and GPU addresses they held.
-@@ -4937,6 +4947,21 @@ impl<P: ApiPlatform> GraphicsControl<P> {
+@@ -5565,6 +5573,21 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                  self.start_pipeline(poster, message);
                  return;
              }
@@ -584,77 +575,19 @@ index 0000000000000000000000000000000000000000..bd27702875b2c6d08a3f3e8ca13724de
 +    }
 +}
 diff --git a/crates/reims-vgpu/src/graphics/decode/fuzz.rs b/crates/reims-vgpu/src/graphics/decode/fuzz.rs
-index f9db2fc08837172a1d2c2f551cd4e523d958ab96..fe4fe1aa6ad77ec84ae48ac6f9d8dfcc4c77f5aa 100644
+index 577c291db3efc9e85464f839936be21e87c02369..f84fe3c4a5621d97531406f57043ba83bce6b1b9 100644
 --- a/crates/reims-vgpu/src/graphics/decode/fuzz.rs
 +++ b/crates/reims-vgpu/src/graphics/decode/fuzz.rs
-@@ -63,36 +63,36 @@ use reims_vgpu_graphics::wire::{
+@@ -63,7 +63,7 @@ use reims_vgpu_graphics::wire::{
      RGFX_CMD_LIBRARY_FROM_REGION, RGFX_CMD_LIBRARY_LOOKUP, RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER,
      RGFX_CMD_MANAGED_BUFFER_CREATE, RGFX_CMD_MANAGED_TEXTURE_CREATE,
-     RGFX_CMD_MESH_RENDER_PIPELINE_CREATE, RGFX_CMD_PAGES_BUFFER_ADDRESS, RGFX_CMD_PIPELINE_ANSWERS,
--    RGFX_CMD_QUEUE_CREATE, RGFX_CMD_RATE_MAP_CREATE, RGFX_CMD_RATE_MAP_QUERY,
--    RGFX_CMD_RATE_MAP_RESET, RGFX_CMD_RENDER_PIPELINE_CREATE, RGFX_CMD_SAMPLER_CREATE,
--    RGFX_CMD_SHARED_EVENT_CREATE, RGFX_CMD_SHARED_EVENT_IMPORT, RGFX_CMD_SHARED_EVENT_NAME,
--    RGFX_CMD_SHARED_EVENT_SET_VALUE, RGFX_CMD_SHARED_EVENT_UNNAME, RGFX_CMD_SHARED_TEXTURE_IMPORT,
--    RGFX_CMD_SHARED_TEXTURE_NAME, RGFX_CMD_SHARED_TEXTURE_UNNAME, RGFX_CMD_SURFACE_PAGES,
--    RGFX_CMD_TEXTURE_CREATE, RGFX_CMD_TEXTURE_FROM_BUFFER, RGFX_CMD_TEXTURE_FROM_IOSURFACE,
--    RGFX_CMD_TEXTURE_REPLACE_REGION, RGFX_CMD_TEXTURE_VIEW, RGFX_CMD_TILE_RENDER_PIPELINE_CREATE,
--    RGFX_CMD_VIDEO_SESSION_CREATE, RGFX_CONTEXT_ALLOCATIONS_OFFSET, RGFX_CURSOR_SPAN,
--    RGFX_EVT_CB_SCHEDULED, RGFX_LIBRARY_FLAG_KEYED, RGFX_LINKED_FUNCTIONS,
--    RGFX_MANAGED_TEXTURE_LINEAR, RGFX_RATE_MAP_QUERY_COPY_PARAMETER_DATA,
--    RGFX_RATE_MAP_QUERY_PHYSICAL_SIZE, RGFX_RATE_MAP_QUERY_PHYSICAL_TO_SCREEN,
--    RGFX_RATE_MAP_QUERY_SCREEN_TO_PHYSICAL, RGFX_STATUS_OK, RGFX_SURFACE_NO_WRITERS,
--    RGFX_SURFACE_PAGES_CACHED, RGFX_SURFACE_PAGES_PRIVATE, RGFX_TEXTURE_VIEW_SUBRANGE,
--    RGFX_TEXTURE_VIEW_SWIZZLE, RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_CODEC_VP9,
--    RGFX_VIDEO_DECODE, RGFX_VIDEO_ENCODE, RGFX_YCBCR_MATRIX_NONE, RgfxArgumentDescriptor,
--    RgfxArgumentLayoutQuery, RgfxBufferAtOffset, RgfxBufferCreate, RgfxBufferDidModifyRange,
--    RgfxBufferEscaped, RgfxBufferManagedAtOffset, RgfxBufferOverHostMemory, RgfxBufferOverPages,
--    RgfxBufferOverSurfacePages, RgfxCbScheduled, RgfxColorAttachmentDesc,
--    RgfxComputePipelineCreate, RgfxDepthStencilCreate, RgfxDynamicLibraryCreate,
--    RgfxFunctionHandleCreate, RgfxFunctionTableCreate, RgfxFunctionTableSet, RgfxHeapCreate,
--    RgfxHeapOverHostMemory, RgfxHeapOverPages, RgfxIcbCreate, RgfxIcbWrite, RgfxLibraryCreate,
--    RgfxLibraryFromRegion, RgfxLibraryLookup, RgfxLinearTextureFromBuffer, RgfxLinkedFunction,
--    RgfxManagedBufferCreate, RgfxManagedTextureCreate, RgfxMeshRenderPipelineCreate, RgfxMsgHeader,
--    RgfxObjectCreate, RgfxPageRun, RgfxPagesBufferAddress, RgfxQueueCreate, RgfxRateMapCreate,
--    RgfxRateMapLayer, RgfxRateMapQuery, RgfxRenderPipelineCreate, RgfxSamplerCreate,
--    RgfxSharedEventCreate, RgfxSharedEventImport, RgfxSharedEventName, RgfxSharedEventSetValue,
--    RgfxStencilDescriptor, RgfxSurfaceFacts, RgfxSurfacePages, RgfxTextureCreate,
--    RgfxTextureDescriptor, RgfxTextureFromBuffer, RgfxTextureFromIOSurface,
--    RgfxTextureReplaceRegion, RgfxTextureView, RgfxTileRenderPipelineCreate, RgfxVideoCodecCaps,
--    RgfxVideoSessionCreate,
-+    RGFX_CMD_PIPELINE_CREATE_PART, RGFX_CMD_QUEUE_CREATE, RGFX_CMD_RATE_MAP_CREATE,
-+    RGFX_CMD_RATE_MAP_QUERY, RGFX_CMD_RATE_MAP_RESET, RGFX_CMD_RENDER_PIPELINE_CREATE,
-+    RGFX_CMD_SAMPLER_CREATE, RGFX_CMD_SHARED_EVENT_CREATE, RGFX_CMD_SHARED_EVENT_IMPORT,
-+    RGFX_CMD_SHARED_EVENT_NAME, RGFX_CMD_SHARED_EVENT_SET_VALUE, RGFX_CMD_SHARED_EVENT_UNNAME,
-+    RGFX_CMD_SHARED_TEXTURE_IMPORT, RGFX_CMD_SHARED_TEXTURE_NAME, RGFX_CMD_SHARED_TEXTURE_UNNAME,
-+    RGFX_CMD_SURFACE_PAGES, RGFX_CMD_TEXTURE_CREATE, RGFX_CMD_TEXTURE_FROM_BUFFER,
-+    RGFX_CMD_TEXTURE_FROM_IOSURFACE, RGFX_CMD_TEXTURE_REPLACE_REGION, RGFX_CMD_TEXTURE_VIEW,
-+    RGFX_CMD_TILE_RENDER_PIPELINE_CREATE, RGFX_CMD_VIDEO_SESSION_CREATE,
-+    RGFX_CONTEXT_ALLOCATIONS_OFFSET, RGFX_CURSOR_SPAN, RGFX_EVT_CB_SCHEDULED,
-+    RGFX_LIBRARY_FLAG_KEYED, RGFX_LINKED_FUNCTIONS, RGFX_MANAGED_TEXTURE_LINEAR,
-+    RGFX_RATE_MAP_QUERY_COPY_PARAMETER_DATA, RGFX_RATE_MAP_QUERY_PHYSICAL_SIZE,
-+    RGFX_RATE_MAP_QUERY_PHYSICAL_TO_SCREEN, RGFX_RATE_MAP_QUERY_SCREEN_TO_PHYSICAL, RGFX_STATUS_OK,
-+    RGFX_SURFACE_NO_WRITERS, RGFX_SURFACE_PAGES_CACHED, RGFX_SURFACE_PAGES_PRIVATE,
-+    RGFX_TEXTURE_VIEW_SUBRANGE, RGFX_TEXTURE_VIEW_SWIZZLE, RGFX_VIDEO_CODEC_H264,
-+    RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_CODEC_VP9, RGFX_VIDEO_DECODE, RGFX_VIDEO_ENCODE,
-+    RGFX_YCBCR_MATRIX_NONE, RgfxArgumentDescriptor, RgfxArgumentLayoutQuery, RgfxBufferAtOffset,
-+    RgfxBufferCreate, RgfxBufferDidModifyRange, RgfxBufferEscaped, RgfxBufferManagedAtOffset,
-+    RgfxBufferOverHostMemory, RgfxBufferOverPages, RgfxBufferOverSurfacePages, RgfxCbScheduled,
-+    RgfxColorAttachmentDesc, RgfxComputePipelineCreate, RgfxDepthStencilCreate,
-+    RgfxDynamicLibraryCreate, RgfxFunctionHandleCreate, RgfxFunctionTableCreate,
-+    RgfxFunctionTableSet, RgfxHeapCreate, RgfxHeapOverHostMemory, RgfxHeapOverPages, RgfxIcbCreate,
-+    RgfxIcbWrite, RgfxLibraryCreate, RgfxLibraryFromRegion, RgfxLibraryLookup,
-+    RgfxLinearTextureFromBuffer, RgfxLinkedFunction, RgfxManagedBufferCreate,
-+    RgfxManagedTextureCreate, RgfxMeshRenderPipelineCreate, RgfxMsgHeader, RgfxObjectCreate,
-+    RgfxPageRun, RgfxPagesBufferAddress, RgfxQueueCreate, RgfxRateMapCreate, RgfxRateMapLayer,
-+    RgfxRateMapQuery, RgfxRenderPipelineCreate, RgfxSamplerCreate, RgfxSharedEventCreate,
-+    RgfxSharedEventImport, RgfxSharedEventName, RgfxSharedEventSetValue, RgfxStencilDescriptor,
-+    RgfxSurfaceFacts, RgfxSurfacePages, RgfxTextureCreate, RgfxTextureDescriptor,
-+    RgfxTextureFromBuffer, RgfxTextureFromIOSurface, RgfxTextureReplaceRegion, RgfxTextureView,
-+    RgfxTileRenderPipelineCreate, RgfxVideoCodecCaps, RgfxVideoSessionCreate,
- };
- use reims_vgpu_vulkan::core::memory::descriptor::{GuestPhysicalRange, MemoryMapDescriptor};
- use reims_vgpu_vulkan::core::memory::map::MemoryMap;
-@@ -1827,9 +1827,10 @@ const ANSWERED: [u32; 18] = [
+     RGFX_CMD_TILE_RENDER_PIPELINE_CREATE, RGFX_CMD_MANAGED_TEXTURE_PLACE, RGFX_CMD_MESH_RENDER_PIPELINE_CREATE,
+-    RGFX_CMD_PAGES_BUFFER_ADDRESS, RGFX_CMD_PIPELINE_ANSWERS, RGFX_CMD_QUEUE_CREATE,
++    RGFX_CMD_PAGES_BUFFER_ADDRESS, RGFX_CMD_PIPELINE_ANSWERS, RGFX_CMD_PIPELINE_CREATE_PART, RGFX_CMD_QUEUE_CREATE,
+     RGFX_CMD_RATE_MAP_CREATE, RGFX_CMD_RATE_MAP_QUERY, RGFX_CMD_RATE_MAP_RESET,
+     RGFX_CMD_RENDER_PIPELINE_CREATE, RGFX_CMD_SAMPLER_CREATE, RGFX_CMD_SHARED_EVENT_CREATE,
+     RGFX_CMD_SHARED_EVENT_IMPORT, RGFX_CMD_SHARED_EVENT_NAME, RGFX_CMD_SHARED_EVENT_SET_VALUE,
+@@ -1828,9 +1828,10 @@ const ANSWERED: [u32; 19] = [
      RGFX_CMD_SHARED_TEXTURE_UNNAME,
  ];
  
@@ -669,10 +602,10 @@ index f9db2fc08837172a1d2c2f551cd4e523d958ab96..fe4fe1aa6ad77ec84ae48ac6f9d8dfcc
  /// The types the fuzz's messages take: every one `decode` carries out ([`DECODE_SOURCE`]) and
  /// every one ring 0 carries out through the decoder outside it ([`ANSWERED`]), read from the
 diff --git a/crates/reims-vgpu/src/graphics/tests.rs b/crates/reims-vgpu/src/graphics/tests.rs
-index dbb48b4bb8c1812d823d42e18078b89f4230a00b..271c728f80d2c83e9713d4779f79f7b5c9655bc3 100644
+index ee69b283d10be64c130deb8dbb413db0bb26a1b3..a224b8d2ef3d5ce3b5874d9307e4d96f7bf56acb 100644
 --- a/crates/reims-vgpu/src/graphics/tests.rs
 +++ b/crates/reims-vgpu/src/graphics/tests.rs
-@@ -1088,9 +1088,10 @@ fn the_blob_carries_whether_the_host_s_gpu_is_integrated() {
+@@ -1113,9 +1113,10 @@ fn the_blob_carries_whether_the_host_s_gpu_is_integrated() {
          info.integrated
      };
      for guest in [GuestArch::X86_64, GuestArch::Arm64] {
@@ -686,7 +619,7 @@ index dbb48b4bb8c1812d823d42e18078b89f4230a00b..271c728f80d2c83e9713d4779f79f7b5
      }
  }
  
-@@ -7383,6 +7384,64 @@ fn a_pipeline_create_refused_at_its_op_is_answered_at_once() {
+@@ -7952,6 +7953,64 @@ fn a_pipeline_create_refused_at_its_op_is_answered_at_once() {
      assert_eq!(device.decoder_object_count(), 1);
  }
  
@@ -752,10 +685,10 @@ index dbb48b4bb8c1812d823d42e18078b89f4230a00b..271c728f80d2c83e9713d4779f79f7b5
  /// carried it: one naming another process's pipeline, and one naming another process's queue,
  /// each fail; a queue's ring carries nothing but command buffers; and the other process's objects
 diff --git a/guest/bundle/src/RgfxCaps.hpp b/guest/bundle/src/RgfxCaps.hpp
-index b3742a246e566e474dc43a328567897e110262ac..14ddb18f3699c5ad19aad783c7915044b99ab370 100644
+index 7edc9de63eae48dbe9b86f9d1961c83b8e66c5a5..d5b21bbebe8b44d9250e4047504107948c5e9381 100644
 --- a/guest/bundle/src/RgfxCaps.hpp
 +++ b/guest/bundle/src/RgfxCaps.hpp
-@@ -341,6 +341,13 @@ public:
+@@ -351,6 +351,13 @@ public:
  	{
  		return m_valid && (m_info.integrated & RGFX_DEVICE_INFO_TILE_PIPELINES) != 0;
  	}
@@ -770,10 +703,10 @@ index b3742a246e566e474dc43a328567897e110262ac..14ddb18f3699c5ad19aad783c7915044
  	/// 0 for success, and the `count` words it gave: the device's feature word, the kext's own and
  	/// the kext's selector map. True where it gave all three and the map is this bundle's
 diff --git a/guest/bundle/src/RgfxMetalDevice.mm b/guest/bundle/src/RgfxMetalDevice.mm
-index d799bd29ae2d280d953364083d81a46989254c5c..3881fb9b83dd087c4ffac258d12e26654e5850db 100644
+index f390193cc5bfa0f1dba16dff344d85929b624668..1b30a4b0fbcd432f9104eca8ccca452aea60c333 100644
 --- a/guest/bundle/src/RgfxMetalDevice.mm
 +++ b/guest/bundle/src/RgfxMetalDevice.mm
-@@ -1428,7 +1428,8 @@ RGFX_LOG_UNRECOGNIZED
+@@ -1437,7 +1437,8 @@ RGFX_LOG_UNRECOGNIZED
  	_replyReader = new RgfxReplyReader();
  	_link.reader = _replyReader;
  	_controlRing = std::make_unique<RgfxRingWriter>(&rgfxKextSubmit, &_link, kLifecycleMessageMax);
@@ -784,10 +717,10 @@ index d799bd29ae2d280d953364083d81a46989254c5c..3881fb9b83dd087c4ffac258d12e2665
  	// together, where the kext takes them in one call (RgfxRingWriter::postLater).
  	if ((_caps.kextFeatures() & kRgfxKextFeatureSubmitBatch) != 0) {
 diff --git a/guest/bundle/tests/serializer_tests.cpp b/guest/bundle/tests/serializer_tests.cpp
-index f8020df2eabf38aaf42b045516725acaecaea045..bc6aafae558e7e90c7c6aca33c41ad5185ad1fb2 100644
+index 695cd24c3b13fbb7e486d74caf2a897b91ecae6c..67bec627fbefdeaa440be9f9d41b2d5bab9aab27 100644
 --- a/guest/bundle/tests/serializer_tests.cpp
 +++ b/guest/bundle/tests/serializer_tests.cpp
-@@ -1136,6 +1136,10 @@ void test_metal_names()
+@@ -1144,6 +1144,10 @@ void test_metal_names()
  	RgfxCaps tiles;
  	CHECK(tiles.load(info) && !tiles.hostIntegrated() && tiles.hostMakesTilePipelines());
  	CHECK(rgfxMetalNameOf(integrated.name()) == "AMD - reims-graphics");

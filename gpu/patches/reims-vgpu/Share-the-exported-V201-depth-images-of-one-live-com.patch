@@ -17,8 +17,8 @@ Upstream-Status: Pending
 Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
 ---
  .../src/rt_platform/clients.rs                |  10 +
- .../src/graphics/decode/shared_textures.rs    | 208 +++++++++++++++++-
- 2 files changed, 215 insertions(+), 3 deletions(-)
+ .../src/graphics/decode/shared_textures.rs    | 210 +++++++++++++++++-
+ 2 files changed, 217 insertions(+), 3 deletions(-)
 
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/clients.rs b/crates/reims-vgpu-vulkan/src/rt_platform/clients.rs
 index f06f1aab67f1d730a2b5846956f726dd8b993ed5..8f7759b27a5ee9e49df56f07d15180008483abe6 100644
@@ -42,10 +42,10 @@ index f06f1aab67f1d730a2b5846956f726dd8b993ed5..8f7759b27a5ee9e49df56f07d1518000
  /// forgotten and nothing else done.
  pub fn context_closing(context: u32) {
 diff --git a/crates/reims-vgpu/src/graphics/decode/shared_textures.rs b/crates/reims-vgpu/src/graphics/decode/shared_textures.rs
-index 67ca7b44645fc7a7c5de01897ad9fbe9113d3636..8c617301667d1b8a94d8f1a357bad8cc977acd34 100644
+index 4dc3272a3ce41734fdc23eb179df0aae5a4ec6de..b643fc31da8d767bf64d820012664d072c687a30 100644
 --- a/crates/reims-vgpu/src/graphics/decode/shared_textures.rs
 +++ b/crates/reims-vgpu/src/graphics/decode/shared_textures.rs
-@@ -53,6 +53,8 @@ struct Share<P: Platform> {
+@@ -61,6 +61,8 @@ struct Share<P: Platform> {
      storage: P::Texture,
      /// Its shape as its create gave it, which each import answers.
      desc: RgfxTextureDescriptor,
@@ -54,7 +54,7 @@ index 67ca7b44645fc7a7c5de01897ad9fbe9113d3636..8c617301667d1b8a94d8f1a357bad8cc
      /// The ids of the views over it.
      holders: HashSet<u64>,
      /// Its names, each held until its unname.
-@@ -137,6 +139,7 @@ impl<P: Platform> SharedTextures<P> {
+@@ -169,6 +171,7 @@ impl<P: Platform> SharedTextures<P> {
              Share {
                  storage,
                  desc,
@@ -62,7 +62,7 @@ index 67ca7b44645fc7a7c5de01897ad9fbe9113d3636..8c617301667d1b8a94d8f1a357bad8cc
                  holders: HashSet::from([obj_id]),
                  names: Vec::new(),
              },
-@@ -146,6 +149,37 @@ impl<P: Platform> SharedTextures<P> {
+@@ -178,6 +181,37 @@ impl<P: Platform> SharedTextures<P> {
          drop(old);
      }
  
@@ -100,11 +100,20 @@ index 67ca7b44645fc7a7c5de01897ad9fbe9113d3636..8c617301667d1b8a94d8f1a357bad8cc
      /// Names the storage `obj_id` lies over `name` (`SHARED_TEXTURE_NAME`): false where `obj_id`
      /// is no view over a shared storage. A name given again (the kext numbers its names afresh
      /// after a device reset) names the storage given now.
-@@ -335,9 +369,15 @@ impl<P: Platform> GraphicsDecoder<P> {
-         desc.resource_index = None;
-         let descriptor = self.platform.texture_descriptor(&desc);
+@@ -309,6 +343,8 @@ impl<P: Platform> SharedTextures<P> {
+         let share = Share {
+             storage,
+             desc: saved.desc,
++            // A restored share has no known live exporter. Keep its contents separate.
++            creator: 0,
+             holders: HashSet::new(),
+             names: saved.names.clone(),
+         };
+@@ -410,9 +446,15 @@ impl<P: Platform> GraphicsDecoder<P> {
+             return Ok(Err(DecodeError::Refused));
+         }
          // Refused for what the platform says it was ([`DecodeError::refused_for`]).
--        let storage = match device.new_texture_or_cause(OnFault::Return, &descriptor)? {
+-        let storage = match self.shared_storage(device, &m.desc)? {
 -            Ok(storage) => storage,
 -            Err(cause) => return Ok(Err(DecodeError::refused_for(cause))),
 +        let storage = if let Some(depth) = self.shared.shared_textures.v201_depth(m.obj_id, &m.desc)
@@ -112,14 +121,14 @@ index 67ca7b44645fc7a7c5de01897ad9fbe9113d3636..8c617301667d1b8a94d8f1a357bad8cc
 +            log::debug!("V201 depth backing reused for {:#x}", m.obj_id);
 +            depth
 +        } else {
-+            match device.new_texture_or_cause(OnFault::Return, &descriptor)? {
++            match self.shared_storage(device, &m.desc)? {
 +                Ok(storage) => storage,
 +                Err(cause) => return Ok(Err(DecodeError::refused_for(cause))),
 +            }
          };
          let Some(view) = view_over::<P>(&storage, &m.desc, m.resource_id)? else {
              return Ok(Err(DecodeError::Refused));
-@@ -540,6 +580,168 @@ mod tests {
+@@ -682,6 +724,168 @@ mod tests {
              .collect()
      }
  

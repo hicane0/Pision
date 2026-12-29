@@ -25,18 +25,18 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
 ---
  crates/metal2vulkan-runtime/src/pass.rs       |  58 +++++++++
- crates/metal2vulkan-runtime/src/render.rs     |  32 +++--
- .../src/render_encoder.rs                     |  18 ++-
+ crates/metal2vulkan-runtime/src/render.rs     |  29 +++--
+ .../src/render_encoder.rs                     |  23 +++-
  .../metal2vulkan-runtime/src/tests/labels.rs  |   1 +
  .../src/tests/shader_runs.rs                  | 121 +++++++++++++++++-
  crates/metal2vulkan/tests/api_signatures.tsv  |   1 +
- 6 files changed, 209 insertions(+), 22 deletions(-)
+ 6 files changed, 212 insertions(+), 21 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/pass.rs b/crates/metal2vulkan-runtime/src/pass.rs
-index ccaecaed4d7f2472680e5b41796a7d9d1a7ee46e..3eec215583df323b8b149f8e09a55e99cdcb82aa 100644
+index 81537265a5a9ae5c1dd619bbfe6b9ac5aedf075d..ea5fe3a5c4806e16e4498ee05f7e27c6e4c270b1 100644
 --- a/crates/metal2vulkan-runtime/src/pass.rs
 +++ b/crates/metal2vulkan-runtime/src/pass.rs
-@@ -519,9 +519,67 @@ pub struct RenderPassDescriptor {
+@@ -510,9 +510,67 @@ pub struct RenderPassDescriptor {
      /// state whose vertex function chooses its layer is refused at the draw
      /// ([`RenderPipelineState::leaves_the_layer_to_its_draws`](crate::RenderPipelineState::leaves_the_layer_to_its_draws)).
      pub drawn_layer: Option<[u32; 2]>,
@@ -105,37 +105,30 @@ index ccaecaed4d7f2472680e5b41796a7d9d1a7ee46e..3eec215583df323b8b149f8e09a55e99
      /// planes (two-plane RGB or converted) and its color resolves, each once,
      /// in [`PrecisionNote`]'s order, decided by the descriptor alone, never by a clear's colour,
 diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
-index 9c6e707b0b28abeaa4edad79b941bd0a85c2eae3..d3937290e232b9d0e1c5d96e4822bf5f89fdb79a 100644
+index ea5ac45d0f40d7b17ce34fa1b6213c0f4cc5656b..5ac1abd933295ce58747c2743773591cc31bca50 100644
 --- a/crates/metal2vulkan-runtime/src/render.rs
 +++ b/crates/metal2vulkan-runtime/src/render.rs
-@@ -408,12 +408,13 @@ impl Forms {
- 
- /// What a render state's content beside its own was taken for: a pass whose colours of the
- /// first (one bit an index) it lacks and whose colours of the second it fetches through 2D
--/// array views ([`RenderPipelineState::for_pass`]), or its draws' bindings and the textures
-+/// array views, and which is of one sample where the third says so
-+/// ([`RenderPipelineState::for_pass`]), or its draws' bindings and the textures
- /// alive on the device, as its content is made for them ([`MadeFor`],
+@@ -417,7 +417,7 @@ struct Asked {
  /// [`RenderPipelineState::for_draws`]).
  #[derive(PartialEq)]
  enum Taken {
 -    Pass(u8, u8),
 +    Pass(u8, u8, bool),
+     Unrasterized(crate::render_pass::Form),
      Draws((u8, u64, Aliases, Chroma, Option<Amplified>)),
  }
- 
-@@ -4615,7 +4616,7 @@ impl RenderPipelineState {
-     pub fn finish_draw_form(&self, device: &crate::Device, form: &DrawForm) -> Result<(), Error> {
+@@ -5093,7 +5093,7 @@ impl RenderPipelineState {
+     pub fn finish_draw_form(&self, _device: &crate::Device, form: &DrawForm) -> Result<(), Error> {
          let mut state = self.clone();
          if (form.lacked, form.arrays) != (0, 0) {
--            state = state.for_colors(device, (form.lacked, form.arrays))?;
-+            state = state.for_colors(device, (form.lacked, form.arrays, false))?;
+-            state = state.for_colors( (form.lacked, form.arrays))?;
++            state = state.for_colors((form.lacked, form.arrays, false))?;
          }
          if form.words != 0 || form.amplified.is_some() || !form.textures.is_empty() {
              let profile = self.inner.compiled.core.translator.profile();
-@@ -4651,7 +4652,9 @@ impl RenderPipelineState {
+@@ -5129,7 +5129,9 @@ impl RenderPipelineState {
      /// for any descriptor that leaves them unset; and with the colours of `arrays` (one bit an
-     /// index) fetched through elements holding 2D array views, at the layer drawn, for a pass whose
+     /// index) fetched through elements holding 2D array views, at their layer 0, for a pass whose
      /// attachments of those colours are 2D array textures ([`RenderCompiled::arrayed_fetches`]),
 -    /// as `LoweringInputs::arrayed_fetches` lowers them. A content of its own, which this state
 +    /// as `LoweringInputs::arrayed_fetches` lowers them; and, `single`, of one sample with no depth
@@ -144,31 +137,31 @@ index 9c6e707b0b28abeaa4edad79b941bd0a85c2eae3..d3937290e232b9d0e1c5d96e4822bf5f
      /// keeps among the last two it took (`taken`), taking it again with no key of the
      /// descriptor and no lookup; else the device's map of contents holds it as any content, and
      /// the calling thread makes it where the device holds none, its functions lowered again. Its samplers are numbered at this state's
-@@ -4664,12 +4667,12 @@ impl RenderPipelineState {
+@@ -5141,12 +5143,12 @@ impl RenderPipelineState {
+     /// numbers other samplers or does not render into `pass`.
      pub(crate) fn for_pass(
          &self,
-         device: &crate::Device,
 -        (lacked, arrays): (u8, u8),
 +        (lacked, arrays, single): (u8, u8, bool),
          pass: &Pass,
      ) -> Result<RenderPipelineState, Error> {
          #[cfg(test)]
          FOR_PASS.with(|calls| calls.set(calls.get() + 1));
--        let state = self.for_colors(device, (lacked, arrays))?;
-+        let state = self.for_colors(device, (lacked, arrays, single))?;
+-        let state = self.for_colors( (lacked, arrays))?;
++        let state = self.for_colors((lacked, arrays, single))?;
          match state.inner.compiled.renders_into(pass) {
              true => Ok(state),
              false => Err(Error::Unsupported(Gap::Draw {
-@@ -4682,7 +4685,7 @@ impl RenderPipelineState {
+@@ -5158,7 +5160,7 @@ impl RenderPipelineState {
+     /// [`for_pass`](Self::for_pass), whatever the pass.
      fn for_colors(
          &self,
-         device: &crate::Device,
 -        (lacked, arrays): (u8, u8),
 +        (lacked, arrays, single): (u8, u8, bool),
      ) -> Result<RenderPipelineState, Error> {
          let refused = || {
              Error::Unsupported(Gap::Draw {
-@@ -4693,7 +4696,7 @@ impl RenderPipelineState {
+@@ -5169,7 +5171,7 @@ impl RenderPipelineState {
          let Some(descriptor) = &self.inner.descriptor else {
              return Err(refused());
          };
@@ -177,7 +170,7 @@ index 9c6e707b0b28abeaa4edad79b941bd0a85c2eae3..d3937290e232b9d0e1c5d96e4822bf5f
          let found = lock(&self.inner.taken).find(|k| *k == taken);
          match found {
              Some(state) => Ok(state),
-@@ -4704,6 +4707,10 @@ impl RenderPipelineState {
+@@ -5180,6 +5182,10 @@ impl RenderPipelineState {
                          *color = None;
                      }
                  }
@@ -186,9 +179,9 @@ index 9c6e707b0b28abeaa4edad79b941bd0a85c2eae3..d3937290e232b9d0e1c5d96e4822bf5f
 +                    (descriptor.depth_format, descriptor.stencil_format) = (None, None);
 +                }
                  let numbered = (&self.inner.compiled.numbered, &self.inner.numbered.ids);
-                 let state = device.render_pipeline_state(
-                     &descriptor,
-@@ -4720,9 +4727,12 @@ impl RenderPipelineState {
+                 // With the map of extended-range textures where the state's own content holds it.
+                 let chroma = Chroma::own(self.extended());
+@@ -5197,9 +5203,12 @@ impl RenderPipelineState {
                          false => Err(refused()),
                      },
                  )?;
@@ -205,10 +198,10 @@ index 9c6e707b0b28abeaa4edad79b941bd0a85c2eae3..d3937290e232b9d0e1c5d96e4822bf5f
                  Ok(state)
              }
 diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
-index b9402e79970b314f7d9818656487954c4bf3b57e..2b436a0cec722690e6a4f3d5355ae54411278c3f 100644
+index 7ae4bdf2b3eb8cf89a3d165db2df8963e598c130..0fca70bdb4a6d2579f64a4db4ce0f73c50839efc 100644
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
-@@ -1227,6 +1227,10 @@ pub struct RenderCommandEncoder {
+@@ -1621,6 +1621,10 @@ pub struct RenderCommandEncoder {
      patch_indices: [u64; 2],
      /// Whether the pipeline state renders into the pass's attachments' formats.
      renders_into: bool,
@@ -219,25 +212,31 @@ index b9402e79970b314f7d9818656487954c4bf3b57e..2b436a0cec722690e6a4f3d5355ae544
      /// Which viewports set have a depth range past `[0, 1]` (`set_viewport`), found when they
      /// are set.
      depths: Depths,
-@@ -1391,6 +1395,9 @@ impl CommandBuffer {
+@@ -1808,6 +1812,15 @@ impl CommandBuffer {
          // SAFETY: the encoder holds `building`, whose device handle keeps the core, until it ends;
          // nothing uses the borrow after that, and a refused descriptor drops it with no use.
          let core = unsafe { Uncounted::of(building.device.core()) };
-+        let single = descriptor.at_one_sample();
-+        let at_one_sample = single.is_some();
-+        let descriptor = single.as_ref().unwrap_or(descriptor);
-         match begin(&mut building, &core, descriptor) {
-             Ok(Recording {
-                 pass,
-@@ -1425,6 +1432,7 @@ impl CommandBuffer {
-                     factors: None,
-                     patch_indices: [0; 2],
-                     renders_into: false,
-+                    at_one_sample,
-                     depths: Depths::default(),
-                     refused: Some(DrawKind::AttachmentFormats),
-                     fold: false,
-@@ -2084,12 +2092,13 @@ impl RenderCommandEncoder {
++        let single = match source {
++            Source::New(d) => d.at_one_sample(),
++            Source::Continued(_) => None,
++        };
++        let at_one_sample = match source {
++            Source::New(_) => single.is_some(),
++            Source::Continued(from) => from.at_one_sample,
++        };
++        let source = single.as_ref().map_or(source, Source::New);
+         let mut pass = building.gpu_kept().pass.take().unwrap_or_default();
+         let begun = begin(&mut building, &core, &source, &mut pass);
+         let Opened {
+@@ -1868,6 +1881,7 @@ impl CommandBuffer {
+             factor_scale: 0.0,
+             patch_indices: [0; 2],
+             renders_into: false,
++            at_one_sample,
+             depths: Depths::default(),
+             mapped: 0,
+             refused: Some(DrawKind::AttachmentFormats),
+@@ -2641,25 +2655,26 @@ impl RenderCommandEncoder {
          (self.command_buffer).bound(state.inner.tag.load(Relaxed), true);
          let compiled = &state.inner.compiled;
          self.renders_into = compiled.renders_into(&self.pass);
@@ -245,6 +244,7 @@ index b9402e79970b314f7d9818656487954c4bf3b57e..2b436a0cec722690e6a4f3d5355ae544
 +        let single = self.at_one_sample && !self.renders_into;
 +        let lacked = match self.renders_into || single {
              true => Some(0),
+             false if state.draws_unrasterized() => return self.set_unrasterized(state),
              false => compiled.lacked_past(&self.pass),
          };
          let arrays = compiled.arrayed_fetches(&self.pass);
@@ -253,13 +253,10 @@ index b9402e79970b314f7d9818656487954c4bf3b57e..2b436a0cec722690e6a4f3d5355ae544
              // SAFETY: the encoder holds the borrow, and it ends before its command buffer commits.
              let lent = unsafe { self.building().lend_render_pipeline(state) };
              self.set_base(lent);
-@@ -2097,13 +2106,14 @@ impl RenderCommandEncoder {
+             return Ok(());
          };
-         let building = (self.building.as_deref())
-             .expect("an encoder holds its command buffer's recording until it ends");
--        let (drawn, failed) = match state.for_pass(&building.device, (lacked, arrays), &self.pass) {
-+        let taken = (lacked, arrays, single);
-+        let (drawn, failed) = match state.for_pass(&building.device, taken, &self.pass) {
+-        let (drawn, failed) = match state.for_pass((lacked, arrays), &self.pass) {
++        let (drawn, failed) = match state.for_pass((lacked, arrays, single), &self.pass) {
              Ok(made) => (made, None),
              Err(error) => (state.clone(), Some(error)),
          };
@@ -271,17 +268,17 @@ index b9402e79970b314f7d9818656487954c4bf3b57e..2b436a0cec722690e6a4f3d5355ae544
          let lent = unsafe { self.building().lend_render_pipeline(&drawn) };
          self.set_base(lent);
 diff --git a/crates/metal2vulkan-runtime/src/tests/labels.rs b/crates/metal2vulkan-runtime/src/tests/labels.rs
-index c5ed6ba4f356c058a74dfc1dadb4223038e79f21..46627aaeaf4248267e3917df7471af5575846047 100644
+index 57874a5f1fed07ffb89327ca58dc7ebf131ed0a1..ac0e9e9d00a5d1c8b44812cc1370b5b3deeff6b8 100644
 --- a/crates/metal2vulkan-runtime/src/tests/labels.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
-@@ -506,6 +506,7 @@ labels! {
+@@ -603,6 +603,7 @@ labels! {
      Fade = "fade",
      FadeKept = "fade_kept",
      FadeRefused = "fade_refused",
 +    WholePixels = "whole_pixels",
      FailedIdleWait = "failed_idle_wait",
      FailedRecordMaking = "failed_record_making",
-     FailedRecordMakingBeginTwice = "failed_record_making_begin_twice",
+     FailedRecordMakingSurface = "failed_record_making_surface",
 diff --git a/crates/metal2vulkan-runtime/src/tests/shader_runs.rs b/crates/metal2vulkan-runtime/src/tests/shader_runs.rs
 index 9e4c6c6c7ccc100c949390615dc6d93061516373..a7584e2b9cd2ab86e17540eb360eab39522a4d95 100644
 --- a/crates/metal2vulkan-runtime/src/tests/shader_runs.rs
@@ -456,10 +453,10 @@ index 9e4c6c6c7ccc100c949390615dc6d93061516373..a7584e2b9cd2ab86e17540eb360eab39
      /// once per pixel, and leaves the bits it left with each sample's own but at a pixel that is an
      /// edge of the scene and lies in the fade's border.
 diff --git a/crates/metal2vulkan/tests/api_signatures.tsv b/crates/metal2vulkan/tests/api_signatures.tsv
-index 205541959aec2f1ba70d02d17c38fadf9c996192..43a444d1de34aeaca5f49747cf3cdeb664209cc8 100644
+index 88b4d2fd0cd639044abcacaf37243e812aec2dc7..56c650eb614816d8f9cfe0e7d67c3eb3ea29f4b0 100644
 --- a/crates/metal2vulkan/tests/api_signatures.tsv
 +++ b/crates/metal2vulkan/tests/api_signatures.tsv
-@@ -2043,6 +2043,7 @@ field	metal2vulkan-runtime::RenderPassDescriptor.tile_height	pub tile_height: u3
+@@ -2077,6 +2077,7 @@ field	metal2vulkan-runtime::RenderPassDescriptor.tile_height	pub tile_height: u3
  field	metal2vulkan-runtime::RenderPassDescriptor.tile_width	pub tile_width: u32
  field	metal2vulkan-runtime::RenderPassDescriptor.visibility_result_buffer	pub visibility_result_buffer: Option<Buffer>
  field	metal2vulkan-runtime::RenderPassDescriptor.visibility_result_type	pub visibility_result_type: VisibilityResultType

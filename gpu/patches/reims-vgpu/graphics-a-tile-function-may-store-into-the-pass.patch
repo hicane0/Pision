@@ -10,23 +10,20 @@ Upstream-Status: Pending
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
 ---
- crates/reims-vgpu-vulkan/src/rt_platform/render_pipeline.rs | 6 +++---
- 1 file changed, 3 insertions(+), 3 deletions(-)
+ crates/reims-vgpu-vulkan/src/rt_platform/render_pipeline.rs | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
 
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/render_pipeline.rs b/crates/reims-vgpu-vulkan/src/rt_platform/render_pipeline.rs
-index 090204d3ddbbcf6e1edfed8842a8d8729dd505e0..3a8e52839cc32abc2111afada6a9e9a5304b360e 100644
+index bc9874d46b7b3323453b29bc3af9af306f886b64..2d89cc82738b14da698b60ae4dcc798691065b05 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/render_pipeline.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/render_pipeline.rs
-@@ -40,9 +40,9 @@
- //!   object or mesh function, so it writes no slot of theirs.
- //! - **Tile render pipeline states** ([`of_tile_descriptor`]) are rt's of a tile function, its
- //!   constants, its linked functions and the colour attachments' formats, which rt's render encoder
--//!   dispatches between two renderings of the pass. What of a tile function rt does not run (more
--//!   than one sample, a store to an attachment, an explicit imageblock) is the creator's `NSError`,
--//!   counted, naming the function.
-+//!   dispatches between two renderings of the pass, storing back what the function wrote. What of
-+//!   a tile function rt does not run (more than one sample, an explicit imageblock) is the
-+//!   creator's `NSError`, counted, naming the function.
- //! - **Mesh render pipeline states** are unbuilt: rt has none. The creator answers its `NSError`,
- //!   counted (`rt-unbuilt-mesh-pipeline`).
+@@ -48,7 +48,8 @@
+ //!   record), the answer is 0, counted (`rt-refused-gap`).
+ //! - **Its slots' writes** are its functions' own, as a compute state's are its kernel's (rt's
+ //!   interface of each, `texture_accesses`). A state writes no slot of a stage it has no function
+-//!   of, and none has a tile function.
++//!   of. A tile pipeline has only a tile function. Its dispatch copies the attachments it
++//!   reads and stores back the ones it writes between renderings of the pass.
  
+ use metal2vulkan::metal::{
+     BlendFactor, BlendOperation, ColorWriteMask, PixelFormat, PrimitiveTopologyClass,

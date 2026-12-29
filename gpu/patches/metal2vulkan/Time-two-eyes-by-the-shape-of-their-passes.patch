@@ -153,11 +153,11 @@ index 2cfe55bf7d3f6235b3f23e46cc1cd9212d73bab2..821e20f9a62a7f78191ab49dd69d5791
      fn half(bits: u16) -> f32 {
          let (exponent, fraction) = (i32::from(bits >> 10 & 31), f32::from(bits & 1023));
 diff --git a/crates/metal2vulkan-runtime/src/tests/labels.rs b/crates/metal2vulkan-runtime/src/tests/labels.rs
-index 6ac09680f7891e3d651c2cf4ed469edfc60813b1..c289184b8c08ed1d6db6a9dc404a9d4d799fe4db 100644
+index 9964c80ddd7d3ccf4f50e39e8a31ba0cc9cf663a..5034fa2bbe9d0fc9f9e1584f4315cc97346d8e77 100644
 --- a/crates/metal2vulkan-runtime/src/tests/labels.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
-@@ -127,6 +127,7 @@ labels! {
-     AlphaTest = "alpha_test",
+@@ -163,6 +163,7 @@ labels! {
+     AlphaToOne = "alpha_to_one",
      Amplification = "amplification",
      AmplificationCounts = "amplification_counts",
 +    AmplificationEyes = "amplification_eyes",

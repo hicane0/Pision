@@ -1,0 +1,156 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Cane <13256051+hicane0@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 12:01:40 +0800
+Subject: [PATCH] bundle: list the functions whose reflection failed
+
+Keep the optional sweep of every entry point in a library. The iDroid
+series handles pointers to opaque structures and records their argument
+bindings. Leave the handling of these pointers to it.
+
+Upstream-Status: Pending
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
+---
+ .../bundle/tools/pipeline_reflection_check.mm | 107 +++++++++++++++++-
+ 1 file changed, 105 insertions(+), 2 deletions(-)
+
+diff --git a/guest/bundle/tools/pipeline_reflection_check.mm b/guest/bundle/tools/pipeline_reflection_check.mm
+index ebba3b1298c630ead5c63bda151d7c1c03cde102..1acc057772be6c40eaf748f4ad0e829cb1178ac9 100644
+--- a/guest/bundle/tools/pipeline_reflection_check.mm
++++ b/guest/bundle/tools/pipeline_reflection_check.mm
+@@ -2,6 +2,7 @@
+ // (src/RgfxPipelineReflection.*, from the nodes src/RgfxAirArguments.* reads) against the
+ // reflection Metal answers for the same pipelines on the device it runs on.
+ //   pipeline_reflection_check DEVICE LIB.metallib [CASE] [-v]
++//   pipeline_reflection_check -sweep LIB.metallib...
+ // DEVICE is a substring of the device's name (AMD, Intel, Apple). LIB is
+ // tools/oracle/oracle_reflection.metal's library. For each case (oracle_reflection's, and the ones
+ // below), Metal's pipeline is made with options 0 to 3 and both reflections, ours from the same
+@@ -69,7 +70,10 @@
+ // of with its reason and Metal's getters' answers (with -v its instance variables' too, to measure
+ // them), a case Metal makes no pipeline of with its error, and
+ //   pipeline_reflection_check: C cases, V values, D differ, N not made, U Metal made none
+-// Exits 1 where any differs. Metal's own answers are the contract the bundle's must equal; a case
++// Exits 1 where any differs. -sweep asks no Metal: it prints each entry point of each LIB ours makes
++// no reflection of, on an Apple GPU's device, with its reason, and the counts; a function of
++// constants is read twice, with each of them 0 and with each of them 1.
++// Metal's own answers are the contract the bundle's must equal; a case
+ // ours does not make answers nil, as the device did before it had any.
+ // Build: make pipeline-reflection-check (build/pipeline_reflection_check-x86_64; ARCH=arm64 for an
+ // Apple-silicon Mac), and the library: make build/oracle_reflection.metallib.
+@@ -392,6 +396,97 @@ MTLVertexDescriptor *patchDescriptor()
+ 	return v;
+ }
+ 
++// The entry points a .metallib's function list names (its NAME and TYPE tags): its vertex, fragment,
++// kernel, mesh and object functions (types 0, 1, 2, 7 and 8), and of the others how many.
++std::vector<std::string> entryPoints(const uint8_t *lib, size_t size, unsigned &others)
++{
++	auto rd = [&](uint64_t at, size_t n) {
++		uint64_t v = 0;
++		if (at <= size && n <= size - at)
++			memcpy(&v, lib + at, n);
++		return v;
++	};
++	std::vector<std::string> out;
++	uint64_t q = rd(0x18, 8);
++	const uint64_t count = rd(q, 4);
++	q += 4;
++	for (uint64_t i = 0; i < count && q < size; i++) {
++		const uint64_t end = std::min<uint64_t>(q + std::max<uint64_t>(rd(q, 4), 4), size);
++		std::string name;
++		int type = -1;
++		for (uint64_t t = q + 4; t + 6 <= end && memcmp(lib + t, "ENDT", 4) != 0;) {
++			const uint64_t n = rd(t + 4, 2);
++			if (memcmp(lib + t, "NAME", 4) == 0 && t + 6 + n <= end)
++				name.assign(reinterpret_cast<const char *>(lib + t + 6),
++				            strnlen(reinterpret_cast<const char *>(lib + t + 6), n));
++			else if (memcmp(lib + t, "TYPE", 4) == 0)
++				type = static_cast<int>(rd(t + 6, 1));
++			t += 6 + n;
++		}
++		if ((type >= 0 && type <= 2) || type == 7 || type == 8)
++			out.push_back(name);
++		else
++			others++;
++		q = end;
++	}
++	return out;
++}
++
++// Prints each entry point of the library at `path` whose reflection ours does not make: its own, a
++// function's (RgfxFunctionReflectionOf), which its pipelines' are made of.
++void sweep(const char *path)
++{
++	NSData *bytes = [NSData dataWithContentsOfFile:@(path)];
++	const char *name = strrchr(path, '/') != nullptr ? strrchr(path, '/') + 1 : path;
++	const uint8_t *p = static_cast<const uint8_t *>(bytes.bytes);
++	size_t n = bytes.length;
++	Bytes.assign(p, p + n);
++	if (n != 0)
++		rgfxMetallibAirSlice(p, n);
++	unsigned others = 0;
++	const std::vector<std::string> names = entryPoints(p, n, others);
++	if (names.empty() && others == 0) {
++		printf("%s: not read as a library\n", name);
++		Differ++;
++		return;
++	}
++	unsigned not_made = 0;
++	for (const std::string &f : names) {
++		@autoreleasepool {
++			RgfxAirEntries module;
++			NSString *why = @"its nodes were not read";
++			Cases++;
++			if (entryOf(f, module)) {
++				auto made = [&](const std::vector<RgfxFunctionConstant> &values) {
++					RgfxStageReflection stage;
++					return RgfxStageReflectionOfEntry(module, module.entries[0], values.data(),
++					                                  static_cast<uint32_t>(values.size()), @"stageInBuffer", {}, stage,
++					                                  &why, true, values.empty()) &&
++					       RgfxFunctionReflectionMake(stage, &why) != nil;
++				};
++				std::vector<RgfxFunctionConstant> zeros, ones;
++				std::vector<RgfxAirFunction> functions;
++				const uint8_t *bitcode = nullptr;
++				size_t size = 0;
++				if (rgfxMetallibBitcode(p, n, f, &bitcode, &size))
++					rgfxReadAirFunctions(bitcode, size, functions);
++				for (const RgfxAirConstant &c :
++				     functions.size() == 1 ? functions[0].constants : std::vector<RgfxAirConstant>()) {
++					zeros.push_back(constant(c.index, static_cast<MTLDataType>(c.type), 0));
++					ones.push_back(constant(c.index, static_cast<MTLDataType>(c.type), 1));
++				}
++				// A pipeline's function has its constants' values.
++				if (zeros.empty() ? made({}) : made(zeros) && made(ones))
++					continue;
++			}
++			not_made++;
++			printf("%s: %s: not made (%s)\n", name, f.c_str(), why.UTF8String);
++		}
++	}
++	NotMade += not_made;
++	printf("%s: %zu entry points, %u not made, %u other functions\n", name, names.size(), not_made, others);
++}
++
+ } // namespace
+ 
+ int main(int argc, char **argv)
+@@ -405,8 +500,16 @@ int main(int argc, char **argv)
+ 			else
+ 				args.push_back(argv[i]);
+ 		}
++		if (args.size() > 1 && strcmp(args[0], "-sweep") == 0) {
++			for (size_t i = 1; i < args.size(); i++)
++				sweep(args[i]);
++			printf("pipeline_reflection_check: %u entry points, %u not made, %u libraries not read\n", Cases, NotMade,
++			       Differ);
++			return NotMade != 0 || Differ != 0 ? 1 : 0;
++		}
+ 		if (args.size() < 2) {
+-			fprintf(stderr, "usage: pipeline_reflection_check DEVICE LIB.metallib [CASE] [-v]\n");
++			fprintf(stderr, "usage: pipeline_reflection_check DEVICE LIB.metallib [CASE] [-v]\n"
++			                "       pipeline_reflection_check -sweep LIB.metallib...\n");
+ 			return 2;
+ 		}
+ 		if (args.size() > 2)

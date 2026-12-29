@@ -20,34 +20,16 @@ Upstream-Status: Pending
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
 ---
- crates/metal2vulkan-runtime/README.md         |  6 +--
- crates/metal2vulkan-runtime/src/pass.rs       |  8 ++--
- .../src/render_encoder.rs                     | 44 +++++++++++++------
- .../src/tests/memoryless.rs                   | 29 ++++++++++--
- 4 files changed, 63 insertions(+), 24 deletions(-)
+ crates/metal2vulkan-runtime/src/pass.rs       |  8 ++---
+ .../src/render_encoder.rs                     | 26 +++++++++++------
+ .../src/tests/memoryless.rs                   | 29 +++++++++++++++++--
+ 3 files changed, 47 insertions(+), 16 deletions(-)
 
-diff --git a/crates/metal2vulkan-runtime/README.md b/crates/metal2vulkan-runtime/README.md
-index dff418add1c622d68d5944a0f6995979ac5e9848..c64d56e889f9af50d3151143e5f49b2423ca8939 100644
---- a/crates/metal2vulkan-runtime/README.md
-+++ b/crates/metal2vulkan-runtime/README.md
-@@ -8154,9 +8154,9 @@ cache is answered compile-required on both.
-   output, or with `MultisampleResolve` stores whose resolve target is stored directly. The first
-   drawing segment records into a secondary command buffer, so its compatible render pass or
-   dynamic rendering stores can be chosen after recording. An interruption forces the original
--  stores and all resumed renderings stay inline. Visibility queries, layered rendering, stand-in
--  or copy-out resolves, extra planes, and late stores retain the original stores. The initial zero
--  clear of a `DontCare` colour remains.
-+  stores and all resumed renderings stay inline. A visibility result's query begins and ends in
-+  the secondary with its draws. Layered rendering, stand-in or copy-out resolves, extra planes, and
-+  late stores retain the original stores. The initial zero clear of a `DontCare` colour remains.
- - On a device without unified image layouts (`unifiedImageLayouts`, `VK_KHR_unified_image_layouts`;
-   Floor: Image layouts), an attachment whose home layout is shader-read-only (a texture of
-   shader-read and render-target usage) is moved to the attachment layout and back by every pass that
 diff --git a/crates/metal2vulkan-runtime/src/pass.rs b/crates/metal2vulkan-runtime/src/pass.rs
-index 35edf4f6b90298d5c7d646b1d2eac9004240d018..a40e2156637994b7cfc95af83ee9a180cf7cd097 100644
+index 0ed5b0840ba64a52da7e161b832b87358e5df413..d95aea108df7cbcd73603deb1b8a31ab9b896dda 100644
 --- a/crates/metal2vulkan-runtime/src/pass.rs
 +++ b/crates/metal2vulkan-runtime/src/pass.rs
-@@ -1050,11 +1050,11 @@ impl DiscardMask {
+@@ -1105,11 +1105,11 @@ impl DiscardMask {
  
  /// Passes with persistent output (stored directly or resolved) and discardable `Memoryless`
  /// colour, depth, or stencil attachments (`DontCare`, or `MultisampleResolve` whose resolve target
@@ -64,73 +46,41 @@ index 35edf4f6b90298d5c7d646b1d2eac9004240d018..a40e2156637994b7cfc95af83ee9a180
      }
      let mut stored = false;
 diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
-index 404d523544f7ab12242a8c257e7c3c830096ef5b..510cdca30cdb94a40e0c6e79b60846a646282553 100644
+index 1c9e9b7491622acd23ace27b60b04c7572f0b1c4..c4153db9e4e74c5ce454ff27c18d658424e8a9c4 100644
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
-@@ -3730,6 +3730,7 @@ impl RenderCommandEncoder {
+@@ -4587,6 +4587,7 @@ impl RenderCommandEncoder {
          }
-         // Flush any deferred secondary with conservative stores and the pre-move layouts
-         // before mutating attachment layouts and rebuilding `self.pass.objects`.
+         // Begin the primary with the original layouts before changing
+         // any of them for the rendering that follows the barrier.
 +        self.count_pauses()?;
-         self.execute_deferred(false);
-         if self.begun {
-             self.discard_allowed = false;
-@@ -7062,6 +7063,27 @@ impl RenderCommandEncoder {
+         self.execute_secondary(false);
+         // Prepare the new objects before ending the rendering. Its original
+         // layouts and objects must survive a failed allocation or query split.
+@@ -8577,6 +8578,17 @@ impl RenderCommandEncoder {
          self.ordered()
      }
  
-+    /// Before the rendering ends early, in the command buffer that records it, the secondary one
-+    /// where its stores are deferred: a visibility result's query that counts the draws ends with
-+    /// the rendering. Its result is summed, and the mode's next draw begins the next query
-+    /// (`crate::visibility`). Nothing where no query counts.
-+    ///
-+    /// Err: [`Error::Vulkan`] where the ring takes no page for the query's count, or
-+    /// [`Error::Translation`] where the sum kernel cannot be made.
++    /// End a live query in the command buffer that opened it, before switching to the primary.
 +    fn count_pauses(&mut self) -> Result<(), Error> {
-+        if !self.results.counting() {
-+            return Ok(());
++        if self.results.counting() {
++            let building = self.building.as_deref_mut().expect("the encoder holds the recording");
++            self.results.split(building, &self.core)?;
++            // SAFETY: the rendering holds the query and keeps its pool until retirement.
++            unsafe { self.results.pause(building, &self.core.device, self.command) };
 +        }
-+        let building = (self.building.as_deref_mut())
-+            .expect("an encoder holds its command buffer's recording until it ends");
-+        let core = &*self.core;
-+        self.results.split(building, core)?;
-+        // SAFETY: the command buffer is inside the pass's rendering, and keeps the query's pool
-+        // until it retires.
-+        unsafe { self.results.pause(building, &core.device, self.command) };
 +        Ok(())
 +    }
 +
-     /// Pick stores only once we know why the first rendering ended. An interruption needs
-     /// every attachment in memory. The resumed renderings then stay inline as usual.
-     fn execute_deferred(&mut self, finished: bool) {
-@@ -7127,6 +7149,7 @@ impl RenderCommandEncoder {
-         // The upgraded pass loads the single-subpass prefix. Make that twin before
-         // ending the current rendering, while failure can still leave it intact.
-         own.resume(&self.core)?;
-+        self.count_pauses()?;
-         self.execute_deferred(false);
-         self.discard_allowed = false;
-         if self.drew {
-@@ -7135,12 +7158,6 @@ impl RenderCommandEncoder {
-         let building = (self.building.as_deref_mut())
-             .expect("an encoder holds its command buffer's recording until it ends");
-         let core = &*self.core;
--        if self.results.counting() {
--            self.results.split(building, core)?;
--            // SAFETY: the command buffer is inside the pass's rendering, and keeps the query's
--            // pool until it retires.
--            unsafe { self.results.pause(building, &core.device, self.command) };
--        }
-         // SAFETY: the command buffer is inside the single-subpass rendering, which nothing else
-         // records into while the encoder holds it.
-         unsafe { self.pass.end(&core.device, self.command) };
-@@ -7220,19 +7237,12 @@ impl RenderCommandEncoder {
-             self.discard_allowed = false;
-             self.rendering()?;
+     /// Finish the first rendering's draws, then begin the primary's render pass with the
+     /// stores they need. An interruption reloads the samples, so it must keep them all.
+     fn execute_secondary(&mut self, finished: bool) {
+@@ -8673,18 +8685,11 @@ impl RenderCommandEncoder {
+         if !self.begun {
+             self.rendering();
          }
 +        self.count_pauses()?;
-         self.execute_deferred(false);
-         self.discard_allowed = false;
+         self.execute_secondary(false);
          let building = (self.building.as_deref_mut())
              .expect("an encoder holds its command buffer's recording until it ends");
          let core = &*self.core;
@@ -145,24 +95,30 @@ index 404d523544f7ab12242a8c257e7c3c830096ef5b..510cdca30cdb94a40e0c6e79b60846a6
          // SAFETY: the command buffer is inside the pass's rendering, which nothing else records
          // into while the encoder holds it.
          unsafe {
-@@ -7516,6 +7526,12 @@ impl RenderCommandEncoder {
+@@ -8927,6 +8932,10 @@ impl RenderCommandEncoder {
          if self.pass.resolving {
              self.written_again();
          }
-+        if self.deferred.is_some() {
-+            // The last mode's query ends in the command buffer its draws began it in.
-+            // SAFETY: the secondary command buffer is inside the pass's rendering, and the
-+            // command buffer keeps the query's pool until it retires.
++        if self.begun {
++            // SAFETY: end the query inside the rendering that recorded its draws.
 +            unsafe { self.results.end(&self.core.device, self.command) };
 +        }
-         self.execute_deferred(true);
+         self.execute_secondary(true);
          let Some(mut building) = self.building.take() else {
              return;
+@@ -9005,7 +9014,6 @@ impl RenderCommandEncoder {
+             // records into while the encoder holds it, and keeps the query's pool until it
+             // retires.
+             unsafe {
+-                self.results.end(device, self.command);
+                 loop_ends(core, &mut building, self.command);
+                 self.pass.end(device, self.command);
+             }
 diff --git a/crates/metal2vulkan-runtime/src/tests/memoryless.rs b/crates/metal2vulkan-runtime/src/tests/memoryless.rs
-index fdfe7b3d3d2709568d4e00a55725c85c4dc6817a..02124a0372ca641747b2c53869d94d50717f6eb8 100644
+index a3d67163422f473abfe7cc7f0e6544e26280df10..768347cb6f94ef25bc8cec5a261cbeffccc38746 100644
 --- a/crates/metal2vulkan-runtime/src/tests/memoryless.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/memoryless.rs
-@@ -260,7 +260,7 @@ mod on_device {
+@@ -262,7 +262,7 @@ mod on_device {
          };
          use crate::{
              CullMode, Device, LoadAction, PrimitiveType, RenderPassDescriptor, ScissorRect,
@@ -171,7 +127,7 @@ index fdfe7b3d3d2709568d4e00a55725c85c4dc6817a..02124a0372ca641747b2c53869d94d50
          };
          use ash::vk;
          use std::sync::atomic::Ordering;
-@@ -320,7 +320,10 @@ mod on_device {
+@@ -322,7 +322,10 @@ mod on_device {
              let mut buffers = Buffers::new(&device);
              let (positions, colors) = vertices(&device, &mut buffers);
              let queue = device.new_command_queue(4).unwrap();
@@ -183,7 +139,7 @@ index fdfe7b3d3d2709568d4e00a55725c85c4dc6817a..02124a0372ca641747b2c53869d94d50
                  let command = queue.command_buffer().unwrap();
                  let mut encoder = command.render_command_encoder(&pass).unwrap();
                  assert!(encoder.stores_deferred());
-@@ -328,6 +331,12 @@ mod on_device {
+@@ -330,6 +333,12 @@ mod on_device {
                  encoder.set_render_pipeline_state(&drawn).unwrap();
                  encoder.set_vertex_buffer(Some(&positions), 0, 0).unwrap();
                  encoder.set_vertex_buffer(Some(&colors), 0, 1).unwrap();
@@ -196,7 +152,7 @@ index fdfe7b3d3d2709568d4e00a55725c85c4dc6817a..02124a0372ca641747b2c53869d94d50
                  // Top half green; bottom half remains cleared black.
                  encoder
                      .draw_primitives(PrimitiveType::Triangle, 0, 3, 1, 0)
-@@ -354,9 +363,23 @@ mod on_device {
+@@ -356,9 +365,23 @@ mod on_device {
                  assert_eq!(
                      read(&resolved, 4),
                      expected,

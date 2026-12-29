@@ -16,10 +16,10 @@ Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
  5 files changed, 102 insertions(+), 1 deletion(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/command.rs b/crates/metal2vulkan-runtime/src/command.rs
-index 86de2a2edf3ac6999a166dcf5db6e39a7938eb9b..e89728c1a9b4c3d7743e99a35321452640a37fe3 100644
+index afce944ef42759e2ccf1ca3595dbe1ac06d803d1..d01d6c39f832c652f6a1b4e7d505bd3f98a6e56e 100644
 --- a/crates/metal2vulkan-runtime/src/command.rs
 +++ b/crates/metal2vulkan-runtime/src/command.rs
-@@ -1218,7 +1218,7 @@ impl CommandBuffer {
+@@ -1489,7 +1489,7 @@ impl CommandBuffer {
          let began = crate::host_time();
          #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
          (core.work.counting).store(true, std::sync::atomic::Ordering::SeqCst);
@@ -29,10 +29,10 @@ index 86de2a2edf3ac6999a166dcf5db6e39a7938eb9b..e89728c1a9b4c3d7743e99a353214526
              .commit_lock_wait(crate::host_time().saturating_sub(began));
          if work.closed() {
 diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
-index 8819667a89dd5d17a20997b24b2288d449789e96..04ea3935ce9b1db362f7873eb13c4ac73db4ef1f 100644
+index fcd02747147001e9b22ef8db7f6a060af0607180..708416711a33548509b6cb7e97644ffce7b62337 100644
 --- a/crates/metal2vulkan-runtime/src/device.rs
 +++ b/crates/metal2vulkan-runtime/src/device.rs
-@@ -1905,6 +1905,25 @@ impl Device {
+@@ -2136,6 +2136,25 @@ impl Device {
          complete::lose(&self.shared.core, loss, None);
      }
  
@@ -59,10 +59,10 @@ index 8819667a89dd5d17a20997b24b2288d449789e96..04ea3935ce9b1db362f7873eb13c4ac7
      /// longer in flight (each completed on the GPU, its writes to Shared memory the host's, or
      /// ended without running) and every upload recorded (a buffer's zeroing, a texture's bytes, a
 diff --git a/crates/metal2vulkan-runtime/src/submit.rs b/crates/metal2vulkan-runtime/src/submit.rs
-index c020f8368a731d024fdca326c2b93154f526590c..ab95a3d9ef6de1b114b7debacff42f78d2f81313 100644
+index beff058759ebbb829d3ad3285e028b93a807b502..530a3d742451b11496aaebf07de898d777cd5e0c 100644
 --- a/crates/metal2vulkan-runtime/src/submit.rs
 +++ b/crates/metal2vulkan-runtime/src/submit.rs
-@@ -96,6 +96,7 @@ use std::cell::Cell;
+@@ -97,6 +97,7 @@ use std::cell::Cell;
  use std::collections::{HashMap, VecDeque};
  use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
  use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
@@ -70,9 +70,9 @@ index c020f8368a731d024fdca326c2b93154f526590c..ab95a3d9ef6de1b114b7debacff42f78
  
  /// The command buffers one submission ends at most. A larger group is fewer submissions, until
  /// the group grows past what a completion can release: on the UHD 630, sixteen ran a burst of 160
-@@ -219,6 +220,8 @@ pub(crate) struct Work {
-     /// call takes the work lock while it holds the staging lock.
-     state: Mutex<WorkState>,
+@@ -209,6 +210,8 @@ pub(crate) struct Work {
+     /// finishing its commands and a staging call about to sleep for a span.
+     lost: AtomicBool,
      changed: Condvar,
 +    /// Separate from changed: a waiting commit must never consume the submit thread's wake.
 +    resume_gpu: Condvar,
@@ -88,15 +88,15 @@ index c020f8368a731d024fdca326c2b93154f526590c..ab95a3d9ef6de1b114b7debacff42f78
      /// The queues with command buffers enqueued, committed, held or in flight.
      fifos: Vec<Fifo>,
      /// The device's queues made, those dropped since the last was made left out: whose last
-@@ -1089,6 +1094,7 @@ impl Work {
-     pub(crate) fn new() -> Work {
+@@ -1096,6 +1101,7 @@ impl Work {
          Work {
+             lost: AtomicBool::new(false),
              state: Mutex::new(WorkState {
 +                handoff: None,
                  fifos: Vec::new(),
                  queues: Vec::new(),
                  queues_made: 0,
-@@ -1119,6 +1125,7 @@ impl Work {
+@@ -1128,6 +1134,7 @@ impl Work {
                  parked: false,
              }),
              changed: Condvar::new(),
@@ -104,8 +104,8 @@ index c020f8368a731d024fdca326c2b93154f526590c..ab95a3d9ef6de1b114b7debacff42f78
              staging: Mutex::new(Staging {
                  regions: [const { None }; REGIONS],
                  region_making: false,
-@@ -1181,6 +1188,40 @@ impl Work {
-         state
+@@ -1189,6 +1196,40 @@ impl Work {
+         lock(&self.state)
      }
  
 +    /// Close the gate under the same lock that assigns submission values. A group
@@ -145,7 +145,7 @@ index c020f8368a731d024fdca326c2b93154f526590c..ab95a3d9ef6de1b114b7debacff42f78
      /// The staging lock ([`Work::staging`]).
      fn staging(&self) -> MutexGuard<'_, Staging> {
          lock(&self.staging)
-@@ -2160,6 +2201,7 @@ impl Work {
+@@ -2242,6 +2283,7 @@ impl Work {
          state.closed = true;
          state.stop = true;
          state.dirty = true;
@@ -153,28 +153,28 @@ index c020f8368a731d024fdca326c2b93154f526590c..ab95a3d9ef6de1b114b7debacff42f78
          self.wake();
          let mut staging = self.staging();
          staging.closed = true;
-@@ -2176,6 +2218,7 @@ impl Work {
+@@ -2258,6 +2300,7 @@ impl Work {
          }
          state.loss.get_or_insert(loss);
          state.dirty = true;
 +        self.resume_gpu.notify_all();
          self.wake();
-         let mut staging = self.staging();
-         staging.lost = true;
-@@ -3415,6 +3458,8 @@ fn pass<'a>(core: &'a Core, mut state: MutexGuard<'a, WorkState>) -> MutexGuard<
+         let staging = self.staging();
+         self.lost.store(true, Ordering::Relaxed);
+@@ -3582,6 +3625,8 @@ fn pass<'a>(core: &'a Core, mut state: MutexGuard<'a, WorkState>) -> MutexGuard<
      // passes it, so no waiter goes ahead of a signal it staged.
      let mut then: Option<usize> = None;
      loop {
 +        // Also catches commits and uploads already queued before the handoff.
 +        state = work.admit(state);
-         let now = times::host_time();
-         let step = match then.take() {
-             Some(index) => Step::Goes(index),
+         // At a loss, a submission of this pass's or one any other thread met, the pass ends: each
+         // is set under this lock (`Work::lose`), as each commit is taken under it, so what is
+         // committed after a loss is given to no submission, and `run` ends it as never in flight.
 diff --git a/crates/metal2vulkan-runtime/src/tests/command.rs b/crates/metal2vulkan-runtime/src/tests/command.rs
-index 0c093ba599f81c41f398b38f9d9350523aa8519a..e956485ff870b9c6691fb8d996ce50129b280018 100644
+index a6a082f34ee94a636510172d69e9e084b8ec9434..8238545edc0a5327d5603c8a2a47745e2c578013 100644
 --- a/crates/metal2vulkan-runtime/src/tests/command.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/command.rs
-@@ -3439,6 +3439,42 @@ pub(crate) mod on_device {
+@@ -3890,6 +3890,42 @@ pub(crate) mod on_device {
          command_buffer
      }
  
@@ -218,10 +218,10 @@ index 0c093ba599f81c41f398b38f9d9350523aa8519a..e956485ff870b9c6691fb8d996ce5012
      /// completion that leaves fewer sends it: a command buffer committed behind three running ones,
      /// with no later commit and no host wait, runs once the first of them completes.
 diff --git a/crates/metal2vulkan-runtime/src/tests/labels.rs b/crates/metal2vulkan-runtime/src/tests/labels.rs
-index 1131b4b95803de74f234e899f25e9954bdbbd9df..251bf42e8018f89afb411d6c71fd6d390c27a053 100644
+index 621c1b937319a294cde2e03d9ad3b6f1d7fde5f9..bab2dbeb5bcfd41559c2361d41de52c795711311 100644
 --- a/crates/metal2vulkan-runtime/src/tests/labels.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
-@@ -256,6 +256,7 @@ labels! {
+@@ -299,6 +299,7 @@ labels! {
      CommandRelease = "command_release",
      CommandRoomInARound = "command_room_in_a_round",
      CommandReadyJoin = "command_ready_join",

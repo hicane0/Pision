@@ -16,7 +16,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  1 file changed, 19 insertions(+), 4 deletions(-)
 
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/fault.rs b/crates/reims-vgpu-vulkan/src/rt_platform/fault.rs
-index c4ded72eb426cca654e9167ea7804364378855bd..0dad060f759b666f7bbf81a976baf25a826d01c3 100644
+index f909f7a3d7965e25571dc154b57e86715373dae2..a0a6b69fa24241910d45bd3dd5235231d9a8805f 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/fault.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/fault.rs
 @@ -822,10 +822,10 @@ fn pipeline_line(
@@ -34,7 +34,7 @@ index c4ded72eb426cca654e9167ea7804364378855bd..0dad060f759b666f7bbf81a976baf25a
      };
      format!(
          "gpu-pipeline tag={id:x} {names} samples={samples} runs-per={runs}{reads} words={}\n",
-@@ -3303,12 +3303,27 @@ mod tests {
+@@ -3320,12 +3320,27 @@ mod tests {
          let facts = rt::FragmentFacts {
              per_sample: true,
              reads_color: true,

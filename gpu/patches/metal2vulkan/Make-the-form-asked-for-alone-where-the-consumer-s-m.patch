@@ -42,20 +42,20 @@ Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
 ---
  crates/metal2vulkan-runtime/src/device.rs     | 35 ++++++--
  crates/metal2vulkan-runtime/src/lib.rs        |  2 +-
- crates/metal2vulkan-runtime/src/render.rs     | 88 +++++++++++++------
+ crates/metal2vulkan-runtime/src/render.rs     | 81 +++++++++++-------
  .../src/tests/amplification.rs                | 20 +++--
- .../src/tests/formed_makes.rs                 | 83 ++++++++++++++++-
+ .../src/tests/formed_makes.rs                 | 83 ++++++++++++++++++-
  .../metal2vulkan-runtime/src/tests/labels.rs  |  1 +
  .../src/tests/later_cells.rs                  |  4 +-
  .../src/tests/line_first_draw.rs              |  2 +-
  .../src/tests/pipeline_libraries.rs           |  4 +-
- 9 files changed, 193 insertions(+), 46 deletions(-)
+ 9 files changed, 186 insertions(+), 46 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
-index f9bb2402edcdc9eb44eaf96e136e8eb19f4fd664..a3ebe81417e5f4332194ccfe9b2ab5b4364f8fd6 100644
+index 3fae94e11b5e7e219000818f53f778cdf55ca2a8..21b00bd8f8a245e1db5412b6a8eeeef3ee8bf05f 100644
 --- a/crates/metal2vulkan-runtime/src/device.rs
 +++ b/crates/metal2vulkan-runtime/src/device.rs
-@@ -248,8 +248,20 @@ fn role(core: &Arc<Core>) -> Role {
+@@ -249,8 +249,20 @@ fn role(core: &Arc<Core>) -> Role {
  
  type FormatFeatures = (vk::FormatFeatureFlags2, vk::FormatFeatureFlags2);
  
@@ -78,7 +78,7 @@ index f9bb2402edcdc9eb44eaf96e136e8eb19f4fd664..a3ebe81417e5f4332194ccfe9b2ab5b4
  
  /// The device itself: what the runtime's threads, every block and every object a command buffer
  /// keeps hold.
-@@ -1841,7 +1853,8 @@ impl Device {
+@@ -2072,7 +2084,8 @@ impl Device {
      }
  
      /// No Metal counterpart: from now on a draw of an encoder whose vertex amplification count is
@@ -88,7 +88,7 @@ index f9bb2402edcdc9eb44eaf96e136e8eb19f4fd664..a3ebe81417e5f4332194ccfe9b2ab5b4
      /// made, the draw records nothing
      /// ([`Metrics::left_out_draws`](crate::Metrics::left_out_draws)), and the make it would have
      /// waited for is handed to `run`, once for a pipeline until that make ends, on the thread that
-@@ -1856,11 +1869,21 @@ impl Device {
+@@ -2087,11 +2100,21 @@ impl Device {
      /// frames an object is missing, while a wait holds every later command buffer of its queue and
      /// the whole picture stands still. Every other draw waits as before: what it draws may be kept.
      ///
@@ -114,23 +114,23 @@ index f9bb2402edcdc9eb44eaf96e136e8eb19f4fd664..a3ebe81417e5f4332194ccfe9b2ab5b4
          let _ = self.shared.core.late.set(Box::new(run));
      }
 diff --git a/crates/metal2vulkan-runtime/src/lib.rs b/crates/metal2vulkan-runtime/src/lib.rs
-index b4161f6bb2e2d534951c2d4242f0168e38d67272..44dfcc5951bee9f74e2621e0a8a1df180c0e6cbb 100644
+index 1ad16c1e868955af86cee76627b422de9c8f31e4..133f13e67575adb138d63807e4b2bcaee8e7f306 100644
 --- a/crates/metal2vulkan-runtime/src/lib.rs
 +++ b/crates/metal2vulkan-runtime/src/lib.rs
-@@ -102,7 +102,7 @@ pub use counters::{
+@@ -112,7 +112,7 @@ pub use counters::{
  #[cfg(windows)]
  pub use d3d11::D3d11Plane;
  pub use depth_stencil::DepthStencilState;
 -pub use device::{Device, DeviceOptions, RawDevice};
 +pub use device::{Device, DeviceOptions, LateMake, RawDevice};
+ pub use encoded::{CommandFactors, CommandPatches, IndirectRenderCommand};
  pub use encoder::{ComputeCommandEncoder, Dispatch, DispatchType, Resource, ResourceUsage};
  pub use error::{
-     AttachmentReadCause, BufferTextureClass, ChromaPairsGap, ChromaPairsRule, DrawInputCause,
 diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
-index 5eb8a46fdfc0ee1d206d79fef332b8ca3c0f3933..c9f8d60f7b0583878f8b9840acf61f9e27ce9cc0 100644
+index 8024aca6462e570662463247093b956e1fa095bd..28a8328f3e467266a29cb7f42d3b6948599c6eac 100644
 --- a/crates/metal2vulkan-runtime/src/render.rs
 +++ b/crates/metal2vulkan-runtime/src/render.rs
-@@ -136,8 +136,8 @@ use metal2vulkan::pipeline::{
+@@ -138,8 +138,8 @@ use metal2vulkan::pipeline::{
  use metal2vulkan::Budget;
  use std::collections::HashSet;
  use std::ffi::CString;
@@ -141,7 +141,7 @@ index 5eb8a46fdfc0ee1d206d79fef332b8ca3c0f3933..c9f8d60f7b0583878f8b9840acf61f9e
  
  /// `MTLRenderPipelineState`.
  ///
-@@ -1219,9 +1219,9 @@ pub(crate) struct Main {
+@@ -1411,9 +1411,9 @@ pub(crate) struct Main {
      making: Mutex<bool>,
      /// Signalled when a make ends, made or failed: a draw waiting for it looks again.
      ended: Condvar,
@@ -154,7 +154,7 @@ index 5eb8a46fdfc0ee1d206d79fef332b8ca3c0f3933..c9f8d60f7b0583878f8b9840acf61f9e
  }
  
  #[cfg(test)]
-@@ -1375,24 +1375,28 @@ impl Main {
+@@ -1567,24 +1567,28 @@ impl Main {
      }
  
      /// The pipeline, or its permanent refusal, where it is resolved; else `None`, waiting for
@@ -196,7 +196,7 @@ index 5eb8a46fdfc0ee1d206d79fef332b8ca3c0f3933..c9f8d60f7b0583878f8b9840acf61f9e
      }
  
      /// Makes the pipeline with `make` on the calling thread, where it is neither resolved nor being
-@@ -3622,7 +3626,7 @@ impl RenderCompiled {
+@@ -3958,7 +3962,7 @@ impl RenderCompiled {
      /// nor being made ([`RenderPipelineState::finish_pipeline`]): the primary class's, then the
      /// named class's, each counted as made, both tried where the first fails. Err: the first
      /// make's error, the call counted as failed.
@@ -205,7 +205,7 @@ index 5eb8a46fdfc0ee1d206d79fef332b8ca3c0f3933..c9f8d60f7b0583878f8b9840acf61f9e
          let cells = &self.cells;
          let primary = (
              self.class(vk::PrimitiveTopology::TRIANGLE_LIST),
-@@ -3786,7 +3790,7 @@ impl RenderCompiled {
+@@ -4157,7 +4161,7 @@ impl RenderCompiled {
      /// blend or an alpha plane needs an input attachment and the pass provides none.
      /// [`Error::Vulkan`] where the pipeline cannot be made.
      pub(crate) fn pipeline(
@@ -214,7 +214,7 @@ index 5eb8a46fdfc0ee1d206d79fef332b8ca3c0f3933..c9f8d60f7b0583878f8b9840acf61f9e
          topology: vk::PrimitiveTopology,
          raster: Raster,
          words: bool,
-@@ -3853,9 +3857,15 @@ impl RenderCompiled {
+@@ -4224,9 +4228,15 @@ impl RenderCompiled {
                  kind: crate::DrawKind::FetchedAttachment,
              }));
          }
@@ -233,7 +233,7 @@ index 5eb8a46fdfc0ee1d206d79fef332b8ca3c0f3933..c9f8d60f7b0583878f8b9840acf61f9e
          };
          (self.drawn_cell(topology, raster, words, inputs, |cell| cell.made_or_handed(hand)))
              .transpose()
-@@ -3866,7 +3876,7 @@ impl RenderCompiled {
+@@ -4237,7 +4247,7 @@ impl RenderCompiled {
      /// ([`Metrics::late_pipelines`](crate::Metrics::late_pipelines)): no first-use wait, as no
      /// encoding call waited.
      fn make_late(
@@ -242,7 +242,7 @@ index 5eb8a46fdfc0ee1d206d79fef332b8ca3c0f3933..c9f8d60f7b0583878f8b9840acf61f9e
          topology: vk::PrimitiveTopology,
          raster: Raster,
          words: bool,
-@@ -3896,7 +3906,6 @@ impl RenderCompiled {
+@@ -4267,7 +4277,6 @@ impl RenderCompiled {
          self.core
              .counters
              .late_pipeline(host_time().saturating_sub(began));
@@ -250,7 +250,7 @@ index 5eb8a46fdfc0ee1d206d79fef332b8ca3c0f3933..c9f8d60f7b0583878f8b9840acf61f9e
      }
  
      /// `with` of the cell whose `VkPipeline` a draw of `topology` under `raster` takes, as
-@@ -4030,7 +4039,7 @@ impl RenderCompiled {
+@@ -4409,7 +4418,7 @@ impl RenderCompiled {
      /// where it makes one, before the driver's create.
      #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
      pub(crate) fn pipeline_during(
@@ -259,25 +259,18 @@ index 5eb8a46fdfc0ee1d206d79fef332b8ca3c0f3933..c9f8d60f7b0583878f8b9840acf61f9e
          topology: vk::PrimitiveTopology,
          during: impl FnOnce(),
      ) -> Result<vk::Pipeline, Error> {
-@@ -4074,8 +4083,16 @@ impl RenderCompiled {
-     /// other's fails permanently, that refusal stays cached on the other form's cell without
-     /// discarding a working requested form; where it fails transiently, this form's is given back
-     /// and the error answered. Where this form's fails, the other's stays in its cell.
-+    ///
-+    /// Where the consumer named a maker of late pipelines
-+    /// ([`Device::make_late_pipelines_with`](crate::Device::make_late_pipelines_with)), the make
-+    /// is of the form `inputs` names alone, and the other's, where it is neither made nor refused
-+    /// for good, is handed to the maker as [`LateMake::Form`](crate::LateMake::Form): the caller
-+    /// waits for no form it did not ask for, and no helper thread compiles beside it. That make
-+    /// hands nothing on, and answers its errors to no one: a refusal for good stays in its cell,
-+    /// a transient one leaves the form to the first draw that needs it.
+@@ -4456,8 +4465,9 @@ impl RenderCompiled {
+     /// permanently, that refusal stays cached on the other form's cell without discarding a
+     /// working requested form; where it fails transiently, this form's is given back and the error
+     /// answered. Where this form's fails, the other's stays in its cell.
++    /// With a late maker, send the other form there and make just this one here.
      fn make_formed(
 -        &self,
 +        self: &Arc<Self>,
          class: vk::PrimitiveTopology,
          raster: Raster,
          inputs: bool,
-@@ -4084,6 +4101,19 @@ impl RenderCompiled {
+@@ -4466,6 +4476,19 @@ impl RenderCompiled {
              return self.make_twinned(class, raster, inputs);
          }
          let (cells, _) = self.cells_of(!inputs);
@@ -297,7 +290,7 @@ index 5eb8a46fdfc0ee1d206d79fef332b8ca3c0f3933..c9f8d60f7b0583878f8b9840acf61f9e
          let other = || {
              let make = || self.formed(|| self.make_twinned(class, raster, !inputs));
              self.ahead(cells, (class, raster), make)
-@@ -5079,7 +5109,9 @@ impl RenderPipelineState {
+@@ -5596,7 +5619,9 @@ impl RenderPipelineState {
      /// thread of its own after it has answered. On a device without the attachment feedback loop,
      /// where each main pipeline is made in both render pass object forms, the no inputs form's is
      /// made on one helper thread that lives only for that make, beside the own inputs form's on
@@ -460,17 +453,17 @@ index 21c0e462d912250bf40aef4b10a4882c2b0a13ea..5baed2e578b105ea87073cc75dba00a9
 +    }
  }
 diff --git a/crates/metal2vulkan-runtime/src/tests/labels.rs b/crates/metal2vulkan-runtime/src/tests/labels.rs
-index fe90bde134cd1c536119678420f74e5bb01312ab..c09ed4fc1ab5ec1278ce2e66391325742077dbd0 100644
+index 13bf04f0fba09a47a31e8a11247942508bd9ca76..11f0763665b7e7bb89c6afeada3397051a6857dd 100644
 --- a/crates/metal2vulkan-runtime/src/tests/labels.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
-@@ -581,6 +581,7 @@ labels! {
-     FloatDepthUpload = "float_depth_upload",
+@@ -691,6 +691,7 @@ labels! {
      Floor = "floor",
      FormedMakes = "formed_makes",
+     FragmentFloatAtomics = "fragment_float_atomics",
 +    FormedMakesLate = "formed_makes_late",
      FragmentSimdFills = "fragment_simd_fills",
      FragmentSubgroupSize = "fragment_subgroup_size",
-     FramebuffersFreedHandles = "framebuffers_freed_handles",
+     FrameCounts = "frame_counts",
 diff --git a/crates/metal2vulkan-runtime/src/tests/later_cells.rs b/crates/metal2vulkan-runtime/src/tests/later_cells.rs
 index 9969f43c67873587f1d2a6b8c1155162ef038aa4..3913c763220966581f9af513bae62e62cebdaa2e 100644
 --- a/crates/metal2vulkan-runtime/src/tests/later_cells.rs

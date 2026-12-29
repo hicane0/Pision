@@ -1,0 +1,2909 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Cane <13256051+hicane0@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 10:31:46 +0800
+Subject: [PATCH] Hold BGRA10_XR_sRGB as codes and generate mipmaps for both XR
+ twins
+
+Keep the 555 linear-light sampling path from the pin. Extend the UNORM
+image, shader transfer, linear blend and handle decoding to 553, with
+its own alpha. Its samples filter codes before the transfer, so scaled
+edges can be darker. Keep both formats view-compatible with their
+linear twins and filter the mip chain in light, as Core Animation needs.
+
+SEMANTICS_VERSION 2534 and RUNTIME_VERSION 2719 retire old refusals.
+
+Upstream-Status: Pending
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
+---
+ crates/metal2vulkan-runtime/src/blit.rs       |  59 +-
+ crates/metal2vulkan-runtime/src/blit/mips.rs  | 220 ++++++
+ crates/metal2vulkan-runtime/src/error.rs      |   3 +-
+ crates/metal2vulkan-runtime/src/pass.rs       |  21 +-
+ .../src/render_encoder.rs                     |   1 +
+ .../src/tests/extended_range.rs               |  18 +-
+ .../src/tests/extended_range_srgb.rs          | 746 ++++++++++++++++++
+ .../metal2vulkan-runtime/src/tests/labels.rs  |   5 +
+ crates/metal2vulkan-runtime/src/tests/mod.rs  |   2 +
+ .../src/tests/pass_barriers.rs                |   1 +
+ .../src/tests/two_plane_targets.rs            |  19 +-
+ crates/metal2vulkan-runtime/src/texture.rs    |   6 +-
+ crates/metal2vulkan/src/cache/mod.rs          |   4 +-
+ .../metal2vulkan/src/lower/access/handle.rs   |   2 +-
+ .../metal2vulkan/src/lower/fragment/color.rs  |   2 +-
+ .../lower/stage_io/extended_unorm_color.rs    |  22 +-
+ .../src/lower/texture/extended_unorm.rs       |  83 +-
+ crates/metal2vulkan/src/metal/format/mod.rs   |  84 +-
+ crates/metal2vulkan/src/metal/format/tests.rs |  14 +-
+ .../metal2vulkan/src/pipeline/color_writes.rs |   4 +-
+ .../src/pipeline/extended_blend.rs            |   8 +-
+ .../src/pipeline/link/graphics.rs             |   2 +-
+ .../metal2vulkan/src/pipeline/lower_inputs.rs |   2 +-
+ crates/metal2vulkan/src/pipeline/mod.rs       |   2 +-
+ crates/metal2vulkan/src/pipeline/own.rs       |  16 +
+ .../src/pipeline/own/extended_mips.rs         | 327 ++++++++
+ .../src/pipeline/own/extended_mips/tests.rs   | 249 ++++++
+ .../blended_pipelines.rs                      |  75 +-
+ .../tests/engine_extended_range/targets.rs    |  17 +-
+ .../metal2vulkan/src/tests/engine_fragment.rs |   2 +-
+ crates/metal2vulkan/tests/api_surface.rs      |   3 +
+ 31 files changed, 1825 insertions(+), 194 deletions(-)
+ create mode 100644 crates/metal2vulkan-runtime/src/blit/mips.rs
+ create mode 100644 crates/metal2vulkan-runtime/src/tests/extended_range_srgb.rs
+ create mode 100644 crates/metal2vulkan/src/pipeline/own/extended_mips.rs
+ create mode 100644 crates/metal2vulkan/src/pipeline/own/extended_mips/tests.rs
+
+diff --git a/crates/metal2vulkan-runtime/src/blit.rs b/crates/metal2vulkan-runtime/src/blit.rs
+index aefebda8aa47378a3a66f59f3c05d16de904b0b7..29a1753c2830fce5c77687c8a8f31422883e2409 100644
+--- a/crates/metal2vulkan-runtime/src/blit.rs
++++ b/crates/metal2vulkan-runtime/src/blit.rs
+@@ -72,6 +72,7 @@ use metal2vulkan::pipeline::{PrecisionNote, SampledType};
+ use std::ops::Range;
+ use std::sync::Arc;
+ 
++mod mips;
+ mod samples;
+ 
+ /// No Metal counterpart as a type: the slice, mipmap level and origin a blit names in one
+@@ -1542,6 +1543,12 @@ impl BlitCommandEncoder {
+     /// home layout for the chain and come back in the same call, between a copy's barriers with
+     /// one between each level and the next; the command buffer keeps the texture until it retires.
+     ///
++    /// An extended-range texture whose image holds the codes of its bits (`BGRA10_XR`, `BGR10_XR`
++    /// and their `_sRGB` twins) takes the runtime's own kernel instead, a dispatch a level in a
++    /// Private block the command buffer keeps, whose filter is Metal's as measured: the linear
++    /// one of the format's values, linear light for an `_sRGB` format, within a code
++    /// (`metal2vulkan::pipeline::OwnKernel::ExtendedRangeMips`).
++    ///
+     /// A texture of `Memoryless` storage of more than one level records nothing, answers `Ok`, and
+     /// fails the command buffer with
+     /// [`CommandBufferError::InvalidResource`](crate::CommandBufferError::InvalidResource), as
+@@ -1550,7 +1557,9 @@ impl BlitCommandEncoder {
+     ///
+     /// Err: [`Refusal::OtherDevice`] for another device's texture; [`Refusal::MipmapFormat`] for a format
+     /// Apple defines no mipmaps of; [`Gap::MipmapFilter`] where the device's blits do not
+-    /// filter the texture's image; [`Error::Vulkan`] where the command buffer cannot record.
++    /// filter the texture's image, and for a 3D texture of those extended-range formats;
++    /// [`Limit::BlockLen`](crate::Limit::BlockLen) where such a texture's levels are past the
++    /// device's longest block, and what taking that block returns; [`Error::Vulkan`] where the command buffer cannot record.
+     pub fn generate_mipmaps(&mut self, texture: &Texture) -> Result<(), Error> {
+         let (core, building) = self.parts();
+         if !texture.is_of(core) {
+@@ -1568,6 +1577,10 @@ impl BlitCommandEncoder {
+         if !mipmapped(pixel_format) {
+             return Err(Error::Refused(Refusal::MipmapFormat { pixel_format }));
+         }
++        // The codes of an extended-range format's bits, which are not the values Metal filters.
++        if texture.emulation() == FormatEmulation::ExtendedRangeUnorm {
++            return self.generate_extended_mipmaps(texture);
++        }
+         // The blit filters the image's own format, so a view in another format's levels, a
+         // target held in its word's format (`Plan`'s `attachment_word`), or a format the image
+         // holds through a conversion, would be filtered as other values.
+@@ -1580,23 +1593,8 @@ impl BlitCommandEncoder {
+         {
+             return Err(Error::Unsupported(Gap::MipmapFilter { pixel_format }));
+         }
+-        // The chain's segment marks what it does, in a new one past a signal.
+-        building.open_segment()?;
+-        building.keep_texture(texture);
+-        building.wrote_texture_managed(texture);
+-        // Its levels past the first are written: a heap texture an alias's write left stale
+-        // moves from undefined first (`crate::alias`).
+-        if building.aliased() {
+-            building.places(|| [(texture.object().placement(), Access::ReadWrite)].into_iter())?;
+-        }
+-        let overs = [(Reached::Texture(texture.object()), Access::ReadWrite)];
+-        building.overs_before(overs, false)?;
+-        let command = building.paying_command()?;
+-        if texture.host_reads() {
+-            building.wrote_host();
+-        }
+-        building.wrote_texture(texture);
+-        building.overs_after(overs, false);
++        let command = self.begin_mipmaps(texture)?;
++        let (core, building) = self.parts();
+         use vk::AccessFlags2 as A;
+         use vk::PipelineStageFlags2 as S;
+         let (read, write) = (
+@@ -1707,6 +1705,31 @@ impl BlitCommandEncoder {
+         Ok(())
+     }
+ 
++    /// Opens a mipmap chain's recording: the segment marks that the chain writes `texture`, which
++    /// the command buffer keeps, and what its memory shares; returns the command buffer to record
++    /// into.
++    fn begin_mipmaps(&mut self, texture: &Texture) -> Result<vk::CommandBuffer, Error> {
++        let building = self.building();
++        // The chain's segment marks what it does, in a new one past a signal.
++        building.open_segment()?;
++        building.keep_texture(texture);
++        building.wrote_texture_managed(texture);
++        // Its levels past the first are written: a heap texture an alias's write left stale
++        // moves from undefined first (`crate::alias`).
++        if building.aliased() {
++            building.places(|| [(texture.object().placement(), Access::ReadWrite)].into_iter())?;
++        }
++        let overs = [(Reached::Texture(texture.object()), Access::ReadWrite)];
++        building.overs_before(overs, false)?;
++        let command = building.paying_command()?;
++        if texture.host_reads() {
++            building.wrote_host();
++        }
++        building.wrote_texture(texture);
++        building.overs_after(overs, false);
++        Ok(command)
++    }
++
+     /// `synchronizeResource:`: the host's bytes of a Managed `resource` brought up to date with
+     /// the GPU's writes to it before the call, which the host reads once the command buffer
+     /// completes or it sees an event signaled after the call. Counted in
+diff --git a/crates/metal2vulkan-runtime/src/blit/mips.rs b/crates/metal2vulkan-runtime/src/blit/mips.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..35a13b3bd4a6fff81d3fec0a1d9a8d044603d4a1
+--- /dev/null
++++ b/crates/metal2vulkan-runtime/src/blit/mips.rs
+@@ -0,0 +1,220 @@
++// SPDX-License-Identifier: GPL-2.0-or-later OR LGPL-3.0-or-later
++//! `generateMipmapsForTexture:` of an extended-range texture whose image holds the codes of its
++//! bits (`FormatEmulation::ExtendedRangeUnorm`): `BGRA10_XR`, `BGR10_XR` and their `_sRGB` twins.
++//! The device's blit would filter the codes, an `_sRGB` format's not the values Metal filters, and
++//! would leave bits in a field Metal keeps zero. So the chain runs in memory, by the runtime's own
++//! kernel (`OwnKernel::ExtendedRangeMips`): the first level copied out of the image into a block
++//! of the command buffer's own, each lower level made there from the one above it, a dispatch a
++//! level, and all of them copied back into the image in one command. The image needs no storage
++//! usage and no view, and the format of the view the consumer names decides the values.
++
++use crate::record::memory_barrier;
++use super::{close, BlitCommandEncoder};
++use crate::counters::{home_moves, Metric, Site};
++use crate::error::{Error, Gap};
++use crate::memory::Block;
++use crate::pipeline::PUSH_STAGES;
++use crate::record::Reach;
++use crate::texture::{slices, Texture, TextureObject};
++use crate::MemoryClass;
++use ash::vk;
++use metal2vulkan::metal::format as formats;
++use metal2vulkan::metal::TextureType;
++use metal2vulkan::pipeline::{ExtendedRangeMipsBlock, OwnKernel};
++use std::sync::Arc;
++
++/// Where each level of a texture of `texel` bytes a texel, its first `extent`, in `slices`
++/// slices, starts in the block, its levels one after another with no padding, and the block's
++/// bytes.
++fn offsets(texel: u64, extent: [u32; 2], levels: u32, slices: u32) -> (Vec<u64>, u64) {
++    let mut end = 0;
++    let starts = (0..levels)
++        .map(|level| {
++            let [w, h] = extent.map(|e| u64::from((e >> level).max(1)));
++            let start = end;
++            // At most 16384 x 16384 texels of 8 bytes in 2048 slices: far below 2^64.
++            end += w * h * u64::from(slices) * texel;
++            start
++        })
++        .collect();
++    (starts, end)
++}
++
++impl BlitCommandEncoder {
++    /// [`generate_mipmaps`](Self::generate_mipmaps) of a `texture` of more than one level held as
++    /// the UNORM codes of its bits (the module docs).
++    ///
++    /// Err: [`Gap::MipmapFilter`] for a 3D texture, whose filter across depth is not measured on
++    /// Metal; [`Limit::BlockLen`](crate::Limit::BlockLen) where the texture's levels take more
++    /// than the device's longest block; what taking the block or making the kernel returns.
++    pub(super) fn generate_extended_mipmaps(&mut self, texture: &Texture) -> Result<(), Error> {
++        let d = *texture.descriptor();
++        let pixel_format = d.pixel_format;
++        if d.texture_type == TextureType::Type3D {
++            return Err(Error::Unsupported(Gap::MipmapFilter { pixel_format }));
++        }
++        let core = Arc::clone(self.parts().0);
++        let sixteen = formats::extended_unorm_sixteen(pixel_format);
++        let kernel = OwnKernel::ExtendedRangeMips {
++            sixteen,
++            srgb: formats::extended_unorm_srgb(pixel_format),
++        };
++        let pipeline = core.own.pipeline(&core, kernel)?;
++        let (levels, slices) = (d.mipmap_level_count, slices(&d));
++        let extent = |at: u32| [d.width, d.height].map(|e| (e >> at).max(1));
++        let texel = if sixteen { 8 } else { 4 };
++        let (starts, len) = offsets(texel, extent(0), levels, slices);
++        let memory = core.take_memory(MemoryClass::Private, len, Site::PrivateTake)?;
++        let block = Arc::new(Block::new(memory, Arc::clone(&core)));
++        let building = self.building();
++        let mut pushes = Vec::with_capacity(levels as usize - 1);
++        for at in 1..levels {
++            let start = |at: u32| block.memory.address + starts[at as usize];
++            let parameters = ExtendedRangeMipsBlock {
++                source: start(at - 1),
++                destination: start(at),
++                source_size: extent(at - 1),
++                destination_size: extent(at),
++            };
++            let placed = building.write_ring_placed(&parameters.bytes())?;
++            pushes.push(placed.address.to_le_bytes());
++        }
++        building.keep_block(&block);
++        let command = self.begin_mipmaps(texture)?;
++        let building = self.building();
++        use vk::AccessFlags2 as A;
++        use vk::PipelineStageFlags2 as S;
++        let (read, write) = (
++            texture.copy_layout(vk::ImageLayout::TRANSFER_SRC_OPTIMAL),
++            texture.copy_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL),
++        );
++        let earlier = [memory_barrier(Reach::Commands)];
++        // The first level is read; every other is written whole, its contents discarded.
++        let away = [
++            texture
++                .levels_barrier(0..1, None, Some(read))
++                .src_stage_mask(S::ALL_COMMANDS)
++                .src_access_mask(A::MEMORY_WRITE)
++                .dst_stage_mask(S::COPY)
++                .dst_access_mask(A::TRANSFER_READ),
++            texture
++                .levels_barrier(1..levels, Some(vk::ImageLayout::UNDEFINED), Some(write))
++                .src_stage_mask(S::ALL_COMMANDS)
++                .src_access_mask(A::NONE)
++                .dst_stage_mask(S::COPY)
++                .dst_access_mask(A::TRANSFER_WRITE),
++        ];
++        let back = [
++            texture
++                .levels_barrier(0..1, Some(read), None)
++                .src_stage_mask(S::COPY)
++                .src_access_mask(A::NONE)
++                .dst_stage_mask(S::ALL_COMMANDS)
++                .dst_access_mask(A::MEMORY_READ | A::MEMORY_WRITE),
++            texture
++                .levels_barrier(1..levels, Some(write), None)
++                .src_stage_mask(S::COPY)
++                .src_access_mask(A::TRANSFER_WRITE)
++                .dst_stage_mask(S::ALL_COMMANDS)
++                .dst_access_mask(A::MEMORY_READ | A::MEMORY_WRITE),
++        ];
++        let [level, layer] = texture.base();
++        let (buffer, base) = block.memory.range(0);
++        let region = |at: u32| {
++            let [width, height] = extent(at);
++            vk::BufferImageCopy::default()
++                .buffer_offset(base + starts[at as usize])
++                .image_subresource(vk::ImageSubresourceLayers {
++                    aspect_mask: vk::ImageAspectFlags::COLOR,
++                    mip_level: level + at,
++                    base_array_layer: layer,
++                    layer_count: slices,
++                })
++                .image_extent(vk::Extent3D {
++                    width,
++                    height,
++                    depth: 1,
++                })
++        };
++        let lower: Vec<vk::BufferImageCopy> = (1..levels).map(region).collect();
++        let step = |from: (S, A), to: (S, A)| {
++            [vk::MemoryBarrier2::default()
++                .src_stage_mask(from.0)
++                .src_access_mask(from.1)
++                .dst_stage_mask(to.0)
++                .dst_access_mask(to.1)]
++        };
++        let copied = step(
++            (S::COPY, A::TRANSFER_WRITE),
++            (S::COMPUTE_SHADER, A::SHADER_STORAGE_READ),
++        );
++        let made = step(
++            (S::COMPUTE_SHADER, A::SHADER_STORAGE_WRITE),
++            (
++                S::COMPUTE_SHADER | S::COPY,
++                A::SHADER_STORAGE_READ | A::TRANSFER_READ,
++            ),
++        );
++        let device = &core.device;
++        // SAFETY: the command buffer records outside any rendering and keeps the image and the
++        // block until it retires; the image's levels are in their home layout between commands
++        // and in the copies' between its barriers; each region is a whole level of the texture
++        // and its bytes in the block (`offsets`), at an offset that is a multiple of a texel's
++        // (the block's base is, every level's bytes are); each dispatch reads one level's bytes
++        // and writes the next's, by addresses in the block, after the barrier that makes the one
++        // read visible; the pipeline is the device's own kernel, of its layout, its one push
++        // field in the layout's push range, its parameters in the ring, which the command buffer
++        // keeps.
++        unsafe {
++            device.cmd_pipeline_barrier2(
++                command,
++                &vk::DependencyInfo::default()
++                    .memory_barriers(&earlier)
++                    .image_memory_barriers(&away),
++            );
++            device.cmd_copy_image_to_buffer(command, texture.image(), read, buffer, &[region(0)]);
++            device.cmd_pipeline_barrier2(
++                command,
++                &vk::DependencyInfo::default().memory_barriers(&copied),
++            );
++            building.bind_compute(&core, command, pipeline);
++            for (at, push) in (1..levels).zip(&pushes) {
++                if building.push_needed(push) {
++                    device.cmd_push_constants(command, core.layout, PUSH_STAGES, 0, push);
++                }
++                let [w, h] = extent(at);
++                let [x, y] = ExtendedRangeMipsBlock::WORKGROUP;
++                device.cmd_dispatch(command, w.div_ceil(x), h.div_ceil(y), slices);
++                device.cmd_pipeline_barrier2(
++                    command,
++                    &vk::DependencyInfo::default().memory_barriers(&made),
++                );
++            }
++            device.cmd_copy_buffer_to_image(command, buffer, texture.image(), write, &lower);
++            close(&core, command, &back);
++        }
++        building.unordered().clear();
++        // Before the chain, after the copy out, after each level, and home.
++        for _ in 0..levels + 2 {
++            building.count(Metric::BlitBarriers);
++        }
++        building.count_by(Metric::HomeMoves, home_moves(&away) + home_moves(&back));
++        Ok(())
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::offsets;
++
++    /// The levels lie one after another, each of every slice, a side no less than 1.
++    #[test]
++    fn the_levels_lie_one_after_another() {
++        assert_eq!(
++            offsets(8, [5, 2], 3, 2),
++            (vec![0, 160, 192], 208),
++            "5x2, 2x1, 1x1 of 8 bytes in two slices"
++        );
++        assert_eq!(offsets(4, [136, 352], 1, 1), (vec![0], 191_488));
++    }
++}
+diff --git a/crates/metal2vulkan-runtime/src/error.rs b/crates/metal2vulkan-runtime/src/error.rs
+index de05aac4cbf61a3a194ac60260ed0bf3c0b3c636..d993fdc6d36a43b20b0da2f2b266a64d50075e3d 100644
+--- a/crates/metal2vulkan-runtime/src/error.rs
++++ b/crates/metal2vulkan-runtime/src/error.rs
+@@ -1882,7 +1882,8 @@ pub enum Gap {
+     /// [`BlitCommandEncoder::generate_mipmaps`](crate::BlitCommandEncoder::generate_mipmaps) of a
+     /// texture whose image the device's blits do not filter: its format query lacks blits from
+     /// or to the image's format, or its linear filtering, or the image holds the pixel format
+-    /// through a conversion (an extended-range or YCbCr format), or the texture is a view in
++    /// through a conversion (an extended-range format but the 10-bit ones held as their codes, of
++    /// which only a 3D texture is refused, or a YCbCr format), or the texture is a view in
+     /// another format than its image's, whose blit would filter the image's, or a render target
+     /// that renders through its word (`metal::format::WordAttachment`), whose image is of the
+     /// word's unsigned integer format. Also
+diff --git a/crates/metal2vulkan-runtime/src/pass.rs b/crates/metal2vulkan-runtime/src/pass.rs
+index d7c114992f94b7e497a87da19d48a340baba42ce..4a853e015d4be005d677235ee2872df64ff622f5 100644
+--- a/crates/metal2vulkan-runtime/src/pass.rs
++++ b/crates/metal2vulkan-runtime/src/pass.rs
+@@ -1894,16 +1894,17 @@ impl Pass {
+                     if !matches!(formats::sampled_type(pf), Some(SampledType::Float)) {
+                         return Err(Error::Refused(Refusal::ResolveFormat { pixel_format: pf }));
+                     }
+-                    // Only the linear XR codes average as their values do. Resolving
+-                    // BGR10_XR_sRGB in UNORM space would average nonlinear codes.
+-                    if pf == PixelFormat::BGR10XRSRGB
+-                        || !matches!(
+-                            texture.emulation(),
+-                            FormatEmulation::Direct
+-                                | FormatEmulation::RotatedView
+-                                | FormatEmulation::AlphaInRed
+-                                | FormatEmulation::ExtendedRangeUnorm
+-                        )
++                    // `BGR10_XR`'s and `BGRA10_XR`'s codes average as their values do (the map
++                    // is affine), the device rounding the average. Their `_sRGB` twins' do not:
++                    // Metal averages the light, up to 263 codes from the codes' mean (an Apple
++                    // M6, macOS 27.2).
++                    if !matches!(
++                        texture.emulation(),
++                        FormatEmulation::Direct
++                            | FormatEmulation::RotatedView
++                            | FormatEmulation::AlphaInRed
++                            | FormatEmulation::ExtendedRangeUnorm
++                    ) || formats::extended_unorm_srgb(pf)
+                     {
+                         return Err(gap(RenderPassKind::Resolve));
+                     }
+diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
+index cf31fda70ee58bb2ec2f2a092b0b6134dd9f6b4c..88b59c6a64ab6acdad7ab10e0248c21cd14c43d1 100644
+--- a/crates/metal2vulkan-runtime/src/render_encoder.rs
++++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
+@@ -7792,6 +7792,7 @@ impl RenderCommandEncoder {
+                         crate::PixelFormat::BGR10XR
+                             | crate::PixelFormat::BGR10XRSRGB
+                             | crate::PixelFormat::BGRA10XR
++                            | crate::PixelFormat::BGRA10XRSRGB
+                     ))
+             {
+                 found.in_place.read_color(color);
+diff --git a/crates/metal2vulkan-runtime/src/tests/extended_range.rs b/crates/metal2vulkan-runtime/src/tests/extended_range.rs
+index fb2d75dea52a45bfb553e8eadad38628376351ed..da74bfe6aa0a0f3097f4a9fd3a15366384263f1d 100644
+--- a/crates/metal2vulkan-runtime/src/tests/extended_range.rs
++++ b/crates/metal2vulkan-runtime/src/tests/extended_range.rs
+@@ -169,12 +169,12 @@ pub(crate) mod on_device {
+     }
+ 
+     /// The fixture's library, or None where `llvm-as` is missing.
+-    fn library() -> Option<Library> {
++    pub(crate) fn library() -> Option<Library> {
+         library_at(&engine_dir().join("fpv_swizzled_reads.ll"))
+     }
+ 
+     /// The library of the fixture at `path`, or None where `llvm-as` is missing.
+-    fn library_at(path: &std::path::Path) -> Option<Library> {
++    pub(crate) fn library_at(path: &std::path::Path) -> Option<Library> {
+         match llvm_assemble(path) {
+             Ok(bitcode) => Some(Library::from_air(&bitcode).expect("the library")),
+             Err(AssembleError::Missing(why)) => {
+@@ -186,7 +186,7 @@ pub(crate) mod on_device {
+     }
+ 
+     /// The kernel `name`'s state.
+-    fn state(device: &Device, library: &Library, name: &str) -> ComputePipelineState {
++    pub(crate) fn state(device: &Device, library: &Library, name: &str) -> ComputePipelineState {
+         let function = library.function(name).expect("the kernel");
+         let descriptor = ComputePipelineDescriptor::new(StageSource::Function(
+             FunctionDescriptor::new(function),
+@@ -197,7 +197,7 @@ pub(crate) mod on_device {
+ 
+     /// One thread of `kernel` at each of `positions` (8 bytes each) over `texture` through
+     /// `sampler`: each thread's `float4`.
+-    fn run(
++    pub(crate) fn run(
+         device: &Device,
+         bindings: (&ComputePipelineState, &Texture, &SamplerState),
+         positions: &[[u8; 8]],
+@@ -266,7 +266,7 @@ pub(crate) mod on_device {
+     }
+ 
+     /// A texel coordinate's position.
+-    fn texel_at(x: u32, y: u32) -> [u8; 8] {
++    pub(crate) fn texel_at(x: u32, y: u32) -> [u8; 8] {
+         let mut p = [0u8; 8];
+         p[..4].copy_from_slice(&x.to_le_bytes());
+         p[4..].copy_from_slice(&y.to_le_bytes());
+@@ -274,7 +274,7 @@ pub(crate) mod on_device {
+     }
+ 
+     /// A normalized coordinate's position.
+-    fn point(u: f32, v: f32) -> [u8; 8] {
++    pub(crate) fn point(u: f32, v: f32) -> [u8; 8] {
+         let mut p = [0u8; 8];
+         p[..4].copy_from_slice(&u.to_le_bytes());
+         p[4..].copy_from_slice(&v.to_le_bytes());
+@@ -1845,7 +1845,7 @@ pub(crate) mod on_device {
+     }
+ 
+     /// The `half` bits nearest `v`, ties to even, a NaN a quiet one.
+-    fn half_bits(v: f32) -> u16 {
++    pub(crate) fn half_bits(v: f32) -> u16 {
+         if v.is_nan() {
+             return 0x7e00;
+         }
+@@ -1867,7 +1867,7 @@ pub(crate) mod on_device {
+     }
+ 
+     /// The `f32` value of `half` bits `h`.
+-    fn half_value(h: u16) -> f32 {
++    pub(crate) fn half_value(h: u16) -> f32 {
+         let sign = if h & 0x8000 != 0 { -1.0 } else { 1.0 };
+         let e = i32::from((h >> 10) & 0x1f);
+         let m = f32::from(h & 0x3ff);
+@@ -1881,7 +1881,7 @@ pub(crate) mod on_device {
+ 
+     /// The bytes Metal stores for the codes `codes` (red first) in `format`: `BGR10_XR`'s word
+     /// with its top two bits ones, `BGRA10_XR`'s four fields, blue first, each code times 64.
+-    fn stored(format: PixelFormat, codes: [u32; 4]) -> Vec<u8> {
++    pub(crate) fn stored(format: PixelFormat, codes: [u32; 4]) -> Vec<u8> {
+         let [r, g, b, a] = codes;
+         match format {
+             PixelFormat::BGR10XR | SRGB => (b | g << 10 | r << 20 | 3 << 30).to_le_bytes().to_vec(),
+diff --git a/crates/metal2vulkan-runtime/src/tests/extended_range_srgb.rs b/crates/metal2vulkan-runtime/src/tests/extended_range_srgb.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..17a8e164d7692cf93dfa511cd7342de61eeadee7
+--- /dev/null
++++ b/crates/metal2vulkan-runtime/src/tests/extended_range_srgb.rs
+@@ -0,0 +1,746 @@
++// SPDX-License-Identifier: GPL-2.0-or-later OR LGPL-3.0-or-later
++//! `BGR10_XR_sRGB` and `BGRA10_XR_sRGB`, held as the codes of their linear twins:
++//!
++//! - a read, a nearest sample at a texel's centre and a gather answer Metal's value of each code,
++//!   its magnitude through the sRGB transfer, signed, within `2^-13` (Metal's own step), alpha
++//!   linear; the bytes come back as written, and a view of either twin reads the codes as its own
++//!   format's values, both ways;
++//! - between two texels a bound BGR10_XR_sRGB slot filters decoded values. Its BGRA twin
++//!   filters codes before applying the transfer.
++//! - a clear, a draw, and a draw through a mask store the codes Metal stores, within a code; blends
++//!   (premultiplied source-over, straight alpha-over, addition, multiply) are of the light, within
++//!   two codes, or the light of one at the top of the range, of the model below, whose distance
++//!   from Metal is measured (an Apple M6 under macOS 27.2: 4,096 texels of two draws a blend); a
++//!   view of the linear twin blends the codes, for premultiplied colours of `[0, 1]` alike within
++//!   two codes;
++//! - a multisample resolve is refused, as `Gap::RenderPass` of `RenderPassKind::Resolve`;
++//! - a mipmap chain of each of the four formats is within a code of the linear filter of the
++//!   format's values, in every slice of an array, in Shared and Private storage, and leaves the
++//!   first level's bytes.
++
++use crate::tests::command::on_device::each_device;
++use crate::tests::draw::on_device::{run as finish, Buffers};
++use crate::tests::extended_range::on_device::{
++    half_bits, half_value, library, library_at, point, run, state, stored, texel_at,
++};
++use crate::tests::labels::Label;
++use crate::{
++    BufferLayout, ClearColor, ColorAttachmentDescriptor, ComputePipelineState, Device, Error,
++    FunctionDescriptor, Gap, HostBytes, IndexClass, Library, LoadAction, PixelFormat,
++    PrimitiveType, Region, RenderPassDescriptor, RenderPassKind, RenderPipelineDescriptor,
++    RenderPipelineState, SamplerDescriptor, SamplerMinMagFilter, StageSource, StorageMode,
++    StoreAction, Texture, TextureDescriptor, TexturePlace, TextureType, TextureUsage,
++};
++use metal2vulkan::metal::{BlendFactor as F, ColorWriteMask};
++use metal2vulkan_devtools::engine_dir;
++
++/// Each twin and its linear format.
++const TWINS: [(PixelFormat, PixelFormat); 2] = [
++    (PixelFormat::BGRA10XRSRGB, PixelFormat::BGRA10XR),
++    (PixelFormat::BGR10XRSRGB, PixelFormat::BGR10XR),
++];
++
++/// The step Metal rounds a decoded value to.
++const STEP: f64 = 1.0 / 8192.0;
++
++/// The light between the two highest codes of an `_sRGB` twin, 1022 and 1023: a draw's result there
++/// is stored a code either side, and a next draw that cancels it leaves that much of it, which is
++/// some codes near black.
++const TOP: f64 = 0.0061;
++
++type Codes = [u32; 4];
++
++fn srgb(pf: PixelFormat) -> bool {
++    matches!(pf, PixelFormat::BGRA10XRSRGB | PixelFormat::BGR10XRSRGB)
++}
++
++/// Whether `pf`'s texel is four 16-bit fields.
++fn wide(pf: PixelFormat) -> bool {
++    matches!(pf, PixelFormat::BGRA10XRSRGB | PixelFormat::BGRA10XR)
++}
++
++fn unit(pf: PixelFormat) -> usize {
++    if wide(pf) {
++        8
++    } else {
++        4
++    }
++}
++
++/// The value of colour code `c` of `pf`.
++fn decoded(pf: PixelFormat, c: u32) -> f64 {
++    let v = (f64::from(c) - 384.0) / 510.0;
++    let m = v.abs();
++    match srgb(pf) {
++        false => v,
++        true if m <= 0.04045 => v / 12.92,
++        true => ((m + 0.055) / 1.055).powf(2.4).copysign(v),
++    }
++}
++
++/// Metal's texel of `codes`, red first.
++fn value_of(pf: PixelFormat, codes: Codes) -> [f64; 4] {
++    let alpha = match wide(pf) {
++        true => ((f64::from(codes[3]) - 384.0) / 510.0).clamp(0.0, 1.0),
++        false => 1.0,
++    };
++    let [r, g, b, _] = codes.map(|c| decoded(pf, c));
++    [r, g, b, alpha]
++}
++
++/// The codes Metal stores for `v`, red first; `BGR10_XR`'s alpha the code of 1.
++fn stored_codes(pf: PixelFormat, v: [f64; 4]) -> Codes {
++    let code = |v: f64| (v * 510.0).round_ties_even() + 384.0;
++    let mut out = [0; 4];
++    for (k, c) in out.iter_mut().enumerate().take(3) {
++        let m = v[k].abs();
++        let e = match (srgb(pf), m <= 0.003_130_8) {
++            (false, _) => v[k],
++            (true, true) => v[k] * 12.92,
++            (true, false) => (1.055 * m.powf(1.0 / 2.4) - 0.055).copysign(v[k]),
++        };
++        *c = code(e).clamp(0.0, 1023.0) as u32;
++    }
++    out[3] = match wide(pf) {
++        true => code(v[3].clamp(0.0, 1.0)) as u32,
++        false => 894,
++    };
++    out
++}
++
++/// The bytes of `codes`, the unused bits as Metal stores them.
++fn texels(pf: PixelFormat, codes: &[Codes]) -> Vec<u8> {
++    let linear = if wide(pf) {
++        PixelFormat::BGRA10XR
++    } else {
++        PixelFormat::BGR10XR
++    };
++    codes.iter().flat_map(|&c| stored(linear, c)).collect()
++}
++
++/// The codes in `bytes`, red first.
++fn codes_in(pf: PixelFormat, bytes: &[u8]) -> Vec<Codes> {
++    (bytes.chunks_exact(unit(pf)))
++        .map(|t| match wide(pf) {
++            true => {
++                let field = |k: usize| u32::from(u16::from_le_bytes([t[2 * k], t[2 * k + 1]]) >> 6);
++                [field(2), field(1), field(0), field(3)]
++            }
++            false => {
++                let w = u32::from_le_bytes([t[0], t[1], t[2], t[3]]);
++                [w >> 20 & 1023, w >> 10 & 1023, w & 1023, 894]
++            }
++        })
++        .collect()
++}
++
++/// The most two sets of codes differ by, and where.
++fn apart(got: &[Codes], want: &[Codes]) -> (u32, usize) {
++    assert_eq!(got.len(), want.len());
++    (got.iter().zip(want).enumerate())
++        .map(|(i, (g, w))| ((0..4).map(|k| g[k].abs_diff(w[k])).max().unwrap_or(0), i))
++        .max_by_key(|&(d, _)| d)
++        .expect("texels")
++}
++
++/// `n` texels of codes over the whole range, alpha within `[0, 1]`: xorshift from a fixed seed.
++fn random_codes(n: usize) -> Vec<Codes> {
++    let mut s = 88_172_645_463_325_252u64;
++    let mut next = |below: u32| {
++        s ^= s << 13;
++        s ^= s >> 7;
++        s ^= s << 17;
++        (s >> 32) as u32 % below
++    };
++    (0..n)
++        .map(|_| [next(1024), next(1024), next(1024), 384 + next(511)])
++        .collect()
++}
++
++fn made(name: &str, device: &Device, d: &TextureDescriptor, index: Option<u32>) -> Texture {
++    let made = match index {
++        Some(_) => device.new_texture(d, index),
++        None => device.new_texture_for_views(d),
++    };
++    made.unwrap_or_else(|e| panic!("{name}: {:?}: {e}", d.pixel_format))
++}
++
++fn whole([w, h]: [u32; 2]) -> Region {
++    Region {
++        origin: [0; 3],
++        size: [w, h, 1],
++    }
++}
++
++fn put(name: &str, t: &Texture, size: [u32; 2], slice: u32, bytes: &[u8]) {
++    let row = u64::from(size[0]) * unit(t.descriptor().pixel_format) as u64;
++    let image = row * u64::from(size[1]);
++    (t.replace_region(whole(size), 0, slice, HostBytes::from(bytes), row, image))
++        .unwrap_or_else(|e| panic!("{name}: {e}"));
++}
++
++fn got(name: &str, t: &Texture, size: [u32; 2], level: u32, slice: u32) -> Vec<u8> {
++    let row = u64::from(size[0]) * unit(t.descriptor().pixel_format) as u64;
++    let image = row * u64::from(size[1]);
++    let mut bytes = vec![0; image as usize];
++    (t.get_bytes(&mut bytes, row, image, whole(size), level, slice))
++        .unwrap_or_else(|e| panic!("{name}: {e}"));
++    bytes
++}
++
++#[test]
++fn every_device_reads_samples_and_gathers_the_srgb_twins() {
++    let Some(library) = library() else {
++        return;
++    };
++    // Every 16th code and the ends, a different code in each channel.
++    const SIZE: [u32; 2] = [16, 4];
++    let codes: Vec<Codes> = (0..64u32)
++        .map(|i| {
++            let c = (i * 16 + i / 4).min(1023);
++            [c, 1023 - c, (c * 7 + 384) % 1024, (c * 5) % 1024]
++        })
++        .collect();
++    each_device(Label::ExtendedRangeSrgbKernels, |name, _, device| {
++        let _textures = (device.grant_indices(IndexClass::Texture, 1, 3))
++            .unwrap_or_else(|e| panic!("{name}: {e}"));
++        let _samplers = (device.grant_indices(IndexClass::Sampler, 1, 2))
++            .unwrap_or_else(|e| panic!("{name}: {e}"));
++        let nearest = (device.new_sampler_state(&SamplerDescriptor::new(), 1))
++            .unwrap_or_else(|e| panic!("{name}: {e}"));
++        let mut d = SamplerDescriptor::new();
++        d.min_filter = SamplerMinMagFilter::Linear;
++        d.mag_filter = SamplerMinMagFilter::Linear;
++        let linear = (device.new_sampler_state(&d, 2)).unwrap_or_else(|e| panic!("{name}: {e}"));
++        let read = state(&device, &library, "fpv_swz_read");
++        let sample = state(&device, &library, "fpv_swz_sample");
++        let gather = state(&device, &library, "fpv_swz_gather_y");
++        let all = |kernel: &ComputePipelineState, t: &Texture, at: &[[u8; 8]]| -> Vec<[f32; 4]> {
++            (at.chunks(8))
++                .flat_map(|at| run(&device, (kernel, t, &nearest), at))
++                .collect()
++        };
++        let at: Vec<[u8; 8]> = (0..SIZE[1])
++            .flat_map(|y| (0..SIZE[0]).map(move |x| texel_at(x, y)))
++            .collect();
++        let centres: Vec<[u8; 8]> = (0..SIZE[1])
++            .flat_map(|y| {
++                (0..SIZE[0]).map(move |x| {
++                    point(
++                        (x as f32 + 0.5) / SIZE[0] as f32,
++                        (y as f32 + 0.5) / SIZE[1] as f32,
++                    )
++                })
++            })
++            .collect();
++        for (own, view) in TWINS.into_iter().flat_map(|(s, l)| [(s, l), (l, s)]) {
++            let mut d = TextureDescriptor::new(TextureType::Type2D, own, SIZE[0], SIZE[1]);
++            d.usage = TextureUsage::SHADER_READ | TextureUsage::PIXEL_FORMAT_VIEW;
++            d.storage_mode = StorageMode::Shared;
++            let texture = made(name, &device, &d, Some(1));
++            let bytes = texels(own, &codes);
++            put(name, &texture, SIZE, 0, &bytes);
++            assert_eq!(
++                got(name, &texture, SIZE, 0, 0),
++                bytes,
++                "{name}: {own:?}: the bytes"
++            );
++            let twin = (texture.new_texture_view(view, TextureType::Type2D, 0..1, 0..1, Some(2)))
++                .unwrap_or_else(|e| panic!("{name}: a {view:?} view of {own:?}: {e}"));
++            for (pf, t) in [(own, &texture), (view, &twin)] {
++                let want: Vec<[f64; 4]> = codes.iter().map(|&c| value_of(pf, c)).collect();
++                for (how, values) in [
++                    ("read", all(&read, t, &at)),
++                    ("sample", all(&sample, t, &centres)),
++                ] {
++                    for (i, w) in want.iter().enumerate() {
++                        let far = (0..4).any(|k| (f64::from(values[i][k]) - w[k]).abs() > STEP);
++                        assert!(
++                            !far,
++                            "{name}: {pf:?} in {own:?}: {how} of {:?}: {:?} for {w:?}",
++                            codes[i], values[i]
++                        );
++                    }
++                }
++                // Between texels (4, 1), (5, 1), (4, 2) and (5, 2).
++                let between = [point(5.0 / SIZE[0] as f32, 2.0 / SIZE[1] as f32)];
++                let texel = |x: usize, y: usize| y * SIZE[0] as usize + x;
++                let quad = [texel(4, 2), texel(5, 2), texel(5, 1), texel(4, 1)];
++                let values = run(&device, (&gather, t, &nearest), &between)[0];
++                for (k, &i) in quad.iter().enumerate() {
++                    let off = (f64::from(values[k]) - want[i][1]).abs();
++                    assert!(
++                        off <= STEP,
++                        "{name}: {pf:?} in {own:?}: gather {k}: {values:?}"
++                    );
++                }
++            }
++            drop((twin, texture));
++        }
++        // The bound BGR slot averages black and white in linear light (0.5).
++        // The BGRA slot applies the transfer to the mean code (0.214).
++        for (pf, _) in TWINS {
++            let mut d = TextureDescriptor::new(TextureType::Type2D, pf, 2, 1);
++            d.usage = TextureUsage::SHADER_READ;
++            d.storage_mode = StorageMode::Shared;
++            let texture = made(name, &device, &d, Some(3));
++            let two = [[384, 384, 384, 894], [894, 894, 894, 894]];
++            put(name, &texture, [2, 1], 0, &texels(pf, &two));
++            let v = run(&device, (&sample, &texture, &linear), &[point(0.5, 0.5)])[0];
++            let want = if wide(pf) { decoded(pf, 639) } else { 0.5 };
++            let off = (f64::from(v[0]) - want).abs();
++            assert!(
++                off < 2e-3,
++                "{name}: {pf:?}: half way between black and white {v:?}"
++            );
++        }
++        println!(
++            "{name}: the sRGB twins read, sampled and gathered within 2^-13 of Metal's values"
++        );
++    });
++}
++
++/// What a blend clamps its source and its destination to at `pf`
++/// (`lower::stage_io::extended_unorm_color`); its result goes to the codes' own ends, as Metal's.
++fn blend_clamp(pf: PixelFormat, v: [f64; 4]) -> [f64; 4] {
++    let codes = match pf {
++        PixelFormat::BGRA10XRSRGB => pf,
++        _ => PixelFormat::BGRA10XR,
++    };
++    let (lo, hi) = (decoded(codes, 0), decoded(codes, 1022));
++    [
++        v[0].clamp(lo, hi),
++        v[1].clamp(lo, hi),
++        v[2].clamp(lo, hi),
++        v[3].clamp(0.0, 1.0),
++    ]
++}
++
++/// The factor's value per channel, of source `s` and destination `d`.
++fn weight(f: F, s: [f64; 4], d: [f64; 4]) -> [f64; 4] {
++    match f {
++        F::Zero => [0.0; 4],
++        F::One => [1.0; 4],
++        F::SourceAlpha => [s[3]; 4],
++        F::OneMinusSourceAlpha => [1.0 - s[3]; 4],
++        F::DestinationColor => d,
++        other => panic!("no weight of {other:?}"),
++    }
++}
++
++/// One target's draws: the pass over it, the values the fragment writes.
++struct Drawn<'a> {
++    name: &'a str,
++    device: &'a Device,
++    size: [u32; 2],
++}
++
++impl Drawn<'_> {
++    fn state(
++        &self,
++        library: &Library,
++        pf: PixelFormat,
++        factors: Option<[F; 2]>,
++        mask: ColorWriteMask,
++    ) -> RenderPipelineState {
++        let function = |name| {
++            StageSource::Function(FunctionDescriptor::new(
++                library.function(name).expect("the function"),
++            ))
++        };
++        let mut d = RenderPipelineDescriptor::new(function("rt6_fill_vertex"));
++        d.fragment = Some(function("rt6_fill_rgba32float"));
++        let mut a = ColorAttachmentDescriptor::new(pf);
++        a.write_mask = mask;
++        if let Some([source, destination]) = factors {
++            a.blending_enabled = true;
++            a.source_rgb_blend_factor = source;
++            a.source_alpha_blend_factor = source;
++            a.destination_rgb_blend_factor = destination;
++            a.destination_alpha_blend_factor = destination;
++        }
++        d.color_attachments[0] = Some(a);
++        let name = self.name;
++        let state = (self.device)
++            .new_render_pipeline_state(&d, crate::tests::no_constexpr_samplers)
++            .unwrap_or_else(|e| panic!("{name}: {pf:?} {factors:?}: {e}"));
++        (state.finish_pipeline()).unwrap_or_else(|e| panic!("{name}: {pf:?} {factors:?}: {e}"));
++        state
++    }
++
++    /// A pass over `target`, cleared where `clear` is given, of a draw of each of `draws`.
++    fn pass(
++        &self,
++        target: &Texture,
++        clear: Option<[f64; 4]>,
++        draws: &[(&RenderPipelineState, &[[f32; 4]])],
++    ) {
++        let name = self.name;
++        let mut buffers = Buffers::new(self.device);
++        let values: Vec<_> = (draws.iter())
++            .map(|(_, values)| {
++                let bytes: Vec<u8> = (values.iter().flatten())
++                    .flat_map(|v| v.to_le_bytes())
++                    .collect();
++                buffers.of(self.device, &bytes)
++            })
++            .collect();
++        let shape = [self.size[0].to_le_bytes(), 1u32.to_le_bytes()].concat();
++        let shape = buffers.of(self.device, &shape);
++        let mut p = RenderPassDescriptor::default();
++        let c = &mut p.color_attachments[0];
++        c.texture = Some(target.clone());
++        c.load_action = LoadAction::Load;
++        if let Some([r, g, b, a]) = clear {
++            c.load_action = LoadAction::Clear;
++            c.clear_color = ClearColor::new(r, g, b, a);
++        }
++        let queue = self.device.new_command_queue(2).expect("a queue");
++        let command_buffer = queue.command_buffer().expect("a command buffer");
++        let mut encoder = (command_buffer.render_command_encoder(&p))
++            .unwrap_or_else(|e| panic!("{name}: {:?}: {e}", target.descriptor().pixel_format));
++        let ok = |r: Result<(), Error>| r.unwrap_or_else(|e| panic!("{name}: {e}"));
++        for ((state, _), values) in draws.iter().zip(&values) {
++            ok(encoder.set_render_pipeline_state(state));
++            ok(encoder.set_fragment_buffer(Some(values), 0, 0));
++            ok(encoder.set_fragment_buffer(Some(&shape), 0, 1));
++            ok(encoder.draw_primitives(PrimitiveType::Triangle, 0, 3, 1, 0));
++        }
++        encoder.end_encoding();
++        finish(name, &command_buffer);
++    }
++}
++
++/// The values draws write: the codes' range and past it, both signs, alphas over `[0, 1]`.
++fn sources(n: usize, seed: usize) -> Vec<[f32; 4]> {
++    let codes = random_codes(2 * n + seed);
++    (codes[seed..seed + n].iter())
++        .map(|c| {
++            let v = |c: u32| c as f32 / 1023.0 * 2.8 - 1.0;
++            [v(c[0]), v(c[1]), v(c[2]), (c[3] - 384) as f32 / 510.0]
++        })
++        .collect()
++}
++
++fn target(name: &str, device: &Device, pf: PixelFormat, size: [u32; 2]) -> Texture {
++    let mut t = TextureDescriptor::new(TextureType::Type2D, pf, size[0], size[1]);
++    t.usage = TextureUsage::RENDER_TARGET | TextureUsage::PIXEL_FORMAT_VIEW;
++    t.storage_mode = StorageMode::Shared;
++    made(name, device, &t, None)
++}
++
++#[test]
++fn every_device_clears_and_writes_the_srgb_twins() {
++    let Some(library) = library_at(&engine_dir().join("rt6_samples.ll")) else {
++        return;
++    };
++    const SIZE: [u32; 2] = [32, 16];
++    let n = (SIZE[0] * SIZE[1]) as usize;
++    let mut values = sources(n, 0);
++    values[0] = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.5];
++    values[1] = [0.0, -0.0, 1.0, 1.0];
++    let clear = [0.25, -0.25, 1.4, 0.75];
++    // Metal rounds a `float` output to `half` before the store.
++    let half = |v: f32| f64::from(half_value(half_bits(v)));
++    each_device(Label::ExtendedRangeSrgbTargets, |name, _, device| {
++        let drawn = Drawn {
++            name,
++            device: &device,
++            size: SIZE,
++        };
++        for (pf, _) in TWINS {
++            let target = target(name, &device, pf, SIZE);
++            drawn.pass(&target, Some(clear), &[]);
++            let codes = codes_in(pf, &got(name, &target, SIZE, 0, 0));
++            let cleared = stored_codes(pf, clear.map(|v| half(v as f32)));
++            let (d, _) = apart(&codes, &vec![cleared; n]);
++            assert!(
++                d <= 1,
++                "{name}: {pf:?}: cleared to {:?} for {cleared:?}",
++                codes[0]
++            );
++            let cleared = codes;
++
++            let state = drawn.state(&library, pf, None, ColorWriteMask::ALL);
++            drawn.pass(&target, None, &[(&state, &values)]);
++            let bytes = got(name, &target, SIZE, 0, 0);
++            let codes = codes_in(pf, &bytes);
++            // The bits outside the codes are what Metal stores: zeros, or `BGR10_XR`'s ones.
++            assert_eq!(texels(pf, &codes), bytes, "{name}: {pf:?}: the unused bits");
++            let want: Vec<Codes> = (values.iter())
++                .map(|v| {
++                    let v = v.map(|v| if v.is_nan() { 0.0 } else { half(v) });
++                    stored_codes(pf, v)
++                })
++                .collect();
++            let (d, i) = apart(&codes, &want);
++            assert!(
++                d <= 1,
++                "{name}: {pf:?}: {:?} stored as {:?} for {:?}",
++                values[i],
++                codes[i],
++                want[i]
++            );
++
++            // Red alone over the clear.
++            drawn.pass(&target, Some(clear), &[]);
++            let state = drawn.state(&library, pf, None, ColorWriteMask::RED);
++            drawn.pass(&target, None, &[(&state, &values)]);
++            let codes = codes_in(pf, &got(name, &target, SIZE, 0, 0));
++            let masked: Vec<Codes> = (want.iter().zip(&cleared))
++                .map(|(w, c)| [w[0], c[1], c[2], c[3]])
++                .collect();
++            let (d, i) = apart(&codes, &masked);
++            assert!(
++                d <= 1,
++                "{name}: {pf:?}: red alone: {:?} for {:?}",
++                codes[i],
++                masked[i]
++            );
++        }
++        println!("{name}: the sRGB twins cleared and written within a code of Metal's");
++    });
++}
++
++#[test]
++fn every_device_blends_the_srgb_twins_in_linear_light() {
++    let Some(library) = library_at(&engine_dir().join("rt6_samples.ll")) else {
++        return;
++    };
++    const SIZE: [u32; 2] = [32, 16];
++    let n = (SIZE[0] * SIZE[1]) as usize;
++    let first = random_codes(n);
++    let blends = [
++        ("premultiplied over", [F::One, F::OneMinusSourceAlpha]),
++        ("alpha over", [F::SourceAlpha, F::OneMinusSourceAlpha]),
++        ("add", [F::One, F::One]),
++        ("multiply", [F::DestinationColor, F::Zero]),
++    ];
++    each_device(Label::ExtendedRangeSrgbBlends, |name, _, device| {
++        let _textures = (device.grant_indices(IndexClass::Texture, 1, 1))
++            .unwrap_or_else(|e| panic!("{name}: {e}"));
++        let core = device.core();
++        let drawn = Drawn {
++            name,
++            device: &device,
++            size: SIZE,
++        };
++        for (pf, linear) in TWINS {
++            let texture = target(name, &device, pf, SIZE);
++            let twin = (texture.new_texture_view(linear, TextureType::Type2D, 0..1, 0..1, Some(1)))
++                .unwrap_or_else(|e| panic!("{name}: a {linear:?} view: {e}"));
++            // The fragment function blends over its own read of the attachment.
++            let reads = core.render_pass_inputs || core.tile_image_color_read;
++            for (what, factors) in blends {
++                for (seen, target) in [(pf, &texture), (linear, &twin)] {
++                    if !reads && (seen == pf || factors[0] == F::DestinationColor) {
++                        println!("{name}: {seen:?} {what}: no read of the attachment in place");
++                        continue;
++                    }
++                    put(name, &texture, SIZE, 0, &texels(pf, &first));
++                    let state = drawn.state(&library, seen, Some(factors), ColorWriteMask::ALL);
++                    let mut draws = [sources(n, 1), sources(n, 2)];
++                    if seen == linear {
++                        // Colours of `[0, 1]`, premultiplied: Vulkan's own blend of the codes
++                        // clamps the source term of others (`ExtendedRangeBlendWindow`).
++                        for v in draws.iter_mut().flatten() {
++                            let a = v[3];
++                            (0..3).for_each(|k| v[k] = v[k].abs().min(1.0) * a);
++                        }
++                    }
++                    drawn.pass(target, None, &[(&state, &draws[0]), (&state, &draws[1])]);
++                    // The model holds the attachment as codes between the draws, as it is.
++                    let mut want = first.clone();
++                    for values in &draws {
++                        for (codes, v) in want.iter_mut().zip(values) {
++                            let s = v.map(|v| f64::from(half_value(half_bits(v))));
++                            let s = blend_clamp(seen, s);
++                            let d = blend_clamp(seen, value_of(seen, *codes));
++                            let [ws, wd] = factors.map(|f| weight(f, s, d));
++                            let v = std::array::from_fn(|k| s[k] * ws[k] + d[k] * wd[k]);
++                            *codes = stored_codes(seen, v);
++                        }
++                    }
++                    let codes = codes_in(pf, &got(name, &texture, SIZE, 0, 0));
++                    let (d, _) = apart(&codes, &want);
++                    println!("{name}: {seen:?} in {pf:?}, {what}: within {d} codes");
++                    for (i, (codes, want)) in codes.iter().zip(&want).enumerate() {
++                        let (v, w) = (value_of(seen, *codes), value_of(seen, *want));
++                        let near = (0..4)
++                            .all(|k| codes[k].abs_diff(want[k]) <= 2 || (v[k] - w[k]).abs() <= TOP);
++                        assert!(
++                            near,
++                            "{name}: {seen:?} in {pf:?}, {what}: {codes:?} for {want:?} over {:?}",
++                            first[i]
++                        );
++                    }
++                }
++            }
++            drop((twin, texture));
++        }
++    });
++}
++
++#[test]
++fn every_device_refuses_to_resolve_the_srgb_twins() {
++    each_device(Label::ExtendedRangeSrgbResolves, |name, _, device| {
++        for (pf, linear) in TWINS {
++            for (format, resolves) in [(pf, false), (linear, true)] {
++                let mut d = TextureDescriptor::new(TextureType::Type2DMultisample, format, 4, 4);
++                d.sample_count = 4;
++                d.usage = TextureUsage::RENDER_TARGET;
++                d.storage_mode = StorageMode::Private;
++                let samples = made(name, &device, &d, None);
++                let into = target(name, &device, format, [4, 4]);
++                let mut p = RenderPassDescriptor::default();
++                let c = &mut p.color_attachments[0];
++                c.texture = Some(samples);
++                c.load_action = LoadAction::Clear;
++                c.store_action = StoreAction::MultisampleResolve;
++                c.resolve_texture = Some(into);
++                let queue = device.new_command_queue(1).expect("a queue");
++                let command_buffer = queue.command_buffer().expect("a command buffer");
++                let encoder = command_buffer.render_command_encoder(&p).map(|_| ());
++                let refused = matches!(
++                    &encoder,
++                    Err(Error::Unsupported(Gap::RenderPass {
++                        kind: RenderPassKind::Resolve,
++                        ..
++                    }))
++                );
++                assert_eq!(refused, !resolves, "{name}: {format:?}: {encoder:?}");
++                assert_eq!(encoder.is_ok(), resolves, "{name}: {format:?}: {encoder:?}");
++            }
++        }
++        println!("{name}: a resolve of an sRGB twin is refused, of its linear format made");
++    });
++}
++
++/// The level of `to` texels Metal makes of `level`, `from` texels, in `f64`: the linear filter at
++/// the new texel's centre, its position rounded to a 256th of a texel.
++fn filtered(pf: PixelFormat, level: &[Codes], from: [u32; 2], to: [u32; 2]) -> Vec<Codes> {
++    let taps = |i: u32, from: u32, to: u32| {
++        let at = (f64::from(i) + 0.5) * f64::from(from) / f64::from(to) - 0.5;
++        let at = (at * 256.0 + 0.5).floor() / 256.0;
++        let low = at.floor() as u32;
++        ([low, (low + 1).min(from - 1)], at - at.floor())
++    };
++    let mut out = Vec::new();
++    for y in 0..to[1] {
++        let (ys, down) = taps(y, from[1], to[1]);
++        for x in 0..to[0] {
++            let (xs, along) = taps(x, from[0], to[0]);
++            let mut v = [0.0; 4];
++            for (y, wy) in [(ys[0], 1.0 - down), (ys[1], down)] {
++                for (x, wx) in [(xs[0], 1.0 - along), (xs[1], along)] {
++                    let texel = value_of(pf, level[(y * from[0] + x) as usize]);
++                    (0..4).for_each(|k| v[k] += wx * wy * texel[k]);
++                }
++            }
++            out.push(stored_codes(pf, v));
++        }
++    }
++    out
++}
++
++#[test]
++fn every_device_makes_extended_range_mipmaps_of_the_values() {
++    let extent = |size: [u32; 2], level: u32| size.map(|e| (e >> level).max(1));
++    each_device(Label::ExtendedRangeMipmaps, |name, _, device| {
++        for pf in TWINS.into_iter().flat_map(|(s, l)| [s, l]) {
++            for (size, slices, storage) in [
++                ([136u32, 352], 1u32, StorageMode::Private),
++                ([33, 7], 3, StorageMode::Shared),
++            ] {
++                let levels = 32 - size[0].max(size[1]).leading_zeros();
++                let what = format!("{name}: {pf:?} {size:?} in {slices} slices");
++                let kind = match slices {
++                    1 => TextureType::Type2D,
++                    _ => TextureType::Type2DArray,
++                };
++                let mut d = TextureDescriptor::new(kind, pf, size[0], size[1]);
++                d.mipmap_level_count = levels;
++                d.array_length = slices;
++                d.usage = TextureUsage::SHADER_READ | TextureUsage::RENDER_TARGET;
++                d.storage_mode = storage;
++                let texture = made(&what, &device, &d, None);
++                let n = (size[0] * size[1]) as usize;
++                let first = random_codes(n * slices as usize);
++                let mut buffers = Buffers::sized(&device, 1 << 21);
++                let bytes = texels(pf, &first);
++                let from = buffers.of(&device, &bytes);
++                let queue = device.new_command_queue(1).expect("a queue");
++                let command_buffer = queue.command_buffer().expect("a command buffer");
++                let mut blit = command_buffer.blit_command_encoder().expect("an encoder");
++                let row = u64::from(size[0]) * unit(pf) as u64;
++                let image = row * u64::from(size[1]);
++                for slice in 0..slices {
++                    let layout = BufferLayout {
++                        offset: image * u64::from(slice),
++                        bytes_per_row: row,
++                        bytes_per_image: image,
++                    };
++                    let place = TexturePlace {
++                        slice,
++                        ..TexturePlace::default()
++                    };
++                    let size = [size[0], size[1], 1];
++                    (blit.copy_from_buffer(&from, layout, size, &texture, place))
++                        .unwrap_or_else(|e| panic!("{what}: {e}"));
++                }
++                (blit.generate_mipmaps(&texture)).unwrap_or_else(|e| panic!("{what}: {e}"));
++                // Every level of every slice back out, one after another.
++                let mut out = Vec::new();
++                for slice in 0..slices {
++                    for level in 0..levels {
++                        let [w, h] = extent(size, level);
++                        let row = u64::from(w) * unit(pf) as u64;
++                        let to = buffers.of(&device, &vec![0; (row * u64::from(h)) as usize]);
++                        let layout = BufferLayout {
++                            offset: 0,
++                            bytes_per_row: row,
++                            bytes_per_image: 0,
++                        };
++                        let place = TexturePlace {
++                            slice,
++                            level,
++                            ..TexturePlace::default()
++                        };
++                        (blit.copy_from_texture_to_buffer(&texture, place, [w, h, 1], &to, layout))
++                            .unwrap_or_else(|e| panic!("{what}: {e}"));
++                        out.push((slice, level, [w, h], to));
++                    }
++                }
++                blit.end_encoding();
++                finish(name, &command_buffer);
++                let mut above: Vec<Codes> = Vec::new();
++                let mut most = 0;
++                for (slice, level, [w, h], to) in &out {
++                    let len = (w * h) as usize * unit(pf);
++                    let contents = to.contents().expect("a Shared buffer");
++                    // SAFETY: the buffer holds the bytes, and its command buffer completed.
++                    let bytes =
++                        unsafe { std::slice::from_raw_parts(contents.as_ptr().cast::<u8>(), len) };
++                    let codes = codes_in(pf, bytes);
++                    assert_eq!(texels(pf, &codes), bytes, "{what}: the unused bits");
++                    if *level == 0 {
++                        let own = texels(pf, &first[n * *slice as usize..][..n]);
++                        assert!(bytes == own, "{what}: the first level");
++                    } else {
++                        let want = filtered(pf, &above, extent(size, level - 1), [*w, *h]);
++                        let (d, i) = apart(&codes, &want);
++                        assert!(
++                            d <= 1,
++                            "{what}: slice {slice} level {level} texel {i}: {:?} for {:?}",
++                            codes[i],
++                            want[i]
++                        );
++                        most = most.max(d);
++                    }
++                    above = codes;
++                }
++                println!("{what}: every level within {most} codes of the values' linear filter");
++            }
++        }
++    });
++}
+diff --git a/crates/metal2vulkan-runtime/src/tests/labels.rs b/crates/metal2vulkan-runtime/src/tests/labels.rs
+index 77fce54c633f3e6fa82041d7ec20fc75bf3d02cc..35f6f7f2234689fbc42955302ab47a8d1dc7d8a3 100644
+--- a/crates/metal2vulkan-runtime/src/tests/labels.rs
++++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
+@@ -544,6 +544,11 @@ labels! {
+     ExtendedRangeBgraSamplesInput = "extended_range_bgra_samples_input",
+     ExtendedRangeKernels = "extended_range_kernels",
+     ExtendedRangePrivate = "extended_range_private",
++    ExtendedRangeMipmaps = "extended_range_mipmaps",
++    ExtendedRangeSrgbBlends = "extended_range_srgb_blends",
++    ExtendedRangeSrgbKernels = "extended_range_srgb_kernels",
++    ExtendedRangeSrgbResolves = "extended_range_srgb_resolves",
++    ExtendedRangeSrgbTargets = "extended_range_srgb_targets",
+     ExtendedRangeShaderBlendMsaa = "extended_range_shader_blend_msaa",
+     ExtendedRangeSourceColorBlend = "extended_range_source_color_blend",
+     ExtendedRangeSourceColorFunction = "extended_range_source_color_function",
+diff --git a/crates/metal2vulkan-runtime/src/tests/mod.rs b/crates/metal2vulkan-runtime/src/tests/mod.rs
+index f0dda1308830912d1d13637e4db69935af0d97a3..33c6afe1131ac4f3900603930e3e4a77b4db777a 100644
+--- a/crates/metal2vulkan-runtime/src/tests/mod.rs
++++ b/crates/metal2vulkan-runtime/src/tests/mod.rs
+@@ -71,6 +71,8 @@ pub(crate) mod exported_overs;
+ mod extended_contents;
+ mod extended_range;
+ #[cfg(any(m2v_gpu, m2v_cpu_icd))]
++mod extended_range_srgb;
++#[cfg(any(m2v_gpu, m2v_cpu_icd))]
+ mod failed_records;
+ #[cfg(any(m2v_gpu, m2v_cpu_icd))]
+ mod failed_submits;
+diff --git a/crates/metal2vulkan-runtime/src/tests/pass_barriers.rs b/crates/metal2vulkan-runtime/src/tests/pass_barriers.rs
+index 7c767d869168eb10d09da6c4f42e515ff9245d61..fbd838fa8c959e207f226146c01fbae8732d190f 100644
+--- a/crates/metal2vulkan-runtime/src/tests/pass_barriers.rs
++++ b/crates/metal2vulkan-runtime/src/tests/pass_barriers.rs
+@@ -111,6 +111,7 @@ const WRITES: &[(&str, &str, Ordered)] = &[
+     ("blit.rs", "record_buffer_copies", Ordered::Closed),
+     ("blit.rs", "write_commands", Ordered::Closed),
+     ("blit.rs", "generate_mipmaps", Ordered::Closed),
++    ("mips.rs", "generate_extended_mipmaps", Ordered::Closed),
+     ("blit.rs", "read_back_range", Ordered::Closed),
+     ("samples.rs", "sample_copy", Ordered::Taken),
+     // A run of fills: the blit encoder notes it as it opens and closes it with its barrier.
+diff --git a/crates/metal2vulkan-runtime/src/tests/two_plane_targets.rs b/crates/metal2vulkan-runtime/src/tests/two_plane_targets.rs
+index 8b3dd484c7e51f2c298bf455a59fa80a762e2072..cc39523dc7907a0a2b051f7ea1f8a1fba40a43d0 100644
+--- a/crates/metal2vulkan-runtime/src/tests/two_plane_targets.rs
++++ b/crates/metal2vulkan-runtime/src/tests/two_plane_targets.rs
+@@ -568,18 +568,15 @@ mod on_device {
+         });
+     }
+ 
+-    /// No texture or view of `RGB10A8_2P_XR10_sRGB` (551) or `BGRA10_XR_sRGB` (553) is made, so
+-    /// no texture's word names either: each is held raw, which the runtime makes no texture of,
+-    /// and the translator's extended-range test reads the formats from 550 to 555 as one range
+-    /// (`lower::texture::extended_unorm`), which those two lie inside. Nor is a view of either
+-    /// made of the format it is the `_sRGB` twin of.
++    /// No texture or view of `RGB10A8_2P_XR10_sRGB` (551) is made, so no texture's word names it:
++    /// it is held raw, which the runtime makes no texture of, and the translator's extended-range
++    /// test reads the formats from 550 to 555 as one range (`lower::texture::extended_unorm`),
++    /// which it lies inside. Nor is a view of it made of the format it is the `_sRGB` twin of. The
++    /// other two twins are made (`tests::extended_range`).
+     #[test]
+-    fn every_device_makes_no_texture_or_view_of_the_extended_range_srgb_formats_inside_the_range() {
++    fn every_device_makes_no_texture_or_view_of_the_two_plane_srgb_format() {
+         use crate::Gap;
+-        let twins = [
+-            (TWO, PixelFormat::RGB10A82PXR10SRGB),
+-            (PixelFormat::BGRA10XR, PixelFormat::BGRA10XRSRGB),
+-        ];
++        let twins = [(TWO, PixelFormat::RGB10A82PXR10SRGB)];
+         each_device(Label::ExtendedRangeSrgbTwins, |name, _, device| {
+             for (own, srgb) in twins {
+                 let mut d = TextureDescriptor::new(TextureType::Type2D, srgb, SIDE, SIDE);
+@@ -601,7 +598,7 @@ mod on_device {
+                     "{name}: a {srgb:?} view of {own:?}: made {view:?}"
+                 );
+             }
+-            println!("{name}: no texture or view of RGB10A8_2P_XR10_sRGB or BGRA10_XR_sRGB");
++            println!("{name}: no texture or view of RGB10A8_2P_XR10_sRGB");
+         });
+     }
+ 
+diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
+index f6c94f03b1ed60852a98a633f1946c3196e11790..a58835b766829ac17f909a8172ec72a77f4ecde1 100644
+--- a/crates/metal2vulkan-runtime/src/texture.rs
++++ b/crates/metal2vulkan-runtime/src/texture.rs
+@@ -8530,7 +8530,7 @@ impl TextureInner {
+     /// or a handle, which only a function lowered for one decodes
+     /// (`LoweringInputs::xr_srgb_slots`, `LoweringInputs::xr_srgb_handles`).
+     fn holds_xr_srgb(&self) -> bool {
+-        self.descriptor.pixel_format == PixelFormat::BGR10XRSRGB
++        formats::extended_unorm_srgb(self.descriptor.pixel_format)
+             && self.index.is_some()
+             && self.image_of().is_some()
+             && self.read()
+@@ -8545,7 +8545,7 @@ impl TextureInner {
+     fn holds_codes(&self) -> bool {
+         self.emulation == FormatEmulation::ExtendedRangeUnorm
+             && !self.two_plane
+-            && self.descriptor.pixel_format != PixelFormat::BGR10XRSRGB
++            && !formats::extended_unorm_srgb(self.descriptor.pixel_format)
+             && self.index.is_some()
+             && self.image_of().is_some()
+             && self.read()
+@@ -8580,7 +8580,7 @@ impl TextureInner {
+             return None;
+         }
+         Some(match self.descriptor.pixel_format {
+-            PixelFormat::BGR10XRSRGB => Gauge::XrSrgbTextures,
++            PixelFormat::BGR10XRSRGB | PixelFormat::BGRA10XRSRGB => Gauge::XrSrgbTextures,
+             format if formats::second_plane(format).is_some() => Gauge::TwoPlaneTextures,
+             _ => Gauge::CodedTextures,
+         })
+diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
+index c8327487e0f1349a4461cc9de66e4389e99da1ef..fcf5830c11a71a9e6e5f3e8b1c88ac7af063e0ad 100644
+--- a/crates/metal2vulkan/src/cache/mod.rs
++++ b/crates/metal2vulkan/src/cache/mod.rs
+@@ -60,7 +60,7 @@ mod tests;
+ /// unchanged version, and its bless records the version. Independent of the crate's version and of
+ /// [`ARTIFACT_FORMAT_VERSION`]. The commit that bumps it says what changed; this comment keeps no
+ /// history.
+-pub const SEMANTICS_VERSION: u32 = 2533;
++pub const SEMANTICS_VERSION: u32 = 2534;
+ 
+ /// The byte-layout version of encoded artifacts (`CompiledFunction::to_bytes` and the
+ /// [`PipelineArtifact`] encodings). Every encoded artifact carries it, and a decode under another
+@@ -93,7 +93,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 648;
+ /// changes no behaviour, and then updates that hash alone with the commit saying why, or changes
+ /// behaviour and also bumps this version. The commit that bumps it says what changed; this comment
+ /// keeps no history.
+-pub const RUNTIME_VERSION: u32 = 2718;
++pub const RUNTIME_VERSION: u32 = 2719;
+ 
+ /// Writes a digest as lowercase hex.
+ pub(crate) fn write_hex(f: &mut fmt::Formatter<'_>, name: &str, hash: &Hash256) -> fmt::Result {
+diff --git a/crates/metal2vulkan/src/lower/access/handle.rs b/crates/metal2vulkan/src/lower/access/handle.rs
+index b31a0b495a0a0f1d1c8c7f4633912e690696d72d..5081c5beebe3b01ff782cbb0dcc6d66cd7cfef34 100644
+--- a/crates/metal2vulkan/src/lower/access/handle.rs
++++ b/crates/metal2vulkan/src/lower/access/handle.rs
+@@ -1334,7 +1334,7 @@ fn emit_identity_handle(
+             let format = fb.binary(BinOp::ShiftRightLogical, word, shift)?;
+             let marks = crate::lower::texture::extended_unorm::handle_marks(
+                 fb,
+-                format,
++                word,
+                 cx.plan.families.access.heap_xr_srgb,
+             )?;
+             let h = fb.binary(BinOp::BitwiseOr, h, marks)?;
+diff --git a/crates/metal2vulkan/src/lower/fragment/color.rs b/crates/metal2vulkan/src/lower/fragment/color.rs
+index 3ecbfa3d6ff021a16e59070fd94bc3e7a95f6c2e..6dd981a2326d76740346937dcd69cbf66298b812 100644
+--- a/crates/metal2vulkan/src/lower/fragment/color.rs
++++ b/crates/metal2vulkan/src/lower/fragment/color.rs
+@@ -338,7 +338,7 @@ fn extended_unorm_read(
+     let planes = crate::metal::format::second_plane(e.pixel_format).is_some();
+     let plane = planes && form.lanes == 4 && reads_alpha_lane(cx, b.param);
+     let plane = plane.then(|| alpha_read(cx, color, e)).transpose()?;
+-    if e.pixel_format == crate::metal::PixelFormat::BGR10XRSRGB {
++    if crate::metal::format::extended_unorm_srgb(e.pixel_format) {
+         cx.precision.insert(PrecisionNote::DevicePackConversion);
+     }
+     cx.precision.insert(PrecisionNote::ExtendedRangeFetch);
+diff --git a/crates/metal2vulkan/src/lower/stage_io/extended_unorm_color.rs b/crates/metal2vulkan/src/lower/stage_io/extended_unorm_color.rs
+index df9e70d9f0d6d1df42999b80cf1f6b181e119ed8..e38d3fc854af28dd304d91a38359fb5e1f32a9cf 100644
+--- a/crates/metal2vulkan/src/lower/stage_io/extended_unorm_color.rs
++++ b/crates/metal2vulkan/src/lower/stage_io/extended_unorm_color.rs
+@@ -124,7 +124,7 @@ pub(super) fn plan(
+             let planned = match blend {
+                 ShaderBlend::Source => Blend::Source,
+                 ShaderBlend::Fetch => {
+-                    if e.pixel_format != PixelFormat::BGR10XRSRGB {
++                    if !crate::metal::format::extended_unorm_srgb(e.pixel_format) {
+                         blend_read(cx, color, e.pixel_format)?;
+                     }
+                     let plane =
+@@ -277,14 +277,14 @@ pub(super) fn encode(
+     f: Form,
+     x: Value,
+ ) -> BResult<Value> {
+-    let four = e.pixel_format == PixelFormat::BGRA10XR;
++    let four = crate::metal::format::extended_unorm_sixteen(e.pixel_format);
+     let (scale, max, offset) = extended_unorm_field(four);
+     // The code's maximum: 1023, or a 16-bit field's 65535 over the 64 its six low bits count.
+     let m = f64::from(max) / f64::from(scale);
+     let codes_form = ExtendedRange::of_codes(e.pixel_format).unwrap_or(PLANE_CODES);
+     let v = super::extended_color::held(fb, codes_form, f, x)?;
+     let v = match e.blend {
+-        Some(_) => clamped(cx, fb, v)?,
++        Some(_) => clamped(cx, fb, e.pixel_format, v)?,
+         None => v,
+     };
+     if e.blend.is_some_and(|b| plane_multiply(e.pixel_format, &b)) {
+@@ -422,16 +422,18 @@ pub(super) fn plane_value(
+ fn clamped(
+     cx: &mut crate::lower::emit::EmitCx<'_>,
+     fb: &mut FunctionBuilder<'_>,
++    format: PixelFormat,
+     v: Value,
+ ) -> BResult<Value> {
+-    // The values of codes 0 and 1022 as the linear codes read them, `(c - 384) / 510`, for every
+-    // form here: `BGR10_XR_sRGB`'s source is a linear-light value, which Metal's blend clamps to
+-    // these before the sRGB encode (code 947 at the top), not to the decodes of its own codes 0
+-    // and 1022 (the Apple M3 Max's `xr-blend-bgr10xr-srgb-one-zero`: every channel past 1.2510
+-    // stores code 947, and a NaN code 0).
++    // The BGRA sRGB attachment clamps to its own decoded codes (the M6 two-draw
++    // blend tests). The BGR sRGB attachment uses the linear bounds, so that the
++    // upper end of its source stores code 947 after encoding.
++    let codes = ExtendedRange::Bgra10 {
++        srgb: format == PixelFormat::BGRA10XRSRGB,
++    };
+     let (Some(low), Some(high)) = (
+-        PLANE_CODES.read_value(0, false),
+-        PLANE_CODES.read_value(1022, false),
++        codes.read_value(0, false),
++        codes.read_value(1022, false),
+     ) else {
+         return Err(cx.fail("an extended UNORM blend without XR color codes"));
+     };
+diff --git a/crates/metal2vulkan/src/lower/texture/extended_unorm.rs b/crates/metal2vulkan/src/lower/texture/extended_unorm.rs
+index 51badaa42bbcef8251b0050ebda06c3a539c99b8..77887db6522b7023692622856dc139d7188254d4 100644
+--- a/crates/metal2vulkan/src/lower/texture/extended_unorm.rs
++++ b/crates/metal2vulkan/src/lower/texture/extended_unorm.rs
+@@ -109,9 +109,9 @@ const _: () = assert!(
+ const FIRST: u32 = 550;
+ 
+ /// The raw values from [`FIRST`] a word's format may be past it and be held so, one range test.
+-/// The values between, `RGB10A8_2P_XR10_sRGB` (551) and `BGRA10_XR_sRGB` (553), are never held
+-/// so, and no word names them: each is held raw (`FormatEmulation::ExtendedRange`), and the
+-/// runtime makes no texture or view of a format held raw so. `BGR10_XR_sRGB` (555), past the
++/// No word names `RGB10A8_2P_XR10_sRGB` (551), held raw. A site that can name
++/// `BGRA10_XR_sRGB` (553) is lowered for the transfer, as is one naming
++/// `BGR10_XR_sRGB` (555), past the
+ /// range, is held as `BGR10_XR`'s codes: a site lowered for it tests one value more ([`SRGB`]).
+ const SPAN: u32 = 4;
+ 
+@@ -207,6 +207,8 @@ pub(crate) struct Routine {
+ /// The channel flags and constants made in the decode routine.
+ #[derive(Clone, Debug)]
+ struct Decode {
++    /// Alpha is linear in both twins, including gathers and swizzled reads.
++    alpha: SValue,
+     /// Each lane the decode maps (`bool`s): a channel's code (module docs) of a texture whose
+     /// word names a format of this module.
+     mapped: SValue,
+@@ -358,10 +360,11 @@ fn named(fb: &mut FunctionBuilder<'_>, format: SValue, srgb: bool) -> BResult<Na
+ /// `LoweringInputs::xr_srgb_handles` (`srgb`), [`HANDLE_SRGB`] for `BGR10_XR_sRGB`.
+ pub(crate) fn handle_marks(
+     fb: &mut FunctionBuilder<'_>,
+-    format: SValue,
++    word: SValue,
+     srgb: bool,
+ ) -> BResult<SValue> {
+     let u = u32_ty(fb)?;
++    let format = slot_format(fb, word)?;
+     let Named {
+         named,
+         planes,
+@@ -378,8 +381,19 @@ pub(crate) fn handle_marks(
+     let marks = fb.select(planes, both, marks)?;
+     match srgb {
+         Some(srgb) => {
++            // Bit 28 marks either sRGB image. Preserve the actual missing-alpha flag
++            // in bit 31 for the 10-bit fields. A texel buffer keeps its word intact.
++            let mask = TextureWord::PIXEL_FORMAT | TextureWord::TEXEL_BUFFER_LAYOUT;
++            let mask = scalar(fb, u, u64::from(mask))?;
++            let own = fb.binary(BinOp::BitwiseAnd, word, mask)?;
++            let code = PixelFormat::BGRA10XRSRGB.as_raw() << TextureWord::PIXEL_FORMAT_SHIFT;
++            let code = scalar(fb, u, u64::from(code))?;
++            let wide = fb.binary(BinOp::IEqual, own, code)?;
+             let all = scalar(fb, u, u64::from(HANDLE_SRGB))?;
+-            fb.select(srgb, all, marks)
++            let marks = fb.select(wide, all, marks)?;
++            let ten = HANDLE_SRGB | crate::memory::handles::HANDLE_ALPHA_ONE;
++            let ten = scalar(fb, u, u64::from(ten))?;
++            fb.select(srgb, ten, marks)
+         }
+         None => Ok(marks),
+     }
+@@ -410,7 +424,10 @@ fn slot_test(fb: &mut FunctionBuilder<'_>, w: SValue, srgb: bool) -> BResult<Tes
+     let planes = fb.binary(BinOp::IEqual, format, first)?;
+     let srgb = if srgb {
+         let last = scalar(fb, u, u64::from(FIRST + SRGB))?;
+-        Some(fb.binary(BinOp::IEqual, format, last)?)
++        let wide = scalar(fb, u, u64::from(PixelFormat::BGRA10XRSRGB.as_raw()))?;
++        let wide = fb.binary(BinOp::IEqual, format, wide)?;
++        let ten = fb.binary(BinOp::IEqual, format, last)?;
++        Some(fb.binary(BinOp::LogicalOr, wide, ten)?)
+     } else {
+         None
+     };
+@@ -448,6 +465,20 @@ fn heap_test(fb: &mut FunctionBuilder<'_>, h: SValue, srgb: bool) -> BResult<Tes
+     };
+     let shift = scalar(fb, u, u64::from(super::HANDLE_WORD_SHIFT))?;
+     let bits = fb.binary(BinOp::ShiftRightLogical, h, shift)?;
++    let bits = if let Some(twin) = srgb {
++        let flag = TextureWord::OUT_OF_BOUNDS_ALPHA_ONE;
++        let keep = scalar(fb, u, u64::from(!flag))?;
++        let clear = fb.binary(BinOp::BitwiseAnd, bits, keep)?;
++        let shift = crate::memory::handles::HANDLE_ALPHA_ONE.trailing_zeros() - flag.trailing_zeros();
++        let shift = scalar(fb, u, u64::from(shift))?;
++        let real = fb.binary(BinOp::ShiftRightLogical, h, shift)?;
++        let flag = scalar(fb, u, u64::from(flag))?;
++        let real = fb.binary(BinOp::BitwiseAnd, real, flag)?;
++        let restored = fb.binary(BinOp::BitwiseOr, clear, real)?;
++        fb.select(twin, restored, bits)?
++    } else {
++        bits
++    };
+     Ok(Tested { bits, planes, srgb })
+ }
+ 
+@@ -556,7 +587,10 @@ fn define(cx: &mut EmitCx<'_>, mb: &mut ModuleBuilder, r: Routine) -> BResult<Fu
+     let k = decode(&mut fb, marks, (r.lanes, r.source), r.width)?;
+     let v = mapped(&mut fb, &k, x)?;
+     let v = match (k.srgb, r.srgb) {
+-        (Some(srgb), Some(half)) => transfer(cx, &mut fb, (r.width, half), srgb, v)?,
++        (Some(srgb), Some(half)) => {
++            let rgb = transfer(cx, &mut fb, (r.width, half), srgb, v)?;
++            fb.select(k.alpha, v, rgb)?
++        }
+         _ => v,
+     };
+     let v = match ok {
+@@ -827,6 +861,7 @@ fn decode(
+     let low = fb.select(alpha, lo, below)?;
+     let high = fb.select(alpha, hi, above)?;
+     Ok(Decode {
++        alpha,
+         mapped,
+         scale,
+         low,
+@@ -961,6 +996,8 @@ pub(crate) enum Fields {
+     TenSrgb,
+     /// `BGRA10_XR`'s 16-bit fields, each code in its top 10 bits.
+     Sixteen,
++    /// BGRA10_XR_sRGB uses the same fields, with linear alpha.
++    SixteenSrgb,
+ }
+ 
+ impl Fields {
+@@ -972,6 +1009,7 @@ impl Fields {
+         }
+         Some(match pf {
+             PixelFormat::BGRA10XR => Fields::Sixteen,
++            PixelFormat::BGRA10XRSRGB => Fields::SixteenSrgb,
+             PixelFormat::BGR10XRSRGB => Fields::TenSrgb,
+             _ => Fields::Ten,
+         })
+@@ -987,7 +1025,7 @@ impl Fields {
+     fn alpha(self) -> (f32, f32) {
+         match self {
+             Fields::Ten | Fields::TenSrgb => (510.0, 510.0),
+-            Fields::Sixteen => (0.0, 510.0),
++            Fields::Sixteen | Fields::SixteenSrgb => (0.0, 510.0),
+         }
+     }
+ }
+@@ -1021,19 +1059,21 @@ pub(crate) fn fetched(fb: &mut FunctionBuilder<'_>, fields: Fields, x: SValue) -
+     let n = fb.glsl(GlslOp::FClamp, &[n, low, high])?;
+     let step = splat_f32(fb, 4, FETCH_STEP)?;
+     let v = fb.binary(BinOp::FMul, n, step)?;
+-    let v = if fields == Fields::TenSrgb {
++    let v = if matches!(fields, Fields::TenSrgb | Fields::SixteenSrgb) {
+         let form = Form {
+             held: Held::Float(FloatFmt::F32),
+             lanes: 4,
+         };
+         let rgb = signed_srgb_decode(fb, form, v)?;
+-        // Metal's tile holds the decoded colour clamped to the linear-light values of codes 0 and
+-        // 1022, a linear attachment's bounds: code 1022 decodes to 1.6689, which the tile holds
+-        // as 1.2510 (the Apple M3 Max's `xr-blend-bgr10xr-srgb-add` and `-premul`, whose
+-        // destination term is the tile's value).
+-        let low = splat_f32(fb, 4, lo * FETCH_STEP)?;
+-        let high = splat_f32(fb, 4, hi * FETCH_STEP)?;
+-        let rgb = fb.glsl(GlslOp::FClamp, &[rgb, low, high])?;
++        // The BGRA twin uses the decoded range of codes 0 to 1022, already
++        // bounded above. The BGR twin clamps again to the linear bounds.
++        let rgb = if matches!(fields, Fields::TenSrgb) {
++            let low = splat_f32(fb, 4, lo * FETCH_STEP)?;
++            let high = splat_f32(fb, 4, hi * FETCH_STEP)?;
++            fb.glsl(GlslOp::FClamp, &[rgb, low, high])?
++        } else {
++            rgb
++        };
+         fb.vector_shuffle(rgb, v, &[0, 1, 2, 7])?
+     } else {
+         v
+@@ -1082,7 +1122,7 @@ mod tests {
+             for (fields, values) in fields {
+                 let scale = match fields {
+                     Fields::Ten | Fields::TenSrgb => 1023.0f32,
+-                    Fields::Sixteen => 65535.0 / 64.0,
++                    Fields::Sixteen | Fields::SixteenSrgb => 65535.0 / 64.0,
+                 };
+                 for u in values {
+                     let n = (u * scale + (texel_nudge(fields.ten()) - 384.0)).floor();
+@@ -1391,7 +1431,7 @@ mod tests {
+     }
+ 
+     /// The two-plane test and `planes_bits` affect the shared routine only.
+-    /// Check its complete operation sequence, including the single extra sRGB test.
++    /// Check its complete operation sequence, including the tests of both sRGB formats.
+     #[test]
+     fn a_decode_adds_four_instructions_at_a_slot_and_five_at_a_heap_element_for_its_planes() {
+         let decode = [
+@@ -1436,9 +1476,10 @@ mod tests {
+             heap,
+             "a heap element's decode"
+         );
+-        // Lowered for `BGR10_XR_sRGB`, each test adds one `IEqual`, and the decode nothing.
++        // Slots compare both raw formats. Heap handles share a mark and recover
++        // the texture's original alpha flag from bit 31.
+         let mut srgb = slot;
+-        srgb.insert(2, "IEqual".to_owned());
++        srgb.splice(2..2, ["IEqual", "IEqual", "LogicalOr"].map(str::to_owned));
+         assert_eq!(
+             emitted(|fb, w| super::slot_test(fb, w, true)),
+             srgb,
+@@ -1446,6 +1487,8 @@ mod tests {
+         );
+         let mut srgb = heap;
+         srgb.insert(2, "IEqual".to_owned());
++        srgb.splice(4..4, ["BitwiseAnd", "ShiftRightLogical", "BitwiseAnd",
++            "BitwiseOr", "Select"].map(str::to_owned));
+         assert_eq!(
+             emitted(|fb, h| super::heap_test(fb, h, true)),
+             srgb,
+diff --git a/crates/metal2vulkan/src/metal/format/mod.rs b/crates/metal2vulkan/src/metal/format/mod.rs
+index 6796297238d55d584ceac0dd958e0a636600b84d..6a19e038da852db3dabf9fd9eb7d36884962242d 100644
+--- a/crates/metal2vulkan/src/metal/format/mod.rs
++++ b/crates/metal2vulkan/src/metal/format/mod.rs
+@@ -138,10 +138,15 @@ pub enum FormatEmulation {
+     /// (`LoweringInputs::extended_range_colors`); admitted for those usages only (no filter, blend,
+     /// or texel buffer).
+     ExtendedRange,
+-    /// Both `BGR10_XR` formats in `A2B10G10R10_UNORM_PACK32` with alpha read as one, and
+-    /// `BGRA10_XR` in `R16G16B16A16_UNORM`. Each stores Metal blue in the low field, so the
+-    /// sampled view exchanges red and blue. `RGB10A8_2P_XR10` uses `A2R10G10B10_UNORM_PACK32`
+-    /// for its color plane with no exchange. The sampled view reads each channel's field
++    /// `BGR10_XR` or `BGRA10_XR` ([`ExtendedRange`]'s bytes), or an `_sRGB` twin of either, held in
++    /// the UNORM format of the same bits: `A2B10G10R10_UNORM_PACK32`, its alpha read as one (Metal
++    /// reads `BGR10_XR`'s alpha as 1), and `R16G16B16A16_UNORM`. Each stores Metal blue in the low
++    /// field, so the sampled view exchanges red and blue. `RGB10A8_2P_XR10` uses
++    /// `A2R10G10B10_UNORM_PACK32` for its color plane with no exchange. A twin's image is its linear
++    /// format's, so a view of one as the other is a view of the same format, and the transfer is
++    /// the shader's: a sample's after the device's filter of the codes, which Metal's is before
++    /// (`lower::texture::extended_unorm`, **The transfer**), and a blend's around the function's
++    /// own (`pipeline::extended_blend`). The sampled view reads each channel's field
+     /// over its maximum; under the identity domains a function's `float` sample, gather and read
+     /// of a sampled image maps that to Metal's value where the texture's word names `BGR10_XR`,
+     /// `BGRA10_XR` or `RGB10A8_2P_XR10` (`lower::texture::extended_unorm`), a sample being the
+@@ -151,11 +156,10 @@ pub enum FormatEmulation {
+     /// `LoweringInputs::xr_srgb_handles`).
+     /// Copies and blits move the bytes unchanged. A fragment function writes an attachment as the
+     /// codes Metal stores over their maximum, red and blue exchanged for single-plane XR
+-    /// (`LoweringInputs::extended_unorm_colors`). A pass clears as codes and can resolve
+-    /// linear formats by averaging those codes.
+-    /// On the sRGB image the fragment function blends in linear light, decoding the
+-    /// destination when needed. Factors that require a constant or a second source are refused.
+-    /// A device whose format query lacks the usage is refused the texture.
++    /// (`LoweringInputs::extended_unorm_colors`), and a pass clears as codes and resolves as codes
++    /// where they are linear. Admitted for sampling, whose filters and reductions the map keeps (it
++    /// is increasing, and affine but for a twin's), and for rendering and blending; a device whose
++    /// format query lacks the usage is refused the texture.
+     ExtendedRangeUnorm,
+     /// Apple's two-plane YCbCr formats this crate holds ([`ycbcr`]), which Metal makes only over
+     /// an IOSurface's two planes and reads as RGB: held as texels of exactly Metal's values,
+@@ -344,8 +348,8 @@ impl FormatEmulation {
+ }
+ 
+ /// One of Apple's extended-range pixel formats, as a texture slot bound in it reads and writes
+-/// its raw texels. A texture of `BGR10_XR`, `BGR10_XR_sRGB` or `BGRA10_XR` is held as the UNORM codes
+-/// of its bits ([`FormatEmulation::ExtendedRangeUnorm`]). Their forms here are a texture buffer's
++/// its raw texels. A texture of `BGR10_XR`, `BGRA10_XR` or an `_sRGB` twin of either is not held so
++/// but as the UNORM codes of its bits ([`FormatEmulation::ExtendedRangeUnorm`]); their forms here are a texture buffer's
+ /// words (`texel_words`). Metal's answers, measured on an Apple M3 Max (macOS
+ /// 26.7) and an Apple M4 (macOS 27.0.1) alike, every code and channel:
+ ///
+@@ -467,11 +471,10 @@ impl ExtendedRange {
+     }
+ 
+     /// The extended-range format `pf` is, if it is one held raw in one image: `None` for
+-    /// both `BGR10_XR` formats, `BGRA10_XR` and `RGB10A8_2P_XR10`, held as UNORM codes
+-    /// ([`FormatEmulation::ExtendedRangeUnorm`]).
++    /// `BGR10_XR`, `BGRA10_XR`, their `_sRGB` twins and `RGB10A8_2P_XR10`, held as the UNORM codes
++    /// of their bits ([`FormatEmulation::ExtendedRangeUnorm`]).
+     pub fn of(pf: PixelFormat) -> Option<ExtendedRange> {
+         match pf {
+-            PixelFormat::BGRA10XRSRGB => Some(ExtendedRange::Bgra10 { srgb: true }),
+             PixelFormat::RGB10A82PXR10SRGB => Some(ExtendedRange::Planes { srgb: true }),
+             PixelFormat::R10UnormX6 => Some(ExtendedRange::R10X6),
+             PixelFormat::RG10UnormX12 => Some(ExtendedRange::Rg10X12),
+@@ -486,15 +489,19 @@ impl ExtendedRange {
+         }
+     }
+ 
+-    /// The raw form of a single-plane XR image held as UNORM codes. Texture buffers
+-    /// use the same words. A storage slot reads and writes these bytes through the form's
+-    /// [`raw_format`](Self::raw_format) view (`LoweringInputs::extended_range`).
+-    /// `RGB10A8_2P_XR10` has a separate alpha plane and no such view.
++    /// The raw form of the texels of `pf` where its image holds the UNORM codes of its bits in one
++    /// plane ([`FormatEmulation::ExtendedRangeUnorm`]): `BGR10_XR`'s and `BGRA10_XR`'s, and their
++    /// `_sRGB` twins'. A storage slot bound to such a texture reads and writes it through a view of the
++    /// form's [`raw_format`](Self::raw_format), the same bytes (`LoweringInputs::extended_range`),
++    /// as Metal's shaders write it; [`storage_image_choice`] has no choice of its own for it.
++    /// `None` for every other format, `RGB10A8_2P_XR10` (whose alpha is a second plane's) among
++    /// them.
+     pub fn of_codes(pf: PixelFormat) -> Option<ExtendedRange> {
+         match pf {
+             PixelFormat::BGR10XR => Some(ExtendedRange::Bgr10 { srgb: false }),
+             PixelFormat::BGR10XRSRGB => Some(ExtendedRange::Bgr10 { srgb: true }),
+             PixelFormat::BGRA10XR => Some(ExtendedRange::Bgra10 { srgb: false }),
++            PixelFormat::BGRA10XRSRGB => Some(ExtendedRange::Bgra10 { srgb: true }),
+             _ => None,
+         }
+     }
+@@ -1438,8 +1445,8 @@ fn make_repr(pf: PixelFormat) -> Repr {
+         ]),
+         // Apple's extended-range formats: 10-bit codes `c` of the value `(c - 384) / 510`
+         // (sRGB-encoded in the `_sRGB` twins), which no Vulkan format has.
+-        // `BGR10_XR`, `BGR10_XR_sRGB` and `BGRA10_XR` in the UNORM format of their bits, whose
+-        // fields a function maps to Metal's values ([`FormatEmulation::ExtendedRangeUnorm`]).
++        // `BGR10_XR`, `BGRA10_XR` and their twins in the UNORM format of their bits, whose fields a
++        // function maps to Metal's values ([`FormatEmulation::ExtendedRangeUnorm`]).
+         // Both twins share their image, including a storage view of its raw words. Use
+         // the low red field for Metal blue and leave the R32_UINT view's bytes in place.
+         P::BGR10XR | P::BGR10XRSRGB => color(vec![Candidate {
+@@ -1452,7 +1459,7 @@ fn make_repr(pf: PixelFormat) -> Repr {
+             },
+             emulation: E::ExtendedRangeUnorm,
+         }]),
+-        P::BGRA10XR => color(vec![Candidate {
++        P::BGRA10XR | P::BGRA10XRSRGB => color(vec![Candidate {
+             format: F::R16G16B16A16_UNORM,
+             components: vk::ComponentMapping {
+                 r: S::B,
+@@ -1462,7 +1469,6 @@ fn make_repr(pf: PixelFormat) -> Repr {
+             },
+             emulation: E::ExtendedRangeUnorm,
+         }]),
+-        P::BGRA10XRSRGB => color(vec![combined(F::R16G16B16A16_UINT, E::ExtendedRange)]),
+         // `RGB10A8_2P_XR10`'s color plane in the UNORM format of its words, and its
+         // alpha plane in an image of its own ([`second_plane`]); its `_sRGB` twin's two planes
+         // side by side in one image, raw.
+@@ -2004,8 +2010,8 @@ pub fn ycbcr(pf: PixelFormat) -> bool {
+ }
+ 
+ /// Whether `pf` is held as the UNORM codes of its bits
+-/// ([`FormatEmulation::ExtendedRangeUnorm`]): `BGR10_XR`, `BGR10_XR_sRGB`, `BGRA10_XR` and `RGB10A8_2P_XR10`'s
+-/// color plane, Apple's extended-range formats that [`ExtendedRange::of`] does not name, whose
++/// ([`FormatEmulation::ExtendedRangeUnorm`]): `BGR10_XR`, `BGRA10_XR`, their `_sRGB` twins and
++/// `RGB10A8_2P_XR10`'s color plane, Apple's extended-range formats that [`ExtendedRange::of`] does not name, whose
+ /// storage elements and reads in another numeric class are refused as a raw-held form's are.
+ pub(crate) fn extended_unorm(pf: PixelFormat) -> bool {
+     matches!(
+@@ -2015,6 +2021,19 @@ pub(crate) fn extended_unorm(pf: PixelFormat) -> bool {
+     )
+ }
+ 
++/// Whether `pf` is `BGRA10_XR_sRGB` or `BGR10_XR_sRGB`: held as [`extended_unorm`]'s linear formats
++/// are, its color codes the sRGB encoding of Metal's values. Metal filters, blends and resolves the
++/// values, in linear light, where the image's codes are not affine in them.
++pub fn extended_unorm_srgb(pf: PixelFormat) -> bool {
++    ExtendedRange::of_codes(pf).is_some_and(ExtendedRange::srgb)
++}
++
++/// Whether the image of `pf` is `BGRA10_XR`'s ([`extended_unorm`]): four 16-bit fields, blue in the
++/// image's red, each code in its field's top ten bits. The others' are 10-bit fields in one word.
++pub fn extended_unorm_sixteen(pf: PixelFormat) -> bool {
++    matches!(pf, PixelFormat::BGRA10XR | PixelFormat::BGRA10XRSRGB)
++}
++
+ /// The second image a texture of `pf` holds, its second plane, and the component mapping of its
+ /// views: for `RGB10A8_2P_XR10`, whose texels Metal holds in two planes, a color word as
+ /// `BGR10_XR`'s (the texture's own image, [`FormatEmulation::ExtendedRangeUnorm`]) and an alpha
+@@ -2059,8 +2078,8 @@ pub(crate) fn extended_unorm_field(sixteen: bool) -> (f32, f32, f32) {
+ }
+ 
+ /// The clear value, in the image's channels, of a color attachment of `pf`, `BGR10_XR`,
+-/// `BGR10_XR_sRGB`, `BGRA10_XR` or `RGB10A8_2P_XR10`'s color plane (held as the UNORM codes of its bits), that Metal
+-/// clears to the color `rgba` (red first): each channel's value rounded to `float`, then to `half`
++/// `BGRA10_XR`, an `_sRGB` twin of either (whose color is linear, stored encoded) or
++/// `RGB10A8_2P_XR10`'s color plane (held as the UNORM codes of its bits), that Metal clears to the color `rgba` (red first): each channel's value rounded to `float`, then to `half`
+ /// (nearest even), stored as the code a write of it stores ([`ExtendedRange::write_code`]; a NaN
+ /// is code 384), as its field's value (a little above the code, over the field's maximum);
+ /// single-plane XR exchanges red and blue. `BGR10_XR`'s alpha is 1, `RGB10A8_2P_XR10`'s 0. Metal clears
+@@ -2068,13 +2087,14 @@ pub(crate) fn extended_unorm_field(sixteen: bool) -> (f32, f32, f32) {
+ /// stores another code at a tie between codes and at a NaN (an Apple M3 Max, macOS 27.0.1): this is
+ /// the route its smaller, `ShaderWrite` and drawn targets take. `None` for another format.
+ pub fn extended_unorm_clear(pf: PixelFormat, rgba: [f64; 4]) -> Option<[f32; 4]> {
+-    let sixteen = match pf {
+-        PixelFormat::BGRA10XR => true,
+-        PixelFormat::BGR10XR | PixelFormat::BGR10XRSRGB | PixelFormat::RGB10A82PXR10 => false,
+-        _ => return None,
+-    };
++    if !extended_unorm(pf) {
++        return None;
++    }
++    let sixteen = extended_unorm_sixteen(pf);
+     let (scale, max, offset) = extended_unorm_field(sixteen);
+-    let codes = ExtendedRange::of_codes(pf).unwrap_or(ExtendedRange::Bgr10 { srgb: false });
++    let codes = ExtendedRange::Bgra10 {
++        srgb: extended_unorm_srgb(pf),
++    };
+     let fraction = |c: usize| {
+         let half = crate::float16::f16_bits_to_f32(crate::float16::f32_to_f16_bits(rgba[c] as f32));
+         let code = codes.write_code(half, c == 3).unwrap_or(384);
+diff --git a/crates/metal2vulkan/src/metal/format/tests.rs b/crates/metal2vulkan/src/metal/format/tests.rs
+index 928a286e4fe9afc17a4edb72a65b822e9a2d75b6..f2919d98a4f84a4126908988a4c199fab525d743 100644
+--- a/crates/metal2vulkan/src/metal/format/tests.rs
++++ b/crates/metal2vulkan/src/metal/format/tests.rs
+@@ -140,15 +140,17 @@ fn direct_formats_round_trip() {
+         match candidates[0].emulation {
+             FormatEmulation::Direct => back.entry(candidates[0].format).or_default().push(pf),
+             FormatEmulation::ExtendedRange => {}
+-            // The UNORM image is the only candidate for XR codes, including attachments.
+-            // Its view maps the stored fields to Metal's channel order.
++            // The UNORM image is the only candidate for the XR codes and those of the two
++            // one-image `_sRGB` twins, including attachments. Its view maps the stored fields to
++            // Metal's channel order.
+             FormatEmulation::ExtendedRangeUnorm => {
+                 assert!(
+                     matches!(
+                         pf,
+                         PixelFormat::BGR10XR
+-                            | PixelFormat::BGR10XRSRGB
+                             | PixelFormat::BGRA10XR
++                            | PixelFormat::BGR10XRSRGB
++                            | PixelFormat::BGRA10XRSRGB
+                             | PixelFormat::RGB10A82PXR10
+                     ),
+                     "{pf:?}"
+@@ -352,9 +354,11 @@ fn numeric_types_and_packed_layouts_agree() {
+                 FormatEmulation::YCbCr
+                     | FormatEmulation::YCbCrRendered
+                     | FormatEmulation::YCbCrPassRefused
+-            ) || pf == PixelFormat::BGR10XRSRGB;
++            );
++            // An extended-range `_sRGB` twin's image holds its codes, the shader's to decode.
++            let codes = c.emulation == FormatEmulation::ExtendedRangeUnorm;
+             assert_eq!(
+-                (pf.name().contains("sRGB") || pf.name().ends_with("SRGB")) && !decoded,
++                (pf.name().contains("sRGB") || pf.name().ends_with("SRGB")) && !decoded && !codes,
+                 name.contains("_SRGB"),
+                 "{pf:?} -> {name}"
+             );
+diff --git a/crates/metal2vulkan/src/pipeline/color_writes.rs b/crates/metal2vulkan/src/pipeline/color_writes.rs
+index 3f35d1827ab8a7405c29ba2c2750d68ac9b47459..9c7d2fd1771f3ea208bfdea03107d64f7e2b875d 100644
+--- a/crates/metal2vulkan/src/pipeline/color_writes.rs
++++ b/crates/metal2vulkan/src/pipeline/color_writes.rs
+@@ -624,7 +624,7 @@ pub(crate) fn extended_range_colors(
+ /// Whether the fragment function handles the blend `b` on `p`. This includes all blends
+ /// on `BGR10_XR_sRGB` and the linear XR blends selected by `takes_shader_blend`.
+ fn blends_in_function(pf: metal::PixelFormat, b: &ExtendedUnormBlend, p: &DeviceProfile) -> bool {
+-    pf == metal::PixelFormat::BGR10XRSRGB
++    metal::format::extended_unorm_srgb(pf)
+         || crate::pipeline::extended_blend::takes_shader_blend(pf, b, p).is_some()
+ }
+ 
+@@ -642,7 +642,7 @@ fn extended_unorm_blend(
+         .union(M::BLUE)
+         .union(M::UNSPECIALIZED);
+     let blend = c.blending_enabled.then(|| ExtendedUnormBlend::of(c))?;
+-    let channels = if c.pixel_format == metal::PixelFormat::BGRA10XR {
++    let channels = if metal::format::extended_unorm_sixteen(c.pixel_format) {
+         rgb.union(M::ALPHA)
+     } else {
+         rgb
+diff --git a/crates/metal2vulkan/src/pipeline/extended_blend.rs b/crates/metal2vulkan/src/pipeline/extended_blend.rs
+index a6d598232b3a7243619f276143369138d9beb66e..a6e1ac5a0cb14b4f2c1613aa9b8cd2e565d3d853 100644
+--- a/crates/metal2vulkan/src/pipeline/extended_blend.rs
++++ b/crates/metal2vulkan/src/pipeline/extended_blend.rs
+@@ -133,7 +133,7 @@ enum Read {
+ 
+ /// Whether `pf` is `BGRA10_XR`, whose image exchanges red and blue and holds an alpha code.
+ fn four(pf: PixelFormat) -> bool {
+-    pf == PixelFormat::BGRA10XR
++    crate::metal::format::extended_unorm_sixteen(pf)
+ }
+ 
+ /// Whether `pf` holds its alpha in a second plane (`RGB10A8_2P_XR10`), which its color plane's
+@@ -264,7 +264,7 @@ fn weighs(op: BlendOperation) -> bool {
+ /// the color term's and `BGRA10_XR`'s alpha term's (a term whose operation takes no factor reads
+ /// none: one), and Vulkan's operations; `None` where the blend is not covered (the module docs).
+ fn reads(pf: PixelFormat, b: &ExtendedUnormBlend) -> Option<([Read; 2], [vk::BlendOp; 2])> {
+-    if pf == PixelFormat::BGR10XRSRGB && !b.stores_source(pf) {
++    if crate::metal::format::extended_unorm_srgb(pf) && !b.stores_source(pf) {
+         return None;
+     }
+     let rgb_op = operation(b.rgb_operation)?;
+@@ -357,7 +357,7 @@ fn shader_blend(pf: PixelFormat, b: &ExtendedUnormBlend, dual: bool) -> Option<S
+                 return (!dual && second).then_some(ShaderBlend::Fetch);
+             }
+         }
+-        PixelFormat::BGR10XRSRGB if !b.stores_source(pf) => {}
++        PixelFormat::BGR10XRSRGB | PixelFormat::BGRA10XRSRGB if !b.stores_source(pf) => {}
+         PixelFormat::RGB10A82PXR10 if !covered(pf, b) => {
+             // Only the colour runs in the shader. Vulkan must still blend the alpha.
+             plane_state(b)?;
+@@ -534,7 +534,7 @@ pub(crate) fn extended_blend(
+     let b = ExtendedUnormBlend::of(a);
+     // The fragment stage is checked against this same blend by `color_writes::check`.
+     // Its output already contains the encoded result, even on devices without dual source.
+-    if pf == PixelFormat::BGR10XRSRGB && takes_shader_blend(pf, &b, p).is_some() {
++    if crate::metal::format::extended_unorm_srgb(pf) && takes_shader_blend(pf, &b, p).is_some() {
+         return Ok(None);
+     }
+     let Some(plain) = blend_factors(a, p)? else {
+diff --git a/crates/metal2vulkan/src/pipeline/link/graphics.rs b/crates/metal2vulkan/src/pipeline/link/graphics.rs
+index 067e977877a012c1edfc4d46d12588b0d56f7d7f..6bb49369a33af5f57218702d82c7aaee7c919671 100644
+--- a/crates/metal2vulkan/src/pipeline/link/graphics.rs
++++ b/crates/metal2vulkan/src/pipeline/link/graphics.rs
+@@ -467,7 +467,7 @@ pub fn graphics_state(
+                         }
+                         let write_mask = match a.pixel_format {
+                             _ if !written_here => C::empty(),
+-                            metal::PixelFormat::BGRA10XR => mask,
++                            metal::PixelFormat::BGRA10XR | metal::PixelFormat::BGRA10XRSRGB => mask,
+                             _ => {
+                                 let color = mask & (C::R | C::G | C::B);
+                                 match color.is_empty() {
+diff --git a/crates/metal2vulkan/src/pipeline/lower_inputs.rs b/crates/metal2vulkan/src/pipeline/lower_inputs.rs
+index 073495439f9b364f04d1b5061927306bfbbcb738..8be4c7842e7d49c6f62d1d8350c07ec05a64cd78 100644
+--- a/crates/metal2vulkan/src/pipeline/lower_inputs.rs
++++ b/crates/metal2vulkan/src/pipeline/lower_inputs.rs
+@@ -935,7 +935,7 @@ impl ExtendedUnormBlend {
+         use metal::{BlendFactor as F, BlendOperation as O};
+         let identity = |src, dst, op| (src, dst, op) == (F::One, F::Zero, O::Add);
+         identity(self.source_rgb, self.destination_rgb, self.rgb_operation)
+-            && (pf != metal::PixelFormat::BGRA10XR || self.stores_alpha())
++            && (!metal::format::extended_unorm_sixteen(pf) || self.stores_alpha())
+     }
+ 
+     /// Whether this blend's alpha stores its source as it is: one and zero, added.
+diff --git a/crates/metal2vulkan/src/pipeline/mod.rs b/crates/metal2vulkan/src/pipeline/mod.rs
+index ff7343e5cd29b99b3981a394e65f7a21d5a76081..fad105f09e384de45d99e160934034d7c3ad3b89 100644
+--- a/crates/metal2vulkan/src/pipeline/mod.rs
++++ b/crates/metal2vulkan/src/pipeline/mod.rs
+@@ -139,7 +139,7 @@ pub use lower_inputs::{
+     VertexFetchProjection, XrSrgbSamplers, XrSrgbState,
+ };
+ pub use own::{
+-    own_draw, own_kernel, own_ycbcr_draw, ConvertedLayout, ConvertedPlanes, ExecutionCounts,
++    ExtendedRangeMipsBlock, own_draw, own_kernel, own_ycbcr_draw, ConvertedLayout, ConvertedPlanes, ExecutionCounts,
+     OwnDrawModules, OwnKernel, SampleAspect, SampleBytes, SampleWrite, TexelBytes,
+     VisibilityResults, YCbCrDraw, YCbCrStoreBlock,
+ };
+diff --git a/crates/metal2vulkan/src/pipeline/own.rs b/crates/metal2vulkan/src/pipeline/own.rs
+index 5a02dc15e894750cfd53e344e4db63a26e4ce5e0..4c1745586ed1cc18877ded4c456b668aec2fa2e9 100644
+--- a/crates/metal2vulkan/src/pipeline/own.rs
++++ b/crates/metal2vulkan/src/pipeline/own.rs
+@@ -8,10 +8,12 @@
+ //! [`OwnKernel::YCbCrStore`], which reads it and writes set 1's storage-image array.
+ 
+ mod converted;
++mod extended_mips;
+ mod samples;
+ mod visibility;
+ 
+ pub use converted::{ConvertedLayout, ConvertedPlanes, YCbCrStoreBlock};
++pub use extended_mips::ExtendedRangeMipsBlock;
+ pub use samples::{
+     own_draw, own_ycbcr_draw, OwnDrawModules, SampleAspect, SampleBytes, SampleWrite, TexelBytes,
+     YCbCrDraw,
+@@ -69,6 +71,17 @@ pub enum OwnKernel {
+     /// as that block says. No Metal counterpart: Metal's tile stores the texture's planes itself,
+     /// and this dispatch, with the image of floats it reads, is work Metal does not do.
+     YCbCrStore(ConvertedPlanes),
++    /// One level of a mipmap chain (Metal's `generateMipmapsForTexture:`) of a texture of
++    /// `BGRA10_XR`, `BGRA10_XR_sRGB`, `BGR10_XR` or `BGR10_XR_sRGB`, whose image holds the codes
++    /// of its bits, which a device's blit would filter as codes: each texel the linear filter of
++    /// the level above in the format's values, both levels in memory at device addresses. Its
++    /// parameter block is [`ExtendedRangeMipsBlock`]'s, and it is dispatched as that block says.
++    ExtendedRangeMips {
++        /// `BGRA10_XR`'s four 16-bit fields, not `BGR10_XR`'s one word.
++        sixteen: bool,
++        /// The `_sRGB` twin's values.
++        srgb: bool,
++    },
+ }
+ 
+ /// The parameter block of [`OwnKernel::ExecutionCounts`]: 8-byte aligned, of
+@@ -103,6 +116,9 @@ pub fn own_kernel(kernel: OwnKernel, profile: &DeviceProfile) -> Result<Vec<u32>
+         }
+         OwnKernel::VisibilityResults => visibility::visibility_results()?,
+         OwnKernel::YCbCrStore(planes) => converted::ycbcr_store(planes)?,
++        OwnKernel::ExtendedRangeMips { sixteen, srgb } => {
++            extended_mips::extended_range_mips(sixteen, srgb)?
++        }
+     };
+     samples::verified(module, profile)
+ }
+diff --git a/crates/metal2vulkan/src/pipeline/own/extended_mips.rs b/crates/metal2vulkan/src/pipeline/own/extended_mips.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..b0a40a631f381ccf0dbe2d249d89860788569b74
+--- /dev/null
++++ b/crates/metal2vulkan/src/pipeline/own/extended_mips.rs
+@@ -0,0 +1,327 @@
++// SPDX-License-Identifier: GPL-2.0-or-later OR LGPL-3.0-or-later
++//! [`OwnKernel::ExtendedRangeMips`](super::OwnKernel::ExtendedRangeMips): one level of a mipmap
++//! chain of an extended-range texture whose image holds the codes of its bits
++//! (`FormatEmulation::ExtendedRangeUnorm`), from the level above it, both in memory as the
++//! texture's own bytes. A device's blit would filter the codes, which for an `_sRGB` format are
++//! not the values Metal filters.
++//!
++//! Metal answers the linear filter of the level above at the new texel's centre, in the values a
++//! read of the format gives (linear light for the `_sRGB` formats, alpha clamped to `[0, 1]`),
++//! stored as a write stores them; the filter's weights are the sample position's, rounded to 256
++//! steps a texel. Measured on an Apple M6 (macOS 27.2) over random codes at 136x352, 17x11, 33x7
++//! and 1x13, every level, all four formats: this rule is within 1 code of every texel, where the
++//! mean of codes is up to 259 codes off for an `_sRGB` format.
++
++use super::samples::f32_value;
++use super::{k32, umin, word};
++use crate::lower::arith::extended_range::{decode, encode, per_lane_f};
++use crate::memory::roots::k64;
++use crate::metal::format::ExtendedRange;
++use crate::pipeline::sym::PushField;
++use crate::spirv::builder::constructs::{ArmEnd, ArmFn};
++use crate::spirv::builder::{FunctionBuilder, ModuleBuilder};
++use crate::spirv::error::BResult;
++use crate::spirv::ids::{TypeId, Value};
++use crate::spirv::ir::{BinOp, ConvOp, ExecMode, ExecModel, IoDir, MemAccess, Type, TypedModule};
++
++/// The parameter block of [`OwnKernel::ExtendedRangeMips`](super::OwnKernel::ExtendedRangeMips),
++/// 8-byte aligned. Each level lies in memory with no padding: its rows one after another, its
++/// slices one after another.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct ExtendedRangeMipsBlock {
++    /// The device address of the level read, a multiple of 4.
++    pub source: u64,
++    /// The device address of the level written, a multiple of 4.
++    pub destination: u64,
++    /// The width and height of the level read.
++    pub source_size: [u32; 2],
++    /// The width and height of the level written: each half the one read's, rounded down, at
++    /// least 1.
++    pub destination_size: [u32; 2],
++}
++
++impl ExtendedRangeMipsBlock {
++    const SOURCE_AT: u32 = 0;
++    const DESTINATION_AT: u32 = 8;
++    const SOURCE_SIZE_AT: u32 = 16;
++    const DESTINATION_SIZE_AT: u32 = 24;
++    /// The block's bytes.
++    pub const SIZE: usize = 32;
++    /// The kernel's workgroup, texels along x and y; one slice along z. It is dispatched with
++    /// the written level's texels over this, rounded up, and a workgroup a slice.
++    pub const WORKGROUP: [u32; 2] = [8, 8];
++
++    /// The block as the kernel reads it.
++    pub fn bytes(&self) -> [u8; Self::SIZE] {
++        let mut out = [0; Self::SIZE];
++        let mut put = |at: u32, bytes: &[u8]| {
++            out[at as usize..at as usize + bytes.len()].copy_from_slice(bytes);
++        };
++        put(Self::SOURCE_AT, &self.source.to_le_bytes());
++        put(Self::DESTINATION_AT, &self.destination.to_le_bytes());
++        for (at, size) in [
++            (Self::SOURCE_SIZE_AT, self.source_size),
++            (Self::DESTINATION_SIZE_AT, self.destination_size),
++        ] {
++            put(at, &size[0].to_le_bytes());
++            put(at + 4, &size[1].to_le_bytes());
++        }
++        out
++    }
++}
++
++/// The types and the format the kernel works in.
++#[derive(Clone, Copy)]
++struct Kernel {
++    form: ExtendedRange,
++    /// The `u32`s of a texel: 2 of `BGRA10_XR`'s, 1 of `BGR10_XR`'s.
++    words: u32,
++    u32_: TypeId,
++    u64_: TypeId,
++    f32_: TypeId,
++    uvec4: TypeId,
++    vec4: TypeId,
++}
++
++/// A level in memory: its address, its width and height.
++#[derive(Clone, Copy)]
++struct Level {
++    address: Value,
++    size: [Value; 2],
++}
++
++/// An access of one `u32`.
++fn four() -> MemAccess {
++    MemAccess {
++        aligned: Some(4),
++        ..MemAccess::default()
++    }
++}
++
++impl Kernel {
++    /// The device address of texel `[x, y]` of slice `z` of `level`.
++    fn address(
++        self,
++        fb: &mut FunctionBuilder<'_>,
++        level: Level,
++        [x, y, z]: [Value; 3],
++    ) -> BResult<Value> {
++        let rows = fb.binary(BinOp::IMul, z, level.size[1])?;
++        let row = fb.binary(BinOp::IAdd, rows, y)?;
++        // A level of 16384 x 16384 texels in 2048 slices is past 32 bits.
++        let row = fb.convert(ConvOp::UConvert, row, self.u64_)?;
++        let width = fb.convert(ConvOp::UConvert, level.size[0], self.u64_)?;
++        let x = fb.convert(ConvOp::UConvert, x, self.u64_)?;
++        let texel = fb.binary(BinOp::IMul, row, width)?;
++        let texel = fb.binary(BinOp::IAdd, texel, x)?;
++        let bytes = k64(fb, u64::from(4 * self.words))?;
++        let offset = fb.binary(BinOp::IMul, texel, bytes)?;
++        fb.binary(BinOp::IAdd, level.address, offset)
++    }
++
++    /// The value of texel `at` of `level`, a `vec4` of `f32`.
++    fn read(self, fb: &mut FunctionBuilder<'_>, level: Level, at: [Value; 3]) -> BResult<Value> {
++        let address = self.address(fb, level, at)?;
++        let zero = k32(fb, 0)?;
++        let first = word(fb, self.u32_, address, 0)?;
++        let raw = match self.words {
++            1 => [first, zero, zero, zero],
++            _ => {
++                let second = word(fb, self.u32_, address, 4)?;
++                let (low, high) = (k32(fb, 0xffff)?, k32(fb, 16)?);
++                [
++                    fb.binary(BinOp::BitwiseAnd, first, low)?,
++                    fb.binary(BinOp::ShiftRightLogical, first, high)?,
++                    fb.binary(BinOp::BitwiseAnd, second, low)?,
++                    fb.binary(BinOp::ShiftRightLogical, second, high)?,
++                ]
++            }
++        };
++        let raw = fb.composite_construct(self.uvec4, &raw)?;
++        decode(fb, self.form, raw, false)
++    }
++
++    /// Stores the value `v`, a `vec4` of `f32`, at texel `at` of `level`.
++    fn write(
++        self,
++        fb: &mut FunctionBuilder<'_>,
++        level: Level,
++        at: [Value; 3],
++        v: Value,
++    ) -> BResult<()> {
++        let address = self.address(fb, level, at)?;
++        let raw = encode(fb, self.form, v)?;
++        for w in 0..self.words {
++            let value = match self.words {
++                1 => fb.composite_extract(raw, &[0])?,
++                _ => {
++                    let low = fb.composite_extract(raw, &[2 * w])?;
++                    let high = fb.composite_extract(raw, &[2 * w + 1])?;
++                    let sixteen = k32(fb, 16)?;
++                    let high = fb.binary(BinOp::ShiftLeftLogical, high, sixteen)?;
++                    fb.binary(BinOp::BitwiseOr, low, high)?
++                }
++            };
++            let offset = k64(fb, u64::from(4 * w))?;
++            let to = fb.binary(BinOp::IAdd, address, offset)?;
++            let to = fb.device_place(to, self.u32_)?;
++            fb.store(to, value, four())?;
++        }
++        Ok(())
++    }
++
++    /// The two texels a linear sample at the centre of the new level's texel `i` of `to` reads of
++    /// the `from` of the level above, along one axis, and the second's weight, an `f32`. The
++    /// position less a half, `(i + 0.5) from / to - 0.5`, in 256ths of a texel rounded to nearest,
++    /// a half up, is `(2 i + 1) 128 q + ((2 i + 1) 256 r + to) / (2 to) - 128` for `from = q to +
++    /// r`; `r` is at most 1, so no step passes 32 bits.
++    fn taps(
++        self,
++        fb: &mut FunctionBuilder<'_>,
++        i: Value,
++        from: Value,
++        to: Value,
++    ) -> BResult<([Value; 2], Value)> {
++        let [one, eight, half, unit] = [k32(fb, 1)?, k32(fb, 8)?, k32(fb, 128)?, k32(fb, 256)?];
++        let q = fb.binary(BinOp::UDiv, from, to)?;
++        let r = fb.binary(BinOp::UMod, from, to)?;
++        let twice = fb.binary(BinOp::ShiftLeftLogical, i, one)?;
++        let odd = fb.binary(BinOp::IAdd, twice, one)?;
++        let whole = fb.binary(BinOp::IMul, odd, half)?;
++        let whole = fb.binary(BinOp::IMul, whole, q)?;
++        let rest = fb.binary(BinOp::IMul, odd, unit)?;
++        let rest = fb.binary(BinOp::IMul, rest, r)?;
++        let rest = fb.binary(BinOp::IAdd, rest, to)?;
++        let steps = fb.binary(BinOp::ShiftLeftLogical, to, one)?;
++        let rest = fb.binary(BinOp::UDiv, rest, steps)?;
++        let at = fb.binary(BinOp::IAdd, whole, rest)?;
++        let at = fb.binary(BinOp::ISub, at, half)?;
++        let low = fb.binary(BinOp::ShiftRightLogical, at, eight)?;
++        let next = fb.binary(BinOp::IAdd, low, one)?;
++        let last = fb.binary(BinOp::ISub, from, one)?;
++        let high = umin(fb, next, last)?;
++        let mask = k32(fb, 255)?;
++        let weight = fb.binary(BinOp::BitwiseAnd, at, mask)?;
++        let weight = fb.convert(ConvOp::ConvertUToF, weight, self.f32_)?;
++        let step = f32_value(fb, self.f32_, 1.0 / 256.0)?;
++        let weight = fb.binary(BinOp::FMul, weight, step)?;
++        Ok(([low, high], weight))
++    }
++
++    /// `a` and `b` mixed by `weight` of `b`, an `f32`.
++    fn mix(
++        self,
++        fb: &mut FunctionBuilder<'_>,
++        a: Value,
++        b: Value,
++        weight: Value,
++    ) -> BResult<Value> {
++        let weight = fb.composite_construct(self.vec4, &[weight; 4])?;
++        let one = per_lane_f(fb, [1.0; 4])?;
++        let rest = fb.binary(BinOp::FSub, one, weight)?;
++        let a = fb.binary(BinOp::FMul, a, rest)?;
++        let b = fb.binary(BinOp::FMul, b, weight)?;
++        fb.binary(BinOp::FAdd, a, b)
++    }
++
++    /// The new level's texel `[x, y, z]`, read, filtered and stored.
++    fn texel(
++        self,
++        fb: &mut FunctionBuilder<'_>,
++        (from, to): (Level, Level),
++        [x, y, z]: [Value; 3],
++    ) -> BResult<()> {
++        let (xs, along) = self.taps(fb, x, from.size[0], to.size[0])?;
++        let (ys, down) = self.taps(fb, y, from.size[1], to.size[1])?;
++        let mut rows = Vec::with_capacity(2);
++        for y in ys {
++            let a = self.read(fb, from, [xs[0], y, z])?;
++            let b = self.read(fb, from, [xs[1], y, z])?;
++            rows.push(self.mix(fb, a, b, along)?);
++        }
++        let v = self.mix(fb, rows[0], rows[1], down)?;
++        self.write(fb, to, [x, y, z], v)
++    }
++}
++
++/// [`OwnKernel::ExtendedRangeMips`](super::OwnKernel::ExtendedRangeMips) of `BGRA10_XR`'s texels
++/// where `sixteen`, `BGR10_XR`'s elsewhere, the `_sRGB` twin's where `srgb`.
++pub(super) fn extended_range_mips(sixteen: bool, srgb: bool) -> BResult<TypedModule> {
++    let mut mb = ModuleBuilder::new();
++    let int = |width| Type::Int {
++        width,
++        signed: false,
++    };
++    let u32_ = mb.ty(int(32))?;
++    let u64_ = mb.ty(int(64))?;
++    let f32_ = mb.ty(Type::Float { width: 32 })?;
++    let uvec3 = mb.ty(Type::Vector { elem: u32_, len: 3 })?;
++    let uvec4 = mb.ty(Type::Vector { elem: u32_, len: 4 })?;
++    let vec4 = mb.ty(Type::Vector { elem: f32_, len: 4 })?;
++    let void = mb.ty(Type::Void)?;
++    let field = mb.push_member(PushField::ArgumentTableAddress, u64_, 0)?;
++    let push = mb.push_global()?;
++    let invocation = mb.builtin(crate::spv::BuiltIn::GlobalInvocationId, IoDir::Input, uvec3)?;
++    let mut fb = mb.function(void)?;
++    let push = fb.module().global_value(push)?;
++    let member = k32(&mut fb, field.index)?;
++    let at = fb.access_chain(push, &[member])?;
++    let block = fb.load(at, MemAccess::default())?;
++    let level = |fb: &mut FunctionBuilder<'_>, address_at: u32, size_at: u32| -> BResult<Level> {
++        let at = k64(fb, u64::from(address_at))?;
++        let at = fb.binary(BinOp::IAdd, block, at)?;
++        let at = fb.device_place_read_only(at, u64_)?;
++        let eight = MemAccess {
++            aligned: Some(8),
++            ..MemAccess::default()
++        };
++        Ok(Level {
++            address: fb.load(at, eight)?,
++            size: [
++                word(fb, u32_, block, size_at)?,
++                word(fb, u32_, block, size_at + 4)?,
++            ],
++        })
++    };
++    use ExtendedRangeMipsBlock as Block;
++    let from = level(&mut fb, Block::SOURCE_AT, Block::SOURCE_SIZE_AT)?;
++    let to = level(&mut fb, Block::DESTINATION_AT, Block::DESTINATION_SIZE_AT)?;
++    let invocation = fb.module().global_value(invocation)?;
++    let invocation = fb.load(invocation, MemAccess::default())?;
++    let x = fb.composite_extract(invocation, &[0])?;
++    let y = fb.composite_extract(invocation, &[1])?;
++    let z = fb.composite_extract(invocation, &[2])?;
++    let across = fb.binary(BinOp::ULessThan, x, to.size[0])?;
++    let down = fb.binary(BinOp::ULessThan, y, to.size[1])?;
++    let inside = fb.binary(BinOp::LogicalAnd, across, down)?;
++    let (form, words) = match sixteen {
++        true => (ExtendedRange::Bgra10 { srgb }, 2),
++        false => (ExtendedRange::Bgr10 { srgb }, 1),
++    };
++    let kernel = Kernel {
++        form,
++        words,
++        u32_,
++        u64_,
++        f32_,
++        uvec4,
++        vec4,
++    };
++    let arm: ArmFn<'_, ()> = Box::new(move |fb, _| {
++        kernel.texel(fb, (from, to), [x, y, z])?;
++        Ok(ArmEnd::FallThrough(Vec::new()))
++    });
++    fb.if_(&mut (), inside, arm, None)?;
++    fb.ret(None)?;
++    let f = fb.finish()?;
++    let [x, y] = Block::WORKGROUP;
++    mb.entry(
++        ExecModel::GLCompute,
++        f,
++        vec![ExecMode::LocalSize { x, y, z: 1 }],
++    )?;
++    mb.finalize()
++}
++
++#[cfg(test)]
++mod tests;
+diff --git a/crates/metal2vulkan/src/pipeline/own/extended_mips/tests.rs b/crates/metal2vulkan/src/pipeline/own/extended_mips/tests.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..842a65c27756aaf5e94b11d3eb602cd84cd415af
+--- /dev/null
++++ b/crates/metal2vulkan/src/pipeline/own/extended_mips/tests.rs
+@@ -0,0 +1,249 @@
++// SPDX-License-Identifier: GPL-2.0-or-later OR LGPL-3.0-or-later
++//! The mipmap kernel on the interpreter, against Metal's own levels.
++
++use super::{extended_range_mips, ExtendedRangeMipsBlock};
++use crate::pipeline::own::{own_kernel, OwnKernel};
++use crate::spirv::interp::{run, Buffer, Config, Resources};
++
++/// Where the interpreter puts the parameter block and the two levels.
++const BLOCK: u64 = 0x1000_0000;
++const SOURCE: u64 = 0x2000_0000;
++const DESTINATION: u64 = 0x3000_0000;
++
++/// A texel's codes, red first.
++type Codes = [u32; 4];
++
++/// Random codes, 7 x 5, alpha's within `[0, 1]`.
++const LEVEL_0: [Codes; 35] = [
++    [1007, 696, 157, 518],
++    [156, 97, 300, 816],
++    [784, 265, 789, 879],
++    [889, 523, 16, 626],
++    [786, 674, 295, 642],
++    [1006, 1002, 455, 747],
++    [510, 652, 812, 635],
++    [641, 673, 177, 641],
++    [798, 453, 915, 596],
++    [852, 154, 716, 886],
++    [8, 969, 1022, 498],
++    [824, 502, 210, 623],
++    [759, 367, 562, 525],
++    [313, 946, 372, 819],
++    [852, 313, 976, 775],
++    [106, 918, 912, 711],
++    [434, 605, 477, 707],
++    [14, 364, 662, 682],
++    [403, 894, 912, 548],
++    [762, 61, 252, 822],
++    [276, 254, 759, 784],
++    [377, 341, 584, 537],
++    [120, 660, 761, 756],
++    [815, 527, 172, 405],
++    [280, 340, 662, 816],
++    [550, 686, 930, 388],
++    [418, 481, 455, 591],
++    [570, 466, 551, 604],
++    [453, 867, 481, 426],
++    [631, 142, 80, 552],
++    [57, 792, 462, 488],
++    [834, 88, 831, 847],
++    [679, 32, 594, 885],
++    [730, 486, 541, 601],
++    [478, 250, 739, 531],
++];
++
++/// `generateMipmapsForTexture:`'s levels 1 (3 x 2) and 2 (1 x 1) of [`LEVEL_0`] on an Apple M6
++/// (macOS 27.2) in `BGRA10_XR` and `BGRA10_XR_sRGB`. `BGR10_XR` and its twin gave the same colours.
++const LINEAR: [&[Codes]; 2] = [
++    &[
++        [669, 469, 566, 637],
++        [228, 858, 770, 530],
++        [669, 641, 518, 644],
++        [297, 511, 580, 640],
++        [419, 277, 704, 824],
++        [513, 459, 517, 591],
++    ],
++    &[[323, 567, 737, 677]],
++];
++const SRGB: [&[Codes]; 2] = [
++    &[
++        [749, 522, 758, 637],
++        [180, 903, 922, 530],
++        [763, 787, 569, 644],
++        [223, 611, 650, 640],
++        [608, 224, 715, 824],
++        [564, 465, 544, 591],
++    ],
++    &[[449, 752, 834, 677]],
++];
++
++/// The bytes of `codes` in a texture's memory.
++fn bytes(sixteen: bool, codes: &[Codes]) -> Vec<u8> {
++    let mut out = Vec::new();
++    for &[r, g, b, a] in codes {
++        match sixteen {
++            true => {
++                for field in [b, g, r, a] {
++                    out.extend(((field << 6) as u16).to_le_bytes());
++                }
++            }
++            false => out.extend((3u32 << 30 | r << 20 | g << 10 | b).to_le_bytes()),
++        }
++    }
++    out
++}
++
++/// The codes in `bytes`, whose unused bits are what Metal writes there: zeros, or the ones of
++/// `BGR10_XR`'s top two bits, whose alpha answers the code of 1.
++fn codes(sixteen: bool, bytes: &[u8]) -> Vec<Codes> {
++    match sixteen {
++        true => (bytes.as_chunks::<8>().0.iter())
++            .map(|t| {
++                let field = |k: usize| {
++                    let w = u32::from(u16::from_le_bytes([t[2 * k], t[2 * k + 1]]));
++                    assert_eq!(w & 63, 0, "the low bits of a field");
++                    w >> 6
++                };
++                [field(2), field(1), field(0), field(3)]
++            })
++            .collect(),
++        false => (bytes.as_chunks::<4>().0.iter())
++            .map(|t| {
++                let w = u32::from_le_bytes(*t);
++                assert_eq!(w >> 30, 3, "the top bits of a word");
++                [w >> 20 & 1023, w >> 10 & 1023, w & 1023, 894]
++            })
++            .collect(),
++    }
++}
++
++/// The level of `to` texels in `slices` slices the kernel makes of `level`, `from` texels.
++fn next(
++    (sixteen, srgb): (bool, bool),
++    level: &[Codes],
++    from: [u32; 2],
++    to: [u32; 2],
++    slices: u32,
++) -> Vec<Codes> {
++    let module = extended_range_mips(sixteen, srgb).expect("the module");
++    let block = ExtendedRangeMipsBlock {
++        source: SOURCE,
++        destination: DESTINATION,
++        source_size: from,
++        destination_size: to,
++    };
++    let texel = if sixteen { 8 } else { 4 };
++    let len = (to[0] * to[1] * slices) as usize * texel;
++    let buffer = |address, bytes| Buffer {
++        slot: None,
++        address: Some(address),
++        bytes,
++    };
++    let resources = Resources {
++        buffers: vec![
++            buffer(BLOCK, block.bytes().to_vec()),
++            buffer(SOURCE, bytes(sixteen, level)),
++            // A write past the level would be past its buffer, which the interpreter refuses.
++            buffer(DESTINATION, vec![0x15; len]),
++        ],
++        push: BLOCK.to_le_bytes().to_vec(),
++        spec: Default::default(),
++    };
++    let [x, y] = ExtendedRangeMipsBlock::WORKGROUP;
++    let config = Config {
++        workgroups: [to[0].div_ceil(x), to[1].div_ceil(y), slices],
++        ..Config::default()
++    };
++    let out = run(&module, &config, resources).expect("the run");
++    codes(sixteen, &out.buffers[2])
++}
++
++/// The most two levels' codes differ by.
++fn apart(a: &[Codes], b: &[Codes]) -> u32 {
++    assert_eq!(a.len(), b.len());
++    (a.iter().flatten().zip(b.iter().flatten()))
++        .map(|(a, b)| a.abs_diff(*b))
++        .max()
++        .expect("texels")
++}
++
++/// Each format's levels are Metal's, within a code, at an odd size, each from Metal's level
++/// above it.
++#[test]
++fn each_level_is_metal_s_within_a_code() {
++    for sixteen in [true, false] {
++        for (srgb, levels) in [(false, LINEAR), (true, SRGB)] {
++            // `BGR10_XR` answers alpha 1.
++            let want = levels.map(|level| -> Vec<Codes> {
++                (level.iter())
++                    .map(|&[r, g, b, a]| [r, g, b, if sixteen { a } else { 894 }])
++                    .collect()
++            });
++            let first = next((sixteen, srgb), &LEVEL_0, [7, 5], [3, 2], 1);
++            let second = next((sixteen, srgb), &want[0], [3, 2], [1, 1], 1);
++            for (level, (got, want)) in [(&first, &want[0]), (&second, &want[1])]
++                .into_iter()
++                .enumerate()
++            {
++                let apart = apart(got, want);
++                assert!(
++                    apart <= 1,
++                    "sixteen {sixteen}, srgb {srgb}, level {}: {apart} codes: {got:?} for {want:?}",
++                    level + 1
++                );
++            }
++        }
++    }
++    // The codes' own filter is far from the `_sRGB` twin's levels: the test tells them apart.
++    assert!(apart(LINEAR[0], SRGB[0]) > 100);
++}
++
++/// Half black and half white is the mean of the light, not of the codes, and values past
++/// `[0, 1]` take part as they are.
++#[test]
++fn an_srgb_level_is_the_mean_of_the_light() {
++    let texel = |c| [c, c, c, 894];
++    let level = |srgb, a, b| next((true, srgb), &[texel(a), texel(b)], [2, 1], [1, 1], 1);
++    // 0 and 1: 0.5 of the light is sRGB 0.7354, code 759; of the codes, 639.
++    assert_eq!(level(true, 384, 894), [texel(759)]);
++    assert_eq!(level(false, 384, 894), [texel(639)]);
++    // The two codes 100 either side of 0 cancel; the highest code twice stays.
++    assert_eq!(level(true, 284, 484), [texel(384)]);
++    assert_eq!(level(true, 1023, 1023), [texel(1023)]);
++    assert_eq!(level(true, 0, 0), [texel(0)]);
++}
++
++/// Each slice's level is its own, and a level wider than a workgroup is written whole.
++#[test]
++fn each_slice_s_level_is_its_own() {
++    let (from, to) = ([22, 18], [11, 9]);
++    let texels = (from[0] * from[1]) as usize;
++    let slices = [500, 700, 900].map(|c| vec![[c, c + 1, c + 2, 894]; texels]);
++    let got = next((true, true), &slices.concat(), from, to, 3);
++    let one = (to[0] * to[1]) as usize;
++    for (k, c) in [500, 700, 900].into_iter().enumerate() {
++        assert_eq!(got[k * one..][..one], vec![[c, c + 1, c + 2, 894]; one]);
++    }
++}
++
++/// The kernel is valid SPIR-V (the owned verifier and `spirv-val`) on every committed profile,
++/// and the public function makes it there.
++#[test]
++fn the_mipmap_kernel_is_valid_on_every_committed_profile() {
++    let profiles = crate::spirv::testing::committed_profiles().expect("the profiles");
++    assert!(!profiles.is_empty(), "no committed profile");
++    for sixteen in [true, false] {
++        for srgb in [true, false] {
++            for (stem, profile) in &profiles {
++                let module = extended_range_mips(sixteen, srgb).expect("the module");
++                if let Err(e) = crate::spirv::testing::check_valid(module, profile) {
++                    panic!("{stem}: {sixteen} {srgb}: {e}");
++                }
++                let kernel = OwnKernel::ExtendedRangeMips { sixteen, srgb };
++                if let Err(e) = own_kernel(kernel, profile) {
++                    panic!("{stem}: {kernel:?}: {e}");
++                }
++            }
++        }
++    }
++}
+diff --git a/crates/metal2vulkan/src/tests/engine_extended_range/blended_pipelines.rs b/crates/metal2vulkan/src/tests/engine_extended_range/blended_pipelines.rs
+index 52c73422b478acbe40f3a35ad3e95f3202accb8c..151fc7f2c7a7959d1dc5f2c312a1b63f4d99d202 100644
+--- a/crates/metal2vulkan/src/tests/engine_extended_range/blended_pipelines.rs
++++ b/crates/metal2vulkan/src/tests/engine_extended_range/blended_pipelines.rs
+@@ -14,15 +14,8 @@
+ //!   device with neither the loop nor ordered input reads refuses that fetch
+ //!   ([`lacks_fetch`]), unless the mask drops the write. The floor also lacks the
+ //!   UNORM image as a color attachment and as a blended one ([`floor_lacks_the_image`]).
+-//! - A written blended `BGRA10_XR_sRGB` attachment is refused `NotImplemented(Format)`: Metal's
+-//!   tile holds the attachment as `half` through the pass, which the raw codes it holds do not keep
+-//!   (`lower::fragment::fetch::codes_round_the_tile`).
+-//! - Every other pipeline is made (but lavapipe's of four samples of the twin, below): an unwritten
+-//!   one with no blend and an empty mask, a partly masked one under the mask of its fields. The
+-//!   committed lavapipe profile states no multisampled color attachment of the twin's raw format
+-//!   (`R16G16B16A16_UINT`: its `framebufferIntegerColorSampleCounts` is one sample, and it records
+-//!   no count of that format's own), so a pipeline of four samples is refused there naming the
+-//!   properties it needs.
++//! - The sRGB twin uses the same UNORM image. Its shader blends in linear light.
++//! - An unwritten attachment takes no blend. Both formats mask the same fields.
+ //!
+ //! An unblended mask of some of the codes one word holds (the two-plane `_sRGB`
+ //! twin's) is refused `NotImplemented(FramebufferFetch)` on every device: their merge over an ordered read
+@@ -92,24 +85,6 @@ fn made(
+     }
+ }
+ 
+-/// Compile `d` on `dev`, which must refuse it as a blend into one of Apple's extended-range forms:
+-/// `NotImplemented(Format)` at color 0. A panic naming `what` otherwise.
+-fn refused(dev: &Device, d: &RenderPipelineDescriptor, what: &str) {
+-    match dev.compile_render_pipeline(d, &Budget::standard()) {
+-        Err(Error::Unsupported(u)) => {
+-            assert_eq!(u.feature, Feature::Format, "{what}: {u:?}");
+-            assert_eq!(u.needs, Needs::NotImplemented, "{what}: {u:?}");
+-            let at = u.location.as_ref().and_then(|l| l.attachment());
+-            assert_eq!(
+-                at,
+-                Some(crate::error::Attachment::Color(0)),
+-                "{what}: {u:?}"
+-            );
+-        }
+-        other => panic!("{what}: {other:?}"),
+-    }
+-}
+-
+ /// Color 0 of `pf` blended (where `factors`: source and destination for color, then alpha) under
+ /// `mask`.
+ fn attachment(
+@@ -246,7 +221,7 @@ fn wide_gamut_client_pipelines_blend_the_codes_or_are_refused() {
+         Some(PixelFormat::Stencil8),
+         Some(PixelFormat::Depth32FloatStencil8),
+     ];
+-    let (mut made_count, mut refused_count, mut floor_count, mut no_read) = (0, 0, 0, 0);
++    let (mut made_count, mut twin_count, mut floor_count, mut no_read) = (0, 0, 0, 0);
+     for stem in VENUES.into_iter().chain(["runtime-floor"]) {
+         let dev = device(stem);
+         for pf in FORMATS {
+@@ -269,8 +244,17 @@ fn wide_gamut_client_pipelines_blend_the_codes_or_are_refused() {
+                                     mask.as_raw()
+                                 );
+                                 if pf != PixelFormat::BGRA10XR {
+-                                    refused(&dev, &d, &what);
+-                                    refused_count += 1;
++                                    match dev.compile_render_pipeline(&d, &Budget::standard()) {
++                                        Err(Error::Unsupported(u)) if stem == "runtime-floor" =>
++                                            floor_lacks_the_image(&u, &what, false),
++                                        Ok(pipe) if stem != "runtime-floor" => {
++                                            let a = pipe.graphics.color_attachments[0].unwrap();
++                                            assert_eq!(a.format, vk::Format::R16G16B16A16_UNORM, "{what}");
++                                            assert!(a.blend.is_none(), "{what}: a second blend");
++                                        }
++                                        other => panic!("{what}: {:?}", other.map(|_| ())),
++                                    }
++                                    twin_count += 1;
+                                     continue;
+                                 }
+                                 let shader = match codes {
+@@ -344,14 +328,13 @@ fn wide_gamut_client_pipelines_blend_the_codes_or_are_refused() {
+     assert_eq!(made_count, VENUES.len() * all - 5 * shapes);
+     assert_eq!(no_read, (5 + 10) * shapes);
+     assert_eq!(floor_count, all - 10 * shapes);
+-    assert_eq!(refused_count, (VENUES.len() + 1) * all);
++    assert_eq!(twin_count, (VENUES.len() + 1) * all);
+ }
+ 
+ /// A pipeline without a fragment function and one whose function writes no color (depth alone)
+ /// leave a blended attachment as it is, under every mask: no blend, an empty mask. An unblended
+ /// mask of some of the format's channels is made, the mask of the fields, red and blue traded, in
+-/// `BGRA10_XR`'s `R16G16B16A16_UNORM` image or its twin's raw `R16G16B16A16_UINT` one. A written
+-/// blended attachment of the twin is refused under every mask (`refused`); `BGRA10_XR`'s blends
++/// the UNORM image both formats share. The written blends
+ /// are [`wide_gamut_client_pipelines_blend_the_codes_or_are_refused`]'s.
+ #[test]
+ fn unwritten_and_masked_extended_range_attachments_are_made() {
+@@ -411,11 +394,7 @@ fn unwritten_and_masked_extended_range_attachments_are_made() {
+                                 mask.as_raw()
+                             );
+                             let written = fragment == Some("rt6_fill_rgba16float");
+-                            let codes = pf == PixelFormat::BGRA10XR;
+                             if blended && written {
+-                                if !codes {
+-                                    refused(&dev, &d, &what);
+-                                }
+                                 continue;
+                             }
+                             let Some(pipe) = made(stem, &dev, &d, &what) else {
+@@ -424,11 +403,7 @@ fn unwritten_and_masked_extended_range_attachments_are_made() {
+                             made_count += 1;
+                             let a = pipe.graphics.color_attachments[0].expect("attachment");
+                             assert!(a.blend.is_none(), "{what}");
+-                            let format = match codes {
+-                                true => vk::Format::R16G16B16A16_UNORM,
+-                                false => vk::Format::R16G16B16A16_UINT,
+-                            };
+-                            assert_eq!(a.format, format, "{what}");
++                            assert_eq!(a.format, vk::Format::R16G16B16A16_UNORM, "{what}");
+                             let expected = match written {
+                                 false => C::empty(),
+                                 true => fields,
+@@ -440,19 +415,16 @@ fn unwritten_and_masked_extended_range_attachments_are_made() {
+             }
+         }
+     }
+-    // Every shape but the written blended ones: `BGRA10_XR`'s on the four venues at both sample
+-    // counts, the twin's on the three venues of four samples and lavapipe's single-sampled half.
+     let shapes = 2 * masks.len() * fragments.len() - masks.len();
+-    assert_eq!(made_count, 4 * shapes * 2 + (3 * shapes * 2 + shapes));
++    assert_eq!(made_count, VENUES.len() * FORMATS.len() * shapes * 2);
+ }
+ 
+-/// On the runtime's floor (no `fragmentShaderPixelInterlock`), a written blended `BGRA10_XR_sRGB`
+-/// attachment is refused `NotImplemented(Format)`, as on every device: no device would make it.
++/// The sRGB blend writes encoded values without a second blend.
+ /// On the floor the function cannot read the destination for source-over and Vulkan lacks
+ /// the image for plus. Adding the image allows plus. Adding `dualSrcBlend` too allows
+ /// source-over with a second output. The unwritten attachment takes no blend on either.
+ #[test]
+-fn the_floor_blends_bgra10_xr_codes_and_refuses_its_twin() {
++fn the_floor_blends_bgra10_xr_codes_and_the_shader_blends_its_twin() {
+     let Some(library) = library() else {
+         return;
+     };
+@@ -516,9 +488,10 @@ fn the_floor_blends_bgra10_xr_codes_and_refuses_its_twin() {
+                     (PixelFormat::BGRA10XR, false, Err(Error::Unsupported(u))) => {
+                         lacks_fetch(&u, &what)
+                     }
+-                    (_, _, Err(Error::Unsupported(u))) if pf != PixelFormat::BGRA10XR => {
+-                        assert_eq!(u.feature, Feature::Format, "{what}: {u:?}");
+-                        assert_eq!(u.needs, Needs::NotImplemented, "{what}: {u:?}");
++                    (PixelFormat::BGRA10XRSRGB, _, Ok(pipe)) => {
++                        let a = pipe.graphics.color_attachments[0].expect("attachment");
++                        assert_eq!(a.format, vk::Format::R16G16B16A16_UNORM, "{what}");
++                        assert!(a.blend.is_none(), "{what}: a second blend");
+                     }
+                     (_, _, other) => panic!("{what}: {:?}", other.map(|_| ())),
+                 }
+diff --git a/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs b/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs
+index c8bd45661987203b5eb2a823c1862c8b40caf28e..3f085cedfcf92c64b4e31e984f42b11396542329 100644
+--- a/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs
++++ b/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs
+@@ -1,6 +1,6 @@
+ //! Extended-range render targets: a fragment function's `float` or `half` output to an attachment
+ //! of one of Apple's extended-range formats held raw is written as the raw texel Metal stores, and
+-//! the attachment holds the format's raw texels. To either `BGR10_XR` format or `BGRA10_XR`, held
++//! the attachment holds the format's raw texels. To either `BGR10_XR` or `BGRA10_XR` format, held
+ //! as UNORM codes, the function writes the codes' fractions. On `RGB10A8_2P_XR10` it writes the
+ //! color plane using linear XR codes and the alpha plane as a color attachment of its own
+ //! ([`fragment_outputs_to_unorm_targets_write_codes`], [`two_plane_targets_render_their_alpha_planes_past_the_last_attachment`]).
+@@ -48,12 +48,8 @@ const VENUES: [&str; 5] = [
+     "nvidia-rtx5080-laptop",
+ ];
+ 
+-/// The two formats held raw and their forms.
+-const FORMATS: [(PixelFormat, ExtendedRange); 2] = [
+-    (
+-        PixelFormat::BGRA10XRSRGB,
+-        ExtendedRange::Bgra10 { srgb: true },
+-    ),
++/// The two-plane sRGB format is still held raw.
++const FORMATS: [(PixelFormat, ExtendedRange); 1] = [
+     (
+         PixelFormat::RGB10A82PXR10SRGB,
+         ExtendedRange::Planes { srgb: true },
+@@ -553,9 +549,10 @@ fn fragment_outputs_to_unorm_targets_write_codes() {
+             PixelFormat::BGR10XR,
+             PixelFormat::BGR10XRSRGB,
+             PixelFormat::BGRA10XR,
++            PixelFormat::BGRA10XRSRGB,
+             PixelFormat::RGB10A82PXR10,
+         ] {
+-            let four = pf == PixelFormat::BGRA10XR;
++            let four = matches!(pf, PixelFormat::BGRA10XR | PixelFormat::BGRA10XRSRGB);
+             let planes = pf == PixelFormat::RGB10A82PXR10;
+             // The write the function records: `RGB10A8_2P_XR10`'s alpha plane at Vulkan's color
+             // attachment 1, past the pipeline's one.
+@@ -644,7 +641,7 @@ fn fragment_outputs_to_unorm_targets_write_codes() {
+                     let inputs = fragment_inputs(&r, &p);
+                     let compiled = compile_with(&bc, entry, &p, &inputs);
+                     let destination_alpha = (four || planes) && name == "destination-over";
+-                    if destination_alpha && stem == "moltenvk-m3" {
++                    if destination_alpha && stem == "moltenvk-m3" && pf != PixelFormat::BGRA10XRSRGB {
+                         match compiled {
+                             Err(Error::Unsupported(u)) => {
+                                 super::blended_pipelines::lacks_fetch(&u, &what)
+@@ -653,7 +650,7 @@ fn fragment_outputs_to_unorm_targets_write_codes() {
+                         }
+                         continue;
+                     }
+-                    let shader = destination_alpha || pf == PixelFormat::BGR10XRSRGB;
++                    let shader = destination_alpha || crate::metal::format::extended_unorm_srgb(pf);
+                     let f = compiled.unwrap_or_else(|e| panic!("{what}: {e}"));
+                     // Only a shader blend encodes the result in the function.
+                     assert_eq!(
+diff --git a/crates/metal2vulkan/src/tests/engine_fragment.rs b/crates/metal2vulkan/src/tests/engine_fragment.rs
+index bf0ac49f8643c42966b0499f7aef83661a812c6e..940b1b32cb65beb88dba6c696b86617b51b63e3c 100644
+--- a/crates/metal2vulkan/src/tests/engine_fragment.rs
++++ b/crates/metal2vulkan/src/tests/engine_fragment.rs
+@@ -507,6 +507,7 @@ fn a_fetched_extended_unorm_attachment_is_decoded() {
+         (PixelFormat::BGR10XR, &blend, "exf_fetch_blend"),
+         (PixelFormat::BGR10XRSRGB, &blend, "exf_fetch_blend"),
+         (PixelFormat::BGRA10XR, &blend, "exf_fetch_blend"),
++        (PixelFormat::BGRA10XRSRGB, &blend, "exf_fetch_blend"),
+         (PixelFormat::RGB10A82PXR10, &rgb, "xrf_fetch_read_rgb"),
+         (PixelFormat::RGB10A82PXR10, &rgb, "xrf_fetch_read_rgb_half"),
+     ];
+@@ -656,7 +657,6 @@ fn a_fetched_extended_range_attachment_is_refused() {
+         other => panic!("{what}: {:?}", other.as_ref().map(|a| &a.facts)),
+     };
+     let xr = [
+-        (PixelFormat::BGRA10XRSRGB, FormatCause::ExtendedRangeRead),
+         (
+             PixelFormat::RGB10A82PXR10SRGB,
+             FormatCause::ExtendedRangeRead,
+diff --git a/crates/metal2vulkan/tests/api_surface.rs b/crates/metal2vulkan/tests/api_surface.rs
+index edf766f38e8f146a4143c0d6b3ed88e77859cf67..9c3fb7b9d3bad44e1e8099d36482abdbbb96a503 100644
+--- a/crates/metal2vulkan/tests/api_surface.rs
++++ b/crates/metal2vulkan/tests/api_surface.rs
+@@ -334,6 +334,7 @@ surface! {
+         const COMPILED_STAGE_WEIGHT;
+         fn own_kernel;
+         struct ExecutionCounts E;
++        struct ExtendedRangeMipsBlock E;
+         enum OwnKernel N;
+         fn own_draw;
+         fn own_ycbcr_draw;
+@@ -579,6 +580,8 @@ surface! {
+         fn ycbcr_pass_refused;
+         fn ycbcr_clear;
+         fn extended_unorm_clear;
++        fn extended_unorm_srgb;
++        fn extended_unorm_sixteen;
+         fn clear_converted;
+         fn second_plane;
+         fn second_plane_clear;

@@ -28,21 +28,21 @@ Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
 ---
  .../include/reims_graphics_wire.h             |   7 +-
  crates/reims-vgpu-graphics/src/wire.rs        |   6 +-
- .../src/graphics/decode/shared_textures.rs    | 119 +++++++++++++++---
- guest/bundle/src/RgfxCommandObjects.mm        |  10 +-
+ .../src/graphics/decode/shared_textures.rs    | 116 +++++++++++++++---
+ guest/bundle/src/RgfxCommandObjects.mm        |   9 +-
  guest/bundle/src/RgfxResource.h               |  24 ++++
  guest/bundle/src/RgfxResource.mm              |  10 ++
  guest/bundle/src/RgfxSeparateDepthStencil.mm  |  32 +++--
  guest/bundle/src/RgfxTexture.mm               |   5 +
  guest/bundle/tests/protocol_tests.mm          |  24 ++++
  guest/bundle/tests/shell_tests.mm             |  35 +++++-
- 10 files changed, 235 insertions(+), 37 deletions(-)
+ 10 files changed, 233 insertions(+), 35 deletions(-)
 
 diff --git a/crates/reims-vgpu-graphics/include/reims_graphics_wire.h b/crates/reims-vgpu-graphics/include/reims_graphics_wire.h
-index 1ea5bb3d96378c7d6de0cd5ad79a3c672cf06d20..03ea394a44a2b36916a71f555b1759583fd9de04 100644
+index 4a9f339f72a51f84741a71446a62db5ade40f8cd..f003993a07302e3f02e7338c2b5e19c967407c29 100644
 --- a/crates/reims-vgpu-graphics/include/reims_graphics_wire.h
 +++ b/crates/reims-vgpu-graphics/include/reims_graphics_wire.h
-@@ -3248,6 +3248,10 @@
+@@ -3321,6 +3321,10 @@
  // shape the storage was made in; otherwise the shape is zeros.
  #define RGFX_EVT_SHARED_TEXTURE 1042
  
@@ -53,9 +53,9 @@ index 1ea5bb3d96378c7d6de0cd5ad79a3c672cf06d20..03ea394a44a2b36916a71f555b175958
  // Event `SURFACE_HOLD_LOWERED` ([`RgfxSurfaceHoldLowered`], on the control completion ring,
  // `seqno` 0), where the guest took [`RGFX_FEATURE_EXT_SURFACE_HOLD`]: the host lowered the hold
  // word of the cached surface's block at `block_offset` after a read-write CPU lock set
-@@ -5973,7 +5977,8 @@ typedef struct {
-   uint32_t options;
-   // The four `MTLTextureSwizzle` channels, one byte each, red lowest.
+@@ -6096,7 +6100,8 @@ typedef struct {
+   // The four `MTLTextureSwizzle` channels, one byte each, red lowest: Metal's default is
+   // 0x05040302, and 0 is four Zeros, not the default.
    uint32_t swizzle;
 -  // Pads to a multiple of 8; 0.
 +  // Pads to a multiple of 8; 0, but in a `SHARED_TEXTURE`, where the host may set
@@ -64,10 +64,10 @@ index 1ea5bb3d96378c7d6de0cd5ad79a3c672cf06d20..03ea394a44a2b36916a71f555b175958
  } RgfxTextureDescriptor;
  
 diff --git a/crates/reims-vgpu-graphics/src/wire.rs b/crates/reims-vgpu-graphics/src/wire.rs
-index fd3d7210e4014709ded2e8a7baa1483a0b634e2c..0d588ddea20a74d2a8b9527b805dd27c59178bd3 100644
+index f446c08ab0c4597950e7f30b26ebca037d0bd891..bd6ffca83d2246c94089508eba9b15692b5ccc77 100644
 --- a/crates/reims-vgpu-graphics/src/wire.rs
 +++ b/crates/reims-vgpu-graphics/src/wire.rs
-@@ -1960,6 +1960,9 @@ pub const RGFX_EVT_PRIVATE_BLOCK: u32 = 0x411;
+@@ -2028,6 +2028,9 @@ pub const RGFX_EVT_PRIVATE_BLOCK: u32 = 0x411;
  /// [`RGFX_CMD_SHARED_TEXTURE_IMPORT`]'s `seqno`: its answer. `status` [`RGFX_STATUS_OK`] with the
  /// shape the storage was made in; otherwise the shape is zeros.
  pub const RGFX_EVT_SHARED_TEXTURE: u32 = 0x412;
@@ -77,9 +77,9 @@ index fd3d7210e4014709ded2e8a7baa1483a0b634e2c..0d588ddea20a74d2a8b9527b805dd27c
  /// Event `SURFACE_HOLD_LOWERED` ([`RgfxSurfaceHoldLowered`], on the control completion ring,
  /// `seqno` 0), where the guest took [`RGFX_FEATURE_EXT_SURFACE_HOLD`]: the host lowered the hold
  /// word of the cached surface's block at `block_offset` after a read-write CPU lock set
-@@ -4096,7 +4099,8 @@ pub struct RgfxTextureDescriptor {
-     pub options: u32,
-     /// The four `MTLTextureSwizzle` channels, one byte each, red lowest.
+@@ -4242,7 +4245,8 @@ pub struct RgfxTextureDescriptor {
+     /// The four `MTLTextureSwizzle` channels, one byte each, red lowest: Metal's default is
+     /// 0x05040302, and 0 is four Zeros, not the default.
      pub swizzle: u32,
 -    /// Pads to a multiple of 8; 0.
 +    /// Pads to a multiple of 8; 0, but in a `SHARED_TEXTURE`, where the host may set
@@ -88,23 +88,19 @@ index fd3d7210e4014709ded2e8a7baa1483a0b634e2c..0d588ddea20a74d2a8b9527b805dd27c
  }
  
 diff --git a/crates/reims-vgpu/src/graphics/decode/shared_textures.rs b/crates/reims-vgpu/src/graphics/decode/shared_textures.rs
-index 8c617301667d1b8a94d8f1a357bad8cc977acd34..2e6dea4de715c079a770b334691313e710527b87 100644
+index b643fc31da8d767bf64d820012664d072c687a30..2e77638ec5c007c1983c5acada98d8c073685038 100644
 --- a/crates/reims-vgpu/src/graphics/decode/shared_textures.rs
 +++ b/crates/reims-vgpu/src/graphics/decode/shared_textures.rs
-@@ -22,9 +22,9 @@ use std::mem::size_of;
+@@ -27,7 +27,7 @@ use std::mem::size_of;
  use std::sync::atomic::{AtomicUsize, Ordering};
  
  use reims_vgpu_graphics::wire::{
--    RGFX_CONTEXT_OBJ_ID_SHIFT, RGFX_EVT_SHARED_TEXTURE, RGFX_STATUS_INVALID_ARGUMENT,
--    RGFX_STATUS_NOT_FOUND, RGFX_STATUS_OK, RgfxMsgHeader, RgfxSharedTexture,
--    RgfxSharedTextureCreate, RgfxSharedTextureImport, RgfxSharedTextureName,
-+    RGFX_CONTEXT_OBJ_ID_SHIFT, RGFX_EVT_SHARED_TEXTURE, RGFX_SHARED_TEXTURE_UNREAD,
-+    RGFX_STATUS_INVALID_ARGUMENT, RGFX_STATUS_NOT_FOUND, RGFX_STATUS_OK, RgfxMsgHeader,
-+    RgfxSharedTexture, RgfxSharedTextureCreate, RgfxSharedTextureImport, RgfxSharedTextureName,
+-    RGFX_CMD_SHARED_TEXTURE_IMPORT, RGFX_CONTEXT_OBJ_ID_SHIFT, RGFX_EVT_SHARED_TEXTURE,
++    RGFX_CMD_SHARED_TEXTURE_IMPORT, RGFX_CONTEXT_OBJ_ID_SHIFT, RGFX_EVT_SHARED_TEXTURE, RGFX_SHARED_TEXTURE_UNREAD,
+     RGFX_STATUS_INVALID_ARGUMENT, RGFX_STATUS_NOT_FOUND, RGFX_STATUS_OK, RgfxMsgHeader,
+     RgfxSharedTexture, RgfxSharedTextureCreate, RgfxSharedTextureImport, RgfxSharedTextureName,
      RgfxSharedTextureUnname, RgfxTextureDescriptor,
- };
- use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
-@@ -47,6 +47,22 @@ fn context_of(obj_id: u64) -> u32 {
+@@ -55,6 +55,22 @@ fn context_of(obj_id: u64) -> u32 {
      (obj_id >> RGFX_CONTEXT_OBJ_ID_SHIFT) as u32
  }
  
@@ -127,7 +123,7 @@ index 8c617301667d1b8a94d8f1a357bad8cc977acd34..2e6dea4de715c079a770b334691313e7
  /// One storage shared across processes.
  struct Share<P: Platform> {
      /// The texture of the host's own address and index the holders' views lie over.
-@@ -55,6 +71,8 @@ struct Share<P: Platform> {
+@@ -63,6 +79,8 @@ struct Share<P: Platform> {
      desc: RgfxTextureDescriptor,
      /// The creator's view, to distinguish a live export from an import or a name alone.
      creator: u64,
@@ -136,7 +132,7 @@ index 8c617301667d1b8a94d8f1a357bad8cc977acd34..2e6dea4de715c079a770b334691313e7
      /// The ids of the views over it.
      holders: HashSet<u64>,
      /// Its names, each held until its unname.
-@@ -140,6 +158,7 @@ impl<P: Platform> SharedTextures<P> {
+@@ -172,6 +190,7 @@ impl<P: Platform> SharedTextures<P> {
                  storage,
                  desc,
                  creator: obj_id,
@@ -144,7 +140,7 @@ index 8c617301667d1b8a94d8f1a357bad8cc977acd34..2e6dea4de715c079a770b334691313e7
                  holders: HashSet::from([obj_id]),
                  names: Vec::new(),
              },
-@@ -158,16 +177,7 @@ impl<P: Platform> SharedTextures<P> {
+@@ -190,16 +209,7 @@ impl<P: Platform> SharedTextures<P> {
      /// Each frame keeps its own name, view, index and lifetime.
      fn v201_depth(&self, id: u64, d: &RgfxTextureDescriptor) -> Option<P::Texture> {
          let context = context_of(id);
@@ -162,7 +158,7 @@ index 8c617301667d1b8a94d8f1a357bad8cc977acd34..2e6dea4de715c079a770b334691313e7
              return None;
          }
          self.state
-@@ -206,12 +216,12 @@ impl<P: Platform> SharedTextures<P> {
+@@ -238,12 +248,12 @@ impl<P: Platform> SharedTextures<P> {
          true
      }
  
@@ -179,7 +175,15 @@ index 8c617301667d1b8a94d8f1a357bad8cc977acd34..2e6dea4de715c079a770b334691313e7
      }
  
      /// `obj_id` is a new view over the storage `name` names (`SHARED_TEXTURE_IMPORT`): false where
-@@ -439,7 +449,7 @@ impl<P: Platform> GraphicsDecoder<P> {
+@@ -345,6 +355,7 @@ impl<P: Platform> SharedTextures<P> {
+             desc: saved.desc,
+             // A restored share has no known live exporter. Keep its contents separate.
+             creator: 0,
++            unread: false,
+             holders: HashSet::new(),
+             names: saved.names.clone(),
+         };
+@@ -582,7 +593,7 @@ impl<P: Platform> GraphicsDecoder<P> {
          {
              return Ok(Some(answer(RGFX_STATUS_INVALID_ARGUMENT, none)));
          }
@@ -188,9 +192,9 @@ index 8c617301667d1b8a94d8f1a357bad8cc977acd34..2e6dea4de715c079a770b334691313e7
              return Ok(Some(answer(RGFX_STATUS_NOT_FOUND, none)));
          };
          let Some(view) = view_over::<P>(&storage, &desc, m.resource_id)? else {
-@@ -449,6 +459,11 @@ impl<P: Platform> GraphicsDecoder<P> {
-             return Ok(Some(answer(RGFX_STATUS_NOT_FOUND, none)));
+@@ -593,6 +604,11 @@ impl<P: Platform> GraphicsDecoder<P> {
          }
+         self.record_create(message);
          self.store(m.obj_id, Entry::of(ObjHandle::Texture(view)));
 +        desc.reserved_2c = if unread {
 +            RGFX_SHARED_TEXTURE_UNREAD
@@ -200,7 +204,7 @@ index 8c617301667d1b8a94d8f1a357bad8cc977acd34..2e6dea4de715c079a770b334691313e7
          Ok(Some(answer(RGFX_STATUS_OK, desc)))
      }
  
-@@ -654,6 +669,70 @@ mod tests {
+@@ -798,6 +814,70 @@ mod tests {
          }
      }
  
@@ -271,7 +275,7 @@ index 8c617301667d1b8a94d8f1a357bad8cc977acd34..2e6dea4de715c079a770b334691313e7
      #[test]
      fn on_vulkan_v201_depth_keeps_six_independent_names_and_views() {
          use crate::platform::ApiPlatform as _;
-@@ -711,7 +790,9 @@ mod tests {
+@@ -855,7 +935,9 @@ mod tests {
                  .import_shared_texture(&import(id, n + 1, n + 65))
                  .unwrap()
                  .unwrap();
@@ -283,10 +287,10 @@ index 8c617301667d1b8a94d8f1a357bad8cc977acd34..2e6dea4de715c079a770b334691313e7
          }
          assert_eq!(keys(&dec, 782), held);
 diff --git a/guest/bundle/src/RgfxCommandObjects.mm b/guest/bundle/src/RgfxCommandObjects.mm
-index a804fd776ab271dbdd324b030259bde407feba16..6a02ec857d5594865ec6fc1d0b501fd6370d0be2 100644
+index 46ca9260919a4526d628bee2c0be3a88a16e6339..6494c9adb8fb17017457d1c952d08177690eade9 100644
 --- a/guest/bundle/src/RgfxCommandObjects.mm
 +++ b/guest/bundle/src/RgfxCommandObjects.mm
-@@ -323,6 +323,8 @@ __attribute__((always_inline)) inline uint64_t rgfxNote(RgfxEncoder *enc, __unsa
+@@ -359,6 +359,8 @@ __attribute__((always_inline)) inline uint64_t rgfxNote(RgfxEncoder *enc, __unsa
  			rgfxNoteShadowAs(enc, obj, how);
  		if (surface)
  			rgfxIOSurfaceNoteUse(enc, obj);
@@ -295,7 +299,7 @@ index a804fd776ab271dbdd324b030259bde407feba16..6a02ec857d5594865ec6fc1d0b501fd6
  	}
  	id = r->_objId;
  	if (enc != nullptr) {
-@@ -332,8 +334,9 @@ __attribute__((always_inline)) inline uint64_t rgfxNote(RgfxEncoder *enc, __unsa
+@@ -368,8 +370,9 @@ __attribute__((always_inline)) inline uint64_t rgfxNote(RgfxEncoder *enc, __unsa
  			enc->keep((__bridge const void *)obj, true);
  		}
  		// With no copy of app memory alive, this one has none, and never will: a resource's
@@ -307,24 +311,23 @@ index a804fd776ab271dbdd324b030259bde407feba16..6a02ec857d5594865ec6fc1d0b501fd6
  			enc->namedNote((__bridge const void *)obj, id);
  	}
  	return id;
-@@ -490,6 +493,9 @@ void noteRenderPassWrites(RgfxEncoder *enc, MTLRenderPassDescriptor *d)
- 		note(d.colorAttachments[i].resolveTexture);
- 	}
- 	note(d.depthAttachment.texture);
-+	if (d.depthAttachment.loadAction == MTLLoadActionLoad &&
-+	    RgfxIsResource(d.depthAttachment.texture))
-+		RgfxReadsUnread((RgfxResource *)d.depthAttachment.texture, "a pass's load");
- 	note(d.depthAttachment.resolveTexture);
- 	note(d.stencilAttachment.texture);
- 	note(d.stencilAttachment.resolveTexture);
+@@ -717,6 +720,8 @@ uint32_t fillRenderPass(MTLRenderPassDescriptor *d, RgfxRenderPassDesc *desc,
+ 
+ 	MTLRenderPassDepthAttachmentDescriptor *dep = d.depthAttachment;
+ 	textures->depth.texture = dep.texture;
++	if (dep.loadAction == MTLLoadActionLoad && RgfxIsResource(textures->depth.texture))
++		RgfxReadsUnread((RgfxResource *)textures->depth.texture, "a pass's load");
+ 	textures->depth.resolve = dep.resolveTexture;
+ 	if (const uint64_t texture = rgfxId(textures->depth.texture); texture != 0) {
+ 		desc->depth.texture_obj_id = texture;
 diff --git a/guest/bundle/src/RgfxResource.h b/guest/bundle/src/RgfxResource.h
-index 8c6599c65143f862c2c19823443c7ebee865a229..4cd3ba1cd8d0e61a31541ea182da23cd86b4eadd 100644
+index 859eb8c220abca8e3d82c74e787c9ee158d89d80..0ed3cc071049738572b342d531678adb0db98dae 100644
 --- a/guest/bundle/src/RgfxResource.h
 +++ b/guest/bundle/src/RgfxResource.h
-@@ -70,6 +70,10 @@ NS_ASSUME_NONNULL_BEGIN
- 	// and for a texture or view over one whose note is yet to go, cleared once the buffer's note
- 	// is posted, and never set again. Read and written by atomic builtins.
- 	uint8_t _rgfxEscape;
+@@ -73,6 +73,10 @@ NS_ASSUME_NONNULL_BEGIN
+ 	// The RGFX_RESOURCE_KIND_* of the object, plus one, kept at the first useResource: or barrier
+ 	// that names it (rgfxResourceKind); 0 before. Read and written by atomic builtins.
+ 	uint8_t _rgfxKind;
 +	// Whether the object is a texture opened from another process's handle that the host says
 +	// nobody reads (RGFX_SHARED_TEXTURE_UNREAD), or a view of one: what only writes it may be left
 +	// out until this process reads one (RgfxTexelsUnread, RgfxReadsUnread). Set as it is made.
@@ -332,7 +335,7 @@ index 8c6599c65143f862c2c19823443c7ebee865a229..4cd3ba1cd8d0e61a31541ea182da23cd
  	// The command buffers in flight that name the object's memory: submitted and not yet
  	// complete (RgfxInFlightBegin, RgfxInFlightEnd), counted where `_rgfxInFlightAt` points: at
  	// `_rgfxInFlight`, or at the count of the object whose memory it lies over (a view's texture,
-@@ -220,6 +224,26 @@ inline void RgfxEscapes(__unsafe_unretained RgfxResource *_Nonnull r, uint32_t k
+@@ -223,6 +227,26 @@ inline void RgfxEscapes(__unsafe_unretained RgfxResource *_Nonnull r, uint32_t k
  		[r rgfxNoteEscape:kind];
  }
  
@@ -360,10 +363,10 @@ index 8c6599c65143f862c2c19823443c7ebee865a229..4cd3ba1cd8d0e61a31541ea182da23cd
  BOOL RgfxResourcesAlias(RgfxResource *a, id _Nullable b);
  
 diff --git a/guest/bundle/src/RgfxResource.mm b/guest/bundle/src/RgfxResource.mm
-index 9b7cc2d2e99efcb96e3d0672f24cc165f401582a..b20b075fce3b919661a8ec3f22a46b8b1c64e2a2 100644
+index b881a94c6eb129a3f00d6033b6e6371f4dedb00e..69ef57e47ecf1f35a382434926be9e74cb23b8ae 100644
 --- a/guest/bundle/src/RgfxResource.mm
 +++ b/guest/bundle/src/RgfxResource.mm
-@@ -73,6 +73,16 @@ void reportWaits(uint64_t now)
+@@ -74,6 +74,16 @@ void reportWaits(uint64_t now)
  }
  } // namespace
  
@@ -487,10 +490,10 @@ index 43c0c4de9e12fd603f362a520b0be2f9b553c4a0..5c8a3216403decfa9a9ebf6dcba68d73
  		return stores.droppedStencilStore;
  	}
 diff --git a/guest/bundle/src/RgfxTexture.mm b/guest/bundle/src/RgfxTexture.mm
-index e1fdf5dda72c5ce8ee1d44be52fc282833bf6365..30e6b48f2fac8eacfb55a38c189324b8161752fd 100644
+index a568451e70c015160857758ae95dc43ca359744e..8a16fa92cc3bdcd0c4a47f733b515f33782f594b 100644
 --- a/guest/bundle/src/RgfxTexture.mm
 +++ b/guest/bundle/src/RgfxTexture.mm
-@@ -1959,6 +1959,8 @@ bool rgfxPromoteMsaaDepthStencilRead(MTLTextureDescriptor *descriptor,
+@@ -2019,6 +2019,8 @@ bool rgfxPromoteMsaaDepthStencilRead(MTLTextureDescriptor *descriptor,
  		serializer->refused(created); // nothing was made: the resource id goes back
  		return nil;
  	}
@@ -499,7 +502,7 @@ index e1fdf5dda72c5ce8ee1d44be52fc282833bf6365..30e6b48f2fac8eacfb55a38c189324b8
  	RgfxTexture *t = [[RgfxTexture alloc] initWithObjId:created.obj_id
  	                                        gpuAddress:0
  	                                        resourceId:created.resource_id
-@@ -1970,6 +1972,7 @@ bool rgfxPromoteMsaaDepthStencilRead(MTLTextureDescriptor *descriptor,
+@@ -2030,6 +2032,7 @@ bool rgfxPromoteMsaaDepthStencilRead(MTLTextureDescriptor *descriptor,
  		CFRetain(token);
  		t->_shareToken = token;
  		t->_shareNamed = YES;
@@ -507,15 +510,15 @@ index e1fdf5dda72c5ce8ee1d44be52fc282833bf6365..30e6b48f2fac8eacfb55a38c189324b8
  		t.label = handle.label;
  	}
  	return t;
-@@ -2162,6 +2165,7 @@ IOSurfaceRef rgfxNewShareToken(id<MTLDevice> device)
+@@ -2225,6 +2228,7 @@ IOSurfaceRef rgfxNewShareToken(id<MTLDevice> device)
  - (MTLResourceID)gpuResourceID
  {
  	RgfxEscapes(self, RGFX_BUFFER_ESCAPED_RESOURCE_ID);
 +	RgfxReadsUnread(self, "its resource id");
  	MTLResourceID rid;
  	rid._impl = _resourceId;
- 	// metal2vulkan's RESOURCE-ID.md: an argument buffer needs the format
-@@ -2378,6 +2382,7 @@ IOSurfaceRef rgfxNewShareToken(id<MTLDevice> device)
+ 	// A compute kernel needs the format to decode the unsigned image behind the
+@@ -2439,6 +2443,7 @@ IOSurfaceRef rgfxNewShareToken(id<MTLDevice> device)
  		view->_rgfxInFlightAt = _rgfxInFlightAt;
  		// A view of a texture over a buffer owes the buffer's escape note while it does.
  		view->_rgfxEscape = __atomic_load_n(&_rgfxEscape, __ATOMIC_RELAXED);
@@ -524,10 +527,10 @@ index e1fdf5dda72c5ce8ee1d44be52fc282833bf6365..30e6b48f2fac8eacfb55a38c189324b8
  		view->_rgfxSurfaceRoot = _rgfxSurfaceRoot;
  		view->_parentLevel = static_cast<NSUInteger>(base);
 diff --git a/guest/bundle/tests/protocol_tests.mm b/guest/bundle/tests/protocol_tests.mm
-index 3b2322d46b9e89b6d0c9c59af234c5941a975e9f..f8083b23a5d1aea8ab546ac5b5ad0f137c1e62b7 100644
+index d3bed5fc32dc02126762065d0bccb73e848652bf..9b9dff34651ba41862a0d84875ee38546c022a6e 100644
 --- a/guest/bundle/tests/protocol_tests.mm
 +++ b/guest/bundle/tests/protocol_tests.mm
-@@ -63,6 +63,7 @@
+@@ -64,6 +64,7 @@
  #include "../../kext/src/RgfxSharedTextureNames.hpp" // rgfxShtexKextWord
  
  void rgfxProtocolTests(const char *self);
@@ -535,7 +538,7 @@ index 3b2322d46b9e89b6d0c9c59af234c5941a975e9f..f8083b23a5d1aea8ab546ac5b5ad0f13
  int rgfxProtocolFairShareCase(const char *name);
  void drainRing(TestRing &ring); // shell_tests.mm
  
-@@ -3295,6 +3296,27 @@ void test_shared_textures()
+@@ -3364,6 +3365,27 @@ void test_shared_textures()
  	CHECK(o.isShareable == YES && [o.label isEqualToString:@"shtex-label"]);
  	MTLSharedTextureHandle *oh = [o newSharedTextureHandle];
  	CHECK(oh != nil && [oh ioSurface] == token && kext.exports == 1);
@@ -563,7 +566,7 @@ index 3b2322d46b9e89b6d0c9c59af234c5941a975e9f..f8083b23a5d1aea8ab546ac5b5ad0f13
  	CHECK(!sharedTextureMessageOn(control)); // the kext posts the name and the import
  
  	// The kext opens nothing: nil, and the resource id goes back.
-@@ -4686,6 +4708,8 @@ void test_a_release_waits_for_the_buffers_committed_before_it()
+@@ -4833,6 +4855,8 @@ void test_a_release_waits_for_the_buffers_committed_before_it()
  
  } // namespace
  
@@ -573,10 +576,10 @@ index 3b2322d46b9e89b6d0c9c59af234c5941a975e9f..f8083b23a5d1aea8ab546ac5b5ad0f13
  {
  	test_inline_bytes();
 diff --git a/guest/bundle/tests/shell_tests.mm b/guest/bundle/tests/shell_tests.mm
-index 9d6c132543db85f782deeb5e75d30a258e1cc3f4..6bf4657d95985de25afbbdb6e5e07f0ea58a8856 100644
+index 5c3b43f9089bc2a54b0787750fb31c29e6a16c47..389c01cd73de5f5005774c267f02ae57f6459cd5 100644
 --- a/guest/bundle/tests/shell_tests.mm
 +++ b/guest/bundle/tests/shell_tests.mm
-@@ -26744,6 +26744,7 @@ void test_reply_reader_close()
+@@ -28257,6 +28257,7 @@ void test_reply_reader_close()
  }
  
  void rgfxProtocolTests(const char *self);
@@ -584,7 +587,7 @@ index 9d6c132543db85f782deeb5e75d30a258e1cc3f4..6bf4657d95985de25afbbdb6e5e07f0e
  int rgfxProtocolFairShareCase(const char *name);
  void rgfxArchiveTests();
  void rgfxResourceTests();
-@@ -27221,7 +27222,8 @@ void test_separate_depth_stencil_transfers()
+@@ -28734,7 +28735,8 @@ void test_separate_depth_stencil_transfers()
  // stores the multisampled texture and resolves from it after the pass.
  void test_separate_depth_resolved_in_the_pass()
  {
@@ -594,7 +597,7 @@ index 9d6c132543db85f782deeb5e75d30a258e1cc3f4..6bf4657d95985de25afbbdb6e5e07f0e
  	struct Case {
  		bool alone;
  		MTLMultisampleDepthResolveFilter filter;
-@@ -27251,7 +27253,13 @@ void test_separate_depth_resolved_in_the_pass()
+@@ -28764,7 +28766,13 @@ void test_separate_depth_resolved_in_the_pass()
  	     How::After},
  	    {true, kSample0, kClear, MTLStoreActionUnknown, kDrop, 1, false, How::After},
  	    {true, kSample0, kClear, kResolve, MTLStoreActionStore, 1, false, How::After},
@@ -608,7 +611,7 @@ index 9d6c132543db85f782deeb5e75d30a258e1cc3f4..6bf4657d95985de25afbbdb6e5e07f0e
  	for (const Case &c : cases) {
  		Fixture fx(0x40000);
  		TestRing &submit = *new TestRing(0x40000);
-@@ -27289,6 +27297,12 @@ void test_separate_depth_resolved_in_the_pass()
+@@ -28802,6 +28810,12 @@ void test_separate_depth_resolved_in_the_pass()
  		RgfxTexture *stencil = texture(MTLPixelFormatStencil8, 4);
  		RgfxTexture *into = texture(MTLPixelFormatDepth32Float, 1);
  		CHECK(depth != nil && stencil != nil && into != nil);
@@ -621,7 +624,7 @@ index 9d6c132543db85f782deeb5e75d30a258e1cc3f4..6bf4657d95985de25afbbdb6e5e07f0e
  		MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
  		if (c.layers > 1)
  			rp.renderTargetArrayLength = c.layers;
-@@ -27339,7 +27353,7 @@ void test_separate_depth_resolved_in_the_pass()
+@@ -28852,7 +28866,7 @@ void test_separate_depth_resolved_in_the_pass()
  				continue;
  			CHECK(made.desc.width == 40 && made.desc.height == 24 &&
  			      made.desc.array_length == c.layers);
@@ -630,7 +633,7 @@ index 9d6c132543db85f782deeb5e75d30a258e1cc3f4..6bf4657d95985de25afbbdb6e5e07f0e
  			if (made.desc.sample_count == 4) {
  				CHECK(multisampled == 0);
  				multisampled = made.obj_id;
-@@ -27379,7 +27393,10 @@ void test_separate_depth_resolved_in_the_pass()
+@@ -28892,7 +28906,10 @@ void test_separate_depth_resolved_in_the_pass()
  				}
  				passes++;
  				CHECK(p.depth.texture_obj_id == multisampled);
@@ -642,7 +645,7 @@ index 9d6c132543db85f782deeb5e75d30a258e1cc3f4..6bf4657d95985de25afbbdb6e5e07f0e
  					CHECK(p.depth.resolve_texture_obj_id == RGFX_OBJ_NONE &&
  					      p.stencil.resolve_texture_obj_id == RGFX_OBJ_NONE);
  					continue;
-@@ -27400,8 +27417,9 @@ void test_separate_depth_resolved_in_the_pass()
+@@ -28913,8 +28930,9 @@ void test_separate_depth_resolved_in_the_pass()
  				copies++;
  			}
  		}
@@ -653,7 +656,7 @@ index 9d6c132543db85f782deeb5e75d30a258e1cc3f4..6bf4657d95985de25afbbdb6e5e07f0e
  }
  
  // Required scratch work fails encoder creation, rather than submitting the original separate
-@@ -27652,6 +27670,15 @@ int main(int argc, char **argv)
+@@ -29165,6 +29183,15 @@ int main(int argc, char **argv)
  		return rgfxQueueTimings(argc >= 3 ? std::atoi(argv[2]) : 2000);
  	@autoreleasepool {
  		test_buffer_routing();

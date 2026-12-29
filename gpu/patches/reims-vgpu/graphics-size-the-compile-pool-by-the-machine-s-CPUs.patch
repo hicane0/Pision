@@ -21,16 +21,16 @@ Upstream-Status: Pending
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
 ---
- crates/reims-vgpu-vulkan/src/os.rs            | 43 +++++++++++
- crates/reims-vgpu/src/graphics/compile.rs     | 71 +++++++++++--------
+ crates/reims-vgpu-vulkan/src/os.rs            | 43 +++++++++++++++
+ crates/reims-vgpu/src/graphics/compile.rs     | 53 ++++++++-----------
  crates/reims-vgpu/src/graphics/decode/lane.rs |  2 +-
- 3 files changed, 84 insertions(+), 32 deletions(-)
+ 3 files changed, 65 insertions(+), 33 deletions(-)
 
 diff --git a/crates/reims-vgpu-vulkan/src/os.rs b/crates/reims-vgpu-vulkan/src/os.rs
-index 5c18c27f10b760f1170b5d75e31abcaf26f80ca3..261606fd221c83590c90f0dc93e25296fe1de27e 100644
+index 0ca8e8700b54588bbd375e01f9aa2268893b7fba..69367f35b0c82e0c137a03bcf367de5cd3705724 100644
 --- a/crates/reims-vgpu-vulkan/src/os.rs
 +++ b/crates/reims-vgpu-vulkan/src/os.rs
-@@ -95,6 +95,38 @@ pub fn lower_this_thread() {
+@@ -101,6 +101,38 @@ pub fn lower_this_thread() {
          libc::setpriority(libc::PRIO_PROCESS as _, 0, 10);
      }
  }
@@ -69,7 +69,7 @@ index 5c18c27f10b760f1170b5d75e31abcaf26f80ca3..261606fd221c83590c90f0dc93e25296
  /// Each live thread of the process, its OS ID, name and CPU time, read at a host's ask for the
  /// pacing line (`crate::pacing`): from `/proc/self/task` on Linux, with the Mach thread info calls
  /// on macOS, and from a ToolHelp snapshot with `GetThreadTimes` on Windows
-@@ -233,6 +265,17 @@ pub(crate) mod tests {
+@@ -239,6 +271,17 @@ pub(crate) mod tests {
      use super::*;
      use crate::core::platform::os::vm::HostVm as _;
  
@@ -88,10 +88,10 @@ index 5c18c27f10b760f1170b5d75e31abcaf26f80ca3..261606fd221c83590c90f0dc93e25296
      #[test]
      fn the_tests_page_is_the_hosts() {
 diff --git a/crates/reims-vgpu/src/graphics/compile.rs b/crates/reims-vgpu/src/graphics/compile.rs
-index 05f809ba880d638f12018f0b2ad31f9063a83213..b6165da6281325aca5e1a32ac7c0b53df028540c 100644
+index 381a1cb2f9672eba97298117c5719da4010ea0c5..d4cc342480f881e82d71daf17544fa5fce4021f2 100644
 --- a/crates/reims-vgpu/src/graphics/compile.rs
 +++ b/crates/reims-vgpu/src/graphics/compile.rs
-@@ -185,17 +185,6 @@ use zerocopy::FromBytes;
+@@ -201,17 +201,6 @@ use zerocopy::FromBytes;
  const MIN_THREADS: usize = 2;
  const MAX_THREADS: usize = 8;
  
@@ -109,7 +109,7 @@ index 05f809ba880d638f12018f0b2ad31f9063a83213..b6165da6281325aca5e1a32ac7c0b53d
  /// Bounds concurrent speculative pre-pass compiles so synchronous creates always keep dedicated
  /// threads (1 reserved up to 4 workers, 2 reserved at 5+ workers).
  fn prepass_limit(started: usize) -> usize {
-@@ -601,14 +590,24 @@ pub(crate) struct CompilePool {
+@@ -784,15 +773,24 @@ pub(crate) struct CompilePool {
  }
  
  impl CompilePool {
@@ -126,10 +126,11 @@ index 05f809ba880d638f12018f0b2ad31f9063a83213..b6165da6281325aca5e1a32ac7c0b53d
 +    /// (the module docs, "A thread left to the others"), so all of its creates go one by one.
      pub(crate) fn new(now: Now) -> CompilePool {
 -        let cores = std::thread::available_parallelism().map_or(MIN_THREADS, |n| n.get());
--        CompilePool::with_threads(compile_pool_threads(cores), now)
+-        let room = reims_vgpu_vulkan::os::free_memory_beside_guest;
+-        CompilePool::with_threads(compile_pool_threads(cores), now, room)
 +        let cpus = reims_vgpu_vulkan::os::cpus();
-+        let pool = CompilePool::with_threads(cpus.clamp(MIN_THREADS, MAX_THREADS), now);
-+        let held_most = pool.shared.state.lock().held_most;
++        let pool = CompilePool::with_threads(cpus.clamp(MIN_THREADS, MAX_THREADS), now, reims_vgpu_vulkan::os::free_memory_beside_guest);
++        let held_most = pool.shared.state.lock().per_context;
 +        log::warn!(
 +            target: "reims_vgpu::graphics",
 +            "pipelines compile on {} threads, one process's on {held_most} of them at the most \
@@ -141,33 +142,7 @@ index 05f809ba880d638f12018f0b2ad31f9063a83213..b6165da6281325aca5e1a32ac7c0b53d
      }
  
      /// The platform's monotonic clock, as the pool reads it.
-@@ -1799,6 +1798,25 @@ mod tests {
-         pool.wait_idle();
-     }
- 
-+    /// A pool of two threads runs one context's compiles one by one, one of four three at once:
-+    /// what a pool sized by a cpuset of two CPUs cost visionOS's shell, whose creates each waited
-+    /// for the whole of the one before
-+    #[test]
-+    fn a_pool_of_two_threads_is_one_for_a_context() {
-+        for (threads, at_once) in [(2, 1), (4, 3)] {
-+            let pool = pool(threads);
-+            let gate = Arc::new(Gate::default());
-+            gate.set(false);
-+            let _open = OpensOnDrop(Arc::clone(&gate));
-+            for _ in 0..5 {
-+                endless(&pool, &gate, CompileKind::Pipeline, 1);
-+            }
-+            assert_eq!(took(&pool, at_once).len(), at_once);
-+            let state = pool.shared.state.lock();
-+            assert_eq!(state.next_of(CompileKind::Pipeline, false), None, "of {threads}");
-+        }
-+    }
-+
-     /// A pool of one thread runs every context's compiles on it, as none is left to leave
-     #[test]
-     fn one_thread_is_every_context_s() {
-@@ -2093,18 +2111,9 @@ mod tests {
+@@ -2516,18 +2514,9 @@ mod tests {
      }
  
      #[test]
@@ -191,7 +166,7 @@ index 05f809ba880d638f12018f0b2ad31f9063a83213..b6165da6281325aca5e1a32ac7c0b53d
      }
  }
 diff --git a/crates/reims-vgpu/src/graphics/decode/lane.rs b/crates/reims-vgpu/src/graphics/decode/lane.rs
-index b459fb7eaf62ab4f23214382059a293e64acb2f0..f7f78fb7158c55af5d54cc17e13bd2dd938a224d 100644
+index ff31c94312895667acbed76bef3a3fa7a1600707..6727de35f0a6a82815baa560dd852bce4e626371 100644
 --- a/crates/reims-vgpu/src/graphics/decode/lane.rs
 +++ b/crates/reims-vgpu/src/graphics/decode/lane.rs
 @@ -158,7 +158,7 @@ impl Budget {

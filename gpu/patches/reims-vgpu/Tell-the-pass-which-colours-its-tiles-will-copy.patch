@@ -20,10 +20,10 @@ Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
  6 files changed, 78 insertions(+), 21 deletions(-)
 
 diff --git a/crates/reims-vgpu-vulkan/src/core/platform/descriptor.rs b/crates/reims-vgpu-vulkan/src/core/platform/descriptor.rs
-index b85f1c39bcca811472ceecb6c7454c53648e24fb..43072b99f309afe44a9ccad870d862557ca5064b 100644
+index efdb88fb787f1efa9bd28d222568754b0eeedf71..f6accb19268fed9dbd8471db99bc45cea33afbb3 100644
 --- a/crates/reims-vgpu-vulkan/src/core/platform/descriptor.rs
 +++ b/crates/reims-vgpu-vulkan/src/core/platform/descriptor.rs
-@@ -89,6 +89,8 @@ pub trait RenderPassDescriptor<P: Platform>: Handle {
+@@ -74,6 +74,8 @@ pub trait RenderPassDescriptor<P: Platform>: Handle {
      /// (`[[color(n)]]`), so a Vulkan backend that defers two-subpass own-inputs setup can open
      /// directly in its own-inputs form without a mid-pass upgrade.
      fn set_prefer_own_inputs(&self, _prefer: bool) {}
@@ -33,10 +33,10 @@ index b85f1c39bcca811472ceecb6c7454c53648e24fb..43072b99f309afe44a9ccad870d86255
      /// ([`RenderPipeline::clears`](super::resource::RenderPipeline::clears)), so a Vulkan backend
      /// may render a pass of several samples at one, into its resolve textures.
 diff --git a/crates/reims-vgpu-vulkan/src/core/platform/resource.rs b/crates/reims-vgpu-vulkan/src/core/platform/resource.rs
-index 31aa2006d21be873e022e5b0bdb7453f4986b081..5994fc0d486626f6c164374b7547ad9ac914a2d1 100644
+index 09bdb07bc82a73e2097d75ae12d810665741d739..305eae098a48b38852a39312051f5d5e5e1b7ffa 100644
 --- a/crates/reims-vgpu-vulkan/src/core/platform/resource.rs
 +++ b/crates/reims-vgpu-vulkan/src/core/platform/resource.rs
-@@ -711,6 +711,10 @@ pub trait RenderPipeline<P: Platform>: Handle {
+@@ -778,6 +778,10 @@ pub trait RenderPipeline<P: Platform>: Handle {
      fn uses_own_inputs(&self) -> bool {
          false
      }
@@ -48,10 +48,10 @@ index 31aa2006d21be873e022e5b0bdb7453f4986b081..5994fc0d486626f6c164374b7547ad9a
      /// target, gives every sample of it one colour and one depth, and passes its depth and stencil
      /// tests. `false` where the platform does not know.
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/descriptor.rs b/crates/reims-vgpu-vulkan/src/rt_platform/descriptor.rs
-index 0e0da647c94fcdf8593bafaeebb0d15eab6df5a1..f26eaaf42d689ef1dddcca0a7c7784661e5b8973 100644
+index 44ddcca3514cd54b913b1024e98fc9ef347b3b85..a8492fcba49b49f44ac1ea58034f3d457f3bc754 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/descriptor.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/descriptor.rs
-@@ -417,6 +417,7 @@ struct Pass {
+@@ -374,6 +374,7 @@ struct Pass {
      render_area_hint: Option<[u32; 4]>,
      /// Optional Vulkan hint that a draw in this pass reads a colour attachment in place.
      prefer_own_inputs: bool,
@@ -59,7 +59,7 @@ index 0e0da647c94fcdf8593bafaeebb0d15eab6df5a1..f26eaaf42d689ef1dddcca0a7c778466
      /// Vulkan hint that every draw of the pass clears whole pixels.
      whole_pixels: bool,
      /// The one layer of a layered pass this one draws, and that pass's layers.
-@@ -451,6 +452,7 @@ impl Default for Pass {
+@@ -409,6 +410,7 @@ impl Default for Pass {
              visibility_result_type: VISIBILITY_RESET,
              render_area_hint: None,
              prefer_own_inputs: false,
@@ -67,7 +67,7 @@ index 0e0da647c94fcdf8593bafaeebb0d15eab6df5a1..f26eaaf42d689ef1dddcca0a7c778466
              whole_pixels: false,
              drawn_layer: None,
          }
-@@ -548,6 +550,7 @@ impl PassFields {
+@@ -510,6 +512,7 @@ impl PassFields {
          };
          out.render_area_hint = pass.render_area_hint;
          out.prefer_own_inputs = pass.prefer_own_inputs;
@@ -75,7 +75,7 @@ index 0e0da647c94fcdf8593bafaeebb0d15eab6df5a1..f26eaaf42d689ef1dddcca0a7c778466
          out.whole_pixels = pass.whole_pixels;
          out.drawn_layer = pass.drawn_layer;
          Ok(out)
-@@ -818,6 +821,10 @@ impl RenderPassDescriptor<RtPlatform> for RtObj<PassFields> {
+@@ -781,6 +784,10 @@ impl RenderPassDescriptor<RtPlatform> for RtObj<PassFields> {
          self.lock().prefer_own_inputs = prefer;
      }
  
@@ -87,10 +87,10 @@ index 0e0da647c94fcdf8593bafaeebb0d15eab6df5a1..f26eaaf42d689ef1dddcca0a7c778466
          self.lock().whole_pixels = whole;
      }
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/render_pipeline.rs b/crates/reims-vgpu-vulkan/src/rt_platform/render_pipeline.rs
-index d9c1024fd19ae43180a5cc61bbae4b3d7465a33f..32dfaba89738349b38998c6992c38eeab28306e3 100644
+index 14d089263a569ddc8b1b044422ef76f307c3697a..0a61d4017880963d93f70308a73564224a208c5a 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/render_pipeline.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/render_pipeline.rs
-@@ -806,6 +806,10 @@ impl RenderPipeline<RtPlatform> for RtObj<RtRenderPipeline> {
+@@ -1040,6 +1040,10 @@ impl RenderPipeline<RtPlatform> for RtObj<RtRenderPipeline> {
          (self.rt()).is_some_and(|state| state.uses_own_inputs())
      }
  
@@ -102,10 +102,10 @@ index d9c1024fd19ae43180a5cc61bbae4b3d7465a33f..32dfaba89738349b38998c6992c38eea
          self.clears
      }
 diff --git a/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs b/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
-index 2846581d9f5a7d4a6fd00fb2ae1543321416674b..fe11a3ced7f4bc14e425efc95427e6a306975ae5 100644
+index a812743fe07d1c48ebd0fe94dbc98e9a61ee1d3e..9e8920923bf14e809c8bf52da2cd2ca354aa408a 100644
 --- a/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
 +++ b/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
-@@ -4621,11 +4621,14 @@ impl<P: Platform> GraphicsDecoder<P> {
+@@ -5021,11 +5021,14 @@ impl<P: Platform> GraphicsDecoder<P> {
                      self.get_render_pipeline(id)
                          .ok()
                          .flatten()
@@ -121,7 +121,7 @@ index 2846581d9f5a7d4a6fd00fb2ae1543321416674b..fe11a3ced7f4bc14e425efc95427e6a3
                  if hints.prefer_own_inputs {
                      pass.set_prefer_own_inputs(true);
                  }
-@@ -5095,6 +5098,7 @@ fn unknown_op(tag: u16) -> Raise {
+@@ -5495,6 +5498,7 @@ fn unknown_op(tag: u16) -> Raise {
  struct RenderPassHints {
      render_area: Option<[u32; 4]>,
      prefer_own_inputs: bool,
@@ -129,7 +129,7 @@ index 2846581d9f5a7d4a6fd00fb2ae1543321416674b..fe11a3ced7f4bc14e425efc95427e6a3
  }
  
  /// Whether the pass whose ops `ops` begins with (what follows its `ENCODER_BEGIN_RENDER`) draws
-@@ -5111,6 +5115,7 @@ fn clears_alone(mut ops: &[u8], mut pipeline_clears: impl FnMut(u64) -> bool) ->
+@@ -5511,6 +5515,7 @@ fn clears_alone(mut ops: &[u8], mut pipeline_clears: impl FnMut(u64) -> bool) ->
                  render::PassOp::SetPipeline(id) => clears = pipeline_clears(id),
                  render::PassOp::Draw if clears => drawn = true,
                  render::PassOp::Draw
@@ -137,7 +137,7 @@ index 2846581d9f5a7d4a6fd00fb2ae1543321416674b..fe11a3ced7f4bc14e425efc95427e6a3
                  | render::PassOp::UnboundedDraw
                  | render::PassOp::Unbounded => return false,
                  render::PassOp::SetScissor(_) | render::PassOp::Other => {}
-@@ -5128,22 +5133,25 @@ fn clears_alone(mut ops: &[u8], mut pipeline_clears: impl FnMut(u64) -> bool) ->
+@@ -5528,22 +5533,25 @@ fn clears_alone(mut ops: &[u8], mut pipeline_clears: impl FnMut(u64) -> bool) ->
  ///   rect(s), or `None` if any draw uses the default (unset) scissor, if the pass has no draws
  ///   with a non-empty scissor, if any tile dispatch, ICB, deferred resolve/store-action change,
  ///   unexpected non-render op, or malformed/unterminated stream is encountered.
@@ -166,7 +166,7 @@ index 2846581d9f5a7d4a6fd00fb2ae1543321416674b..fe11a3ced7f4bc14e425efc95427e6a3
              };
          };
          if tag == RGFX_OP_ENCODER_END {
-@@ -5157,6 +5165,7 @@ fn render_pass_hints(
+@@ -5557,6 +5565,7 @@ fn render_pass_hints(
              return RenderPassHints {
                  render_area,
                  prefer_own_inputs,
@@ -174,7 +174,7 @@ index 2846581d9f5a7d4a6fd00fb2ae1543321416674b..fe11a3ced7f4bc14e425efc95427e6a3
              };
          }
          if matches!(
-@@ -5175,11 +5184,19 @@ fn render_pass_hints(
+@@ -5575,11 +5584,19 @@ fn render_pass_hints(
              return RenderPassHints {
                  render_area: None,
                  prefer_own_inputs,
@@ -195,7 +195,7 @@ index 2846581d9f5a7d4a6fd00fb2ae1543321416674b..fe11a3ced7f4bc14e425efc95427e6a3
              render::PassOp::Draw => {
                  if pipeline_fetches {
                      prefer_own_inputs = true;
-@@ -5208,17 +5225,12 @@ fn render_pass_hints(
+@@ -5608,17 +5625,12 @@ fn render_pass_hints(
              render::PassOp::Unbounded => scissor_valid = false,
              render::PassOp::Other => {}
          }
@@ -214,7 +214,7 @@ index 2846581d9f5a7d4a6fd00fb2ae1543321416674b..fe11a3ced7f4bc14e425efc95427e6a3
      }
  }
  
-@@ -5282,7 +5294,7 @@ fn pass_taken_apart(
+@@ -5682,7 +5694,7 @@ fn pass_taken_apart(
                      whole.get_or_insert("a draw with no pipeline");
                  }
              },
@@ -223,7 +223,7 @@ index 2846581d9f5a7d4a6fd00fb2ae1543321416674b..fe11a3ced7f4bc14e425efc95427e6a3
                  whole.get_or_insert("a tile dispatch or an indirect command buffer");
              }
              _ => {}
-@@ -5292,7 +5304,7 @@ fn pass_taken_apart(
+@@ -5692,7 +5704,7 @@ fn pass_taken_apart(
  
  #[cfg(test)]
  fn render_scissor_bounds(ops: &[u8]) -> Option<[u32; 4]> {
@@ -232,7 +232,7 @@ index 2846581d9f5a7d4a6fd00fb2ae1543321416674b..fe11a3ced7f4bc14e425efc95427e6a3
  }
  
  /// The op at the start of `ops`: its tag, its body and its whole length, or `None` where its
-@@ -17498,20 +17510,45 @@ mod tests {
+@@ -19058,20 +19070,45 @@ mod tests {
          ]
          .concat();
          assert_eq!(
@@ -280,7 +280,7 @@ index 2846581d9f5a7d4a6fd00fb2ae1543321416674b..fe11a3ced7f4bc14e425efc95427e6a3
          // clears_alone: pipeline 2 clears.
          let clears = |ops: &[Vec<u8>]| clears_alone(&ops.concat(), |id| id == 2);
          let (clear, other) = (set_pipe(2), set_pipe(1));
-@@ -17547,8 +17584,9 @@ mod tests {
+@@ -19107,8 +19144,9 @@ mod tests {
  
          let bound_without_draw = [set_pipe(1), draw(), set_pipe(2), end.clone()].concat();
          assert_eq!(
@@ -292,10 +292,10 @@ index 2846581d9f5a7d4a6fd00fb2ae1543321416674b..fe11a3ced7f4bc14e425efc95427e6a3
                  prefer_own_inputs: false,
              }
 diff --git a/crates/reims-vgpu/src/graphics/decode/render.rs b/crates/reims-vgpu/src/graphics/decode/render.rs
-index 82b92eb3fe166476c9f6f397775a4af927003d0d..39c5d606b484ab015072dcb9b84536611e08a5fe 100644
+index 442abf3bcfbbe8249b1ef0df0513a050a6195989..38e0b000c70b7c9f6ef25253df3c8a397e26d5c2 100644
 --- a/crates/reims-vgpu/src/graphics/decode/render.rs
 +++ b/crates/reims-vgpu/src/graphics/decode/render.rs
-@@ -318,8 +318,9 @@ pub(super) enum PassOp {
+@@ -154,8 +154,9 @@ pub(super) enum PassOp {
      SetPipeline(u64),
      /// A rasterized draw clipped to the active scissor rectangle(s).
      Draw,
@@ -307,7 +307,7 @@ index 82b92eb3fe166476c9f6f397775a4af927003d0d..39c5d606b484ab015072dcb9b8453661
      UnboundedDraw,
      /// An op whose pixel reach cannot be bounded by active scissor rectangle(s) (deferred
      /// resolve/store-action change, or malformed scissor op).
-@@ -372,9 +373,10 @@ pub(super) fn classify_pass_op(tag: u16, payload: &[u8]) -> PassOp {
+@@ -208,9 +209,10 @@ pub(super) fn classify_pass_op(tag: u16, payload: &[u8]) -> PassOp {
          }
          RGFX_OP_RENDER_DISPATCH_THREADS_PER_TILE
          | RGFX_OP_RENDER_DISPATCH_THREADS_PER_TILE_IN_REGION

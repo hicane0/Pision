@@ -13,15 +13,15 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
 ---
  guest/bundle/src/RgfxPipelineReflection.h    |  5 ++
- guest/bundle/src/RgfxPipelineReflectionOf.mm | 50 ++++++++++++--------
+ guest/bundle/src/RgfxPipelineReflectionOf.mm | 51 +++++++++++++-------
  guest/bundle/tests/shell_tests.mm            |  5 ++
- 3 files changed, 41 insertions(+), 19 deletions(-)
+ 3 files changed, 44 insertions(+), 17 deletions(-)
 
 diff --git a/guest/bundle/src/RgfxPipelineReflection.h b/guest/bundle/src/RgfxPipelineReflection.h
-index 391b09063714ca68e87bc2d7296bc49d3610979b..02bc338487c36cdb399ed32426ecac90f9802f4d 100644
+index 3987c74d7b2de02dc126ca924ba44889b4f95eda..df1505d7c3dbcc5a5dc2ca88b863553fd233165e 100644
 --- a/guest/bundle/src/RgfxPipelineReflection.h
 +++ b/guest/bundle/src/RgfxPipelineReflection.h
-@@ -183,6 +183,11 @@ NSError *_Nullable RgfxInvalidLocationError(const RgfxAirEntries &module, const
+@@ -188,6 +188,11 @@ NSError *_Nullable RgfxInvalidLocationError(const RgfxAirEntries &module, const
                                              const RgfxFunctionConstant *_Nullable values, uint32_t count,
                                              const RgfxFunctionConstant *_Nullable lacking, uint32_t lackingCount);
  
@@ -34,28 +34,20 @@ index 391b09063714ca68e87bc2d7296bc49d3610979b..02bc338487c36cdb399ed32426ecac90
  // Apple GPU's answers where its device is one (rgfxAppleGPU); where
  // `openCLMode` and the function is a kernel's of OpenCL mode (RgfxFunction's rgfxClBindings), as
 diff --git a/guest/bundle/src/RgfxPipelineReflectionOf.mm b/guest/bundle/src/RgfxPipelineReflectionOf.mm
-index ca097473c554cecac25bf5f46a8f664e6892d21c..4da57a40f25975b47b1ec7bb956225c4e0c6188b 100644
+index b34810812e486db2fef1092d4f8391b1f6a84ffa..4246d611ae8ac90381887ffe363b9fbc62104c95 100644
 --- a/guest/bundle/src/RgfxPipelineReflectionOf.mm
 +++ b/guest/bundle/src/RgfxPipelineReflectionOf.mm
-@@ -14,21 +14,25 @@
+@@ -15,8 +15,23 @@
  #include <mutex>
  #include <set>
  #include <string>
 +#include <utility>
  #include <vector>
  
--namespace {
--
--// Logs `why` for a pipeline of `what`, once per reason.
--void logOnce(NSString *what, NSString *why)
 +bool RgfxLogReflectionRefused(NSString *what, NSString *why)
- {
- 	// Never destroyed: a pipeline may be made on any thread while the process exits.
- 	static std::mutex &lock = *new std::mutex();
--	static std::set<std::string> &said = *new std::set<std::string>();
--	std::lock_guard<std::mutex> hold(lock);
--	if (said.insert(why.UTF8String).second)
--		rgfxLogLine(@"RGFX: %@: no reflection (%@); answered nil", what, why);
++{
++	// Never destroyed: a pipeline may be made on any thread while the process exits.
++	static std::mutex &lock = *new std::mutex();
 +	static std::set<std::pair<std::string, std::string>> &said = *new std::set<std::pair<std::string, std::string>>();
 +	{
 +		std::lock_guard<std::mutex> hold(lock);
@@ -64,14 +56,25 @@ index ca097473c554cecac25bf5f46a8f664e6892d21c..4da57a40f25975b47b1ec7bb956225c4
 +	}
 +	rgfxLogLine(@"RGFX: %@: no reflection (%@); answered nil", what, why);
 +	return true;
++}
++
+ namespace {
+ 
+ // Whether `why` was not logged before.
+@@ -29,12 +44,6 @@ bool firstTime(NSString *why)
+ 	return said.insert(why.UTF8String).second;
  }
  
-+namespace {
-+
+-// Logs `why` for a pipeline of `what`, once per reason.
+-void logOnce(NSString *what, NSString *why)
+-{
+-	if (firstTime(why))
+-		rgfxLogLine(@"RGFX: %@: no reflection (%@); answered nil", what, why);
+-}
+ 
  // A kernel's entry as its pipeline of OpenCL mode binds it (RgfxClMode.hpp; measured: macOS
  // 26.7.1, the Intel 630 and the AMD 5300M alike, through the GL renderer, and driving OpenCL mode
- // directly for images and samplers): each __global and __constant pointer at its index plus 3;
-@@ -126,7 +130,7 @@ id RgfxComputePipelineReflectionOf(id<MTLFunction> kernel, MTLStageInputOutputDe
+@@ -139,7 +148,7 @@ id RgfxComputePipelineReflectionOf(id<MTLFunction> kernel, MTLStageInputOutputDe
  	           ? RgfxComputePipelineReflectionMake(k, &why)
  	           : nil;
  	if (r == nil)
@@ -80,7 +83,7 @@ index ca097473c554cecac25bf5f46a8f664e6892d21c..4da57a40f25975b47b1ec7bb956225c4
  	return r;
  }
  
-@@ -137,7 +141,7 @@ id RgfxFunctionReflectionOf(id<MTLFunction> function)
+@@ -150,7 +159,7 @@ id RgfxFunctionReflectionOf(id<MTLFunction> function)
  	id r = RgfxStageReflectionOf(function, @"stageInBuffer", {}, stage, &why) ? RgfxFunctionReflectionMake(stage, &why)
  	                                                                          : nil;
  	if (r == nil)
@@ -89,7 +92,7 @@ index ca097473c554cecac25bf5f46a8f664e6892d21c..4da57a40f25975b47b1ec7bb956225c4
  	return r;
  }
  
-@@ -204,7 +208,7 @@ NSArray *RgfxStageAttributesOf(id<MTLFunction> function)
+@@ -217,7 +226,7 @@ NSArray *RgfxStageAttributesOf(id<MTLFunction> function)
  			return nil;
  		NSArray *list = RgfxStageAttributesMake(declarationsOf(theirs), vertex, &why);
  		if (list == nil)
@@ -98,7 +101,7 @@ index ca097473c554cecac25bf5f46a8f664e6892d21c..4da57a40f25975b47b1ec7bb956225c4
  		return list;
  	}
  	// Else those its library's metadata declares, or where it declares none those of Metal's own
-@@ -236,7 +240,7 @@ NSArray *RgfxStageAttributesOf(id<MTLFunction> function)
+@@ -249,7 +258,7 @@ NSArray *RgfxStageAttributesOf(id<MTLFunction> function)
  	}
  	NSArray *list = why == nil ? RgfxStageAttributesMake(attributes, vertex, &why) : nil;
  	if (list == nil)
@@ -107,7 +110,7 @@ index ca097473c554cecac25bf5f46a8f664e6892d21c..4da57a40f25975b47b1ec7bb956225c4
  	return list;
  }
  
-@@ -250,18 +254,24 @@ id RgfxRenderPipelineReflectionOf(id<MTLFunction> vertex, MTLVertexDescriptor *v
+@@ -263,18 +272,24 @@ id RgfxRenderPipelineReflectionOf(id<MTLFunction> vertex, MTLVertexDescriptor *v
  	// read leaves its bindings out and the other's stay. A stage that did not reflect is never given
  	// to the maker (its struct may hold a partial answer). Only where neither reflects is there none.
  	RgfxStageReflection v, f;
@@ -138,7 +141,7 @@ index ca097473c554cecac25bf5f46a8f664e6892d21c..4da57a40f25975b47b1ec7bb956225c4
  	return r;
  }
  
-@@ -279,6 +289,8 @@ id RgfxMeshPipelineReflectionOf(id<MTLFunction> object, id<MTLFunction> mesh, id
+@@ -292,6 +307,8 @@ id RgfxMeshPipelineReflectionOf(id<MTLFunction> object, id<MTLFunction> mesh, id
  	                                             &ms, &why)
  	          : nil;
  	if (r == nil)
@@ -149,10 +152,10 @@ index ca097473c554cecac25bf5f46a8f664e6892d21c..4da57a40f25975b47b1ec7bb956225c4
  	return r;
  }
 diff --git a/guest/bundle/tests/shell_tests.mm b/guest/bundle/tests/shell_tests.mm
-index 560634b6afae266d3dcb9ecf38b1fd284e81e633..6bbb89cc0072b1156439924a372bf98b27fcbda1 100644
+index 2467211724bf94484371c8247ecc3cad24b76ad8..ef44a16bf1edc8cf3fb75eb7cb05ac1bcbd4d7fe 100644
 --- a/guest/bundle/tests/shell_tests.mm
 +++ b/guest/bundle/tests/shell_tests.mm
-@@ -9092,6 +9092,11 @@ void test_pipeline_reflection_from_air()
+@@ -9418,6 +9418,11 @@ void test_pipeline_reflection_from_air()
  	}
  	CHECK(links == 6 && link.members.count == 2 && [link.members[1].name isEqualToString:@"v"] &&
  	      link.members[1].argumentIndex == 1);

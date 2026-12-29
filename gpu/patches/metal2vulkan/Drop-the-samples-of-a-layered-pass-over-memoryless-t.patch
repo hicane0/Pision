@@ -31,11 +31,11 @@ Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
  7 files changed, 128 insertions(+), 14 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/README.md b/crates/metal2vulkan-runtime/README.md
-index fe36da3a80cfe9b01db610925cc532c8e6451acf..77e28ded90dd17bb3bf58005806b14ed2a0fa6d5 100644
+index 2068b85427f721ca81958df48dbd933e4cfe2ad2..43dd17b6ddfff36d6108fbfefd52574f348852d8 100644
 --- a/crates/metal2vulkan-runtime/README.md
 +++ b/crates/metal2vulkan-runtime/README.md
-@@ -2613,7 +2613,7 @@ that may reach one through a handle (`Metrics::two_plane_contents`,
-   `TextureSampleCount`, `TextureSwizzleWithWrites`). A standalone texture of `Memoryless` storage
+@@ -3017,7 +3017,7 @@ that may reach one through a handle (`Metrics::two_plane_contents`,
+   stencil format of a 1D, 1D array or 3D type). A standalone texture of `Memoryless` storage
    (`Device::new_texture`, `Device::new_texture_for_views`) whose usage is `RenderTarget` alone,
    with the default swizzle and a single-plane format held without views of another format or a
 -  storage alias (a multisampled 2D one whatever other usages it names, as no shader takes it), is backed as a transient attachment (`VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT`)
@@ -44,10 +44,10 @@ index fe36da3a80cfe9b01db610925cc532c8e6451acf..77e28ded90dd17bb3bf58005806b14ed
    `HOST_VISIBLE` or `PROTECTED`) where the device offers such a memory type and its image format
    query takes the usage: depth and stencil targets on every such device, and colour targets whose
 diff --git a/crates/metal2vulkan-runtime/src/pass.rs b/crates/metal2vulkan-runtime/src/pass.rs
-index 91827aecdea461a830da7e2827943d938fcb681f..95f27b017399392455afa5b6306863f0b643a639 100644
+index d3c46a68e4c4cb217e11a8adfa2ba0ab4f463ff3..cfd93e071036d49305cb4820f7d2172a765a2f16 100644
 --- a/crates/metal2vulkan-runtime/src/pass.rs
 +++ b/crates/metal2vulkan-runtime/src/pass.rs
-@@ -1051,10 +1051,10 @@ impl DiscardMask {
+@@ -1106,10 +1106,10 @@ impl DiscardMask {
  /// Passes with persistent output (stored directly or resolved) and discardable `Memoryless`
  /// colour, depth, or stencil attachments (`DontCare`, or `MultisampleResolve` whose resolve target
  /// is stored directly or copied out from the resolved image at encoder end). Excludes late
@@ -115,22 +115,22 @@ index e1159e643de98bd11ce61609ca56afef28ad76f3..2cfe55bf7d3f6235b3f23e46cc1cd921
      }
  
 diff --git a/crates/metal2vulkan-runtime/src/tests/labels.rs b/crates/metal2vulkan-runtime/src/tests/labels.rs
-index 15039b4b927df5a380aec32fe90e1ee418c227fc..6ac09680f7891e3d651c2cf4ed469edfc60813b1 100644
+index 02f69766a0c136f8d51d2e0208e895c008fd57d5..9964c80ddd7d3ccf4f50e39e8a31ba0cc9cf663a 100644
 --- a/crates/metal2vulkan-runtime/src/tests/labels.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
-@@ -789,6 +789,7 @@ labels! {
-     MemorylessHeap = "memoryless_heap",
-     MemorylessMsaaResolve = "memoryless_msaa_resolve",
+@@ -962,6 +962,7 @@ labels! {
      MemorylessRefusals = "memoryless_refusals",
+     MemorylessResolveResume = "memoryless_resolve_resume",
+     MemorylessResolveStores = "memoryless_resolve_stores",
 +    MemorylessLayers = "memoryless_layers",
      MemorylessStores = "memoryless_stores",
      MemorylessTransient = "memoryless_transient",
      MemorylessTransientFetch = "memoryless_transient_fetch",
 diff --git a/crates/metal2vulkan-runtime/src/tests/memoryless.rs b/crates/metal2vulkan-runtime/src/tests/memoryless.rs
-index 02124a0372ca641747b2c53869d94d50717f6eb8..5d7e8a3756cddd3298aa273b12c055f7f7c97d6f 100644
+index 768347cb6f94ef25bc8cec5a261cbeffccc38746..41bd2bcaaf887be383d42cfa61cb71767a5df4ce 100644
 --- a/crates/metal2vulkan-runtime/src/tests/memoryless.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/memoryless.rs
-@@ -407,6 +407,93 @@ mod on_device {
+@@ -409,6 +409,93 @@ mod on_device {
          });
      }
  
@@ -225,10 +225,10 @@ index 02124a0372ca641747b2c53869d94d50717f6eb8..5d7e8a3756cddd3298aa273b12c055f7
      /// action, as an Apple M6 answers (macOS 27.2.1): at the descriptor's clear values for
      /// `Clear` and `DontCare`, at zero for `Load`, where an earlier pass left other values. The
 diff --git a/crates/metal2vulkan-runtime/src/tests/resolve.rs b/crates/metal2vulkan-runtime/src/tests/resolve.rs
-index 202d04d65e26e879d03579f241f602ce70d3c414..b3e89f00d6883b5a5e8e189256901def29102006 100644
+index d2167613581296695dda3593d308b453b9f73226..4c869110f0620d9a12633ebf4f8590431023b4d8 100644
 --- a/crates/metal2vulkan-runtime/src/tests/resolve.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/resolve.rs
-@@ -589,7 +589,7 @@ mod on_device {
+@@ -745,7 +745,7 @@ pub(crate) mod on_device {
                  (StorageMode::Memoryless, false),
                  (StorageMode::Memoryless, true),
              ] {
@@ -237,7 +237,7 @@ index 202d04d65e26e879d03579f241f602ce70d3c414..b3e89f00d6883b5a5e8e189256901def
                  let mut td =
                      TextureDescriptor::new(TextureType::Type2DMultisample, combined, SIDE, SIDE);
                  td.sample_count = 4;
-@@ -671,7 +671,7 @@ mod on_device {
+@@ -827,7 +827,7 @@ pub(crate) mod on_device {
                      println!("{what}: resolved");
                  }
              }
@@ -247,10 +247,10 @@ index 202d04d65e26e879d03579f241f602ce70d3c414..b3e89f00d6883b5a5e8e189256901def
      }
  
 diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
-index 7acb06052da22adf18ae88891c77d7ff3a152e82..2020a38ccfa35e143366c1599acca0aa0769212b 100644
+index ed08d74fee8bc1517562036a3ece8879934a4566..38daa4f23f9204883aa4a48d7ab4578f39025e35 100644
 --- a/crates/metal2vulkan-runtime/src/texture.rs
 +++ b/crates/metal2vulkan-runtime/src/texture.rs
-@@ -4235,6 +4235,18 @@ pub(crate) fn linear_losses(
+@@ -4660,6 +4660,18 @@ pub(crate) fn linear_losses(
          .collect()
  }
  
@@ -269,7 +269,7 @@ index 7acb06052da22adf18ae88891c77d7ff3a152e82..2020a38ccfa35e143366c1599acca0aa
  /// For the device tests: whether `texture`'s image lies in place on its own import of a dma-buf,
  /// the explicit `DRM_FORMAT_MOD_LINEAR` image ([`Backing::OverImport`]).
  #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
-@@ -5762,7 +5774,10 @@ pub(crate) fn transient_usage_candidates(
+@@ -6361,7 +6373,10 @@ pub(crate) fn transient_usage_candidates(
      // No shader takes a `Memoryless` multisampled target at a texture slot, a view or a copy
      // (Metal fails the command buffer), so one that names other usages beside is an attachment
      // alone too.
@@ -281,7 +281,7 @@ index 7acb06052da22adf18ae88891c77d7ff3a152e82..2020a38ccfa35e143366c1599acca0aa
      let render_only = (usage == TextureUsage::RENDER_TARGET
          || multisampled && usage.contains(TextureUsage::RENDER_TARGET))
          && d.swizzle == TextureSwizzleChannels::DEFAULT;
-@@ -5805,10 +5820,8 @@ pub(crate) fn transient_usage_candidates(
+@@ -6404,10 +6419,8 @@ pub(crate) fn transient_usage_candidates(
      // by the function (`lower::fragment::input`).
      let in_place =
          in_place || multisampled && plan.emulation == FormatEmulation::ExtendedRangeUnorm;

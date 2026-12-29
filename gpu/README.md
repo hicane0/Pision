@@ -921,9 +921,8 @@ Make Pision changes in commits after those. With `series.pision` present, `save`
 exported patch names still start with the names in `series` in order. It writes the remaining
 names to `series.pision`. Keep that file even if it becomes empty. Mesa uses only `series`.
 
-The first patch in `metal2vulkan/series.pision` undoes iDroid's single-level XR10 sampling
-change after the rest of its patches have applied. The visionOS patches that follow implement
-XR10 with mipmaps and rely on the earlier sampling code and cache versions.
+The pinned translator filters `BGR10_XR_sRGB` samples in linear light where it can.
+Pision adds `BGRA10_XR_sRGB` and mipmap generation for both XR10 pairs.
 
 ```sh
 scripts/gpu-sources.sh          # says whether each working copy matches its patches; applies them

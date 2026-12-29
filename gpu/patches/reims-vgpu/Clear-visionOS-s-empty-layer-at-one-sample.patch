@@ -27,10 +27,10 @@ Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
  6 files changed, 107 insertions(+)
 
 diff --git a/crates/reims-vgpu-vulkan/src/core/platform/descriptor.rs b/crates/reims-vgpu-vulkan/src/core/platform/descriptor.rs
-index b366dded24e4df56f17dbbb2cf07373dd9509709..b85f1c39bcca811472ceecb6c7454c53648e24fb 100644
+index cb72c372df6293788580295faf61ca9a7b0ad8de..efdb88fb787f1efa9bd28d222568754b0eeedf71 100644
 --- a/crates/reims-vgpu-vulkan/src/core/platform/descriptor.rs
 +++ b/crates/reims-vgpu-vulkan/src/core/platform/descriptor.rs
-@@ -89,6 +89,10 @@ pub trait RenderPassDescriptor<P: Platform>: Handle {
+@@ -74,6 +74,10 @@ pub trait RenderPassDescriptor<P: Platform>: Handle {
      /// (`[[color(n)]]`), so a Vulkan backend that defers two-subpass own-inputs setup can open
      /// directly in its own-inputs form without a mid-pass upgrade.
      fn set_prefer_own_inputs(&self, _prefer: bool) {}
@@ -42,10 +42,10 @@ index b366dded24e4df56f17dbbb2cf07373dd9509709..b85f1c39bcca811472ceecb6c7454c53
      /// count]`), its attachments naming that layer's own slices: it draws the vertex
      /// amplifications of layer `n` alone.
 diff --git a/crates/reims-vgpu-vulkan/src/core/platform/resource.rs b/crates/reims-vgpu-vulkan/src/core/platform/resource.rs
-index 0775590cee54b6c6b7844e42ae994f3f837941a2..31aa2006d21be873e022e5b0bdb7453f4986b081 100644
+index 72714b9db994ad5f963aa85e10681effccda8876..09bdb07bc82a73e2097d75ae12d810665741d739 100644
 --- a/crates/reims-vgpu-vulkan/src/core/platform/resource.rs
 +++ b/crates/reims-vgpu-vulkan/src/core/platform/resource.rs
-@@ -711,6 +711,12 @@ pub trait RenderPipeline<P: Platform>: Handle {
+@@ -778,6 +778,12 @@ pub trait RenderPipeline<P: Platform>: Handle {
      fn uses_own_inputs(&self) -> bool {
          false
      }
@@ -59,10 +59,10 @@ index 0775590cee54b6c6b7844e42ae994f3f837941a2..31aa2006d21be873e022e5b0bdb7453f
      /// vertex amplification names, or the first: no function of it chooses one. `false` where the
      /// platform does not know.
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/descriptor.rs b/crates/reims-vgpu-vulkan/src/rt_platform/descriptor.rs
-index 3c769abe9753833493730b128ac98df0436d3189..0e0da647c94fcdf8593bafaeebb0d15eab6df5a1 100644
+index e42ccc184b7efbacf85324007f88b8c5d36688db..44ddcca3514cd54b913b1024e98fc9ef347b3b85 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/descriptor.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/descriptor.rs
-@@ -417,6 +417,8 @@ struct Pass {
+@@ -374,6 +374,8 @@ struct Pass {
      render_area_hint: Option<[u32; 4]>,
      /// Optional Vulkan hint that a draw in this pass reads a colour attachment in place.
      prefer_own_inputs: bool,
@@ -71,7 +71,7 @@ index 3c769abe9753833493730b128ac98df0436d3189..0e0da647c94fcdf8593bafaeebb0d15e
      /// The one layer of a layered pass this one draws, and that pass's layers.
      drawn_layer: Option<[u32; 2]>,
  }
-@@ -449,6 +451,7 @@ impl Default for Pass {
+@@ -407,6 +409,7 @@ impl Default for Pass {
              visibility_result_type: VISIBILITY_RESET,
              render_area_hint: None,
              prefer_own_inputs: false,
@@ -79,7 +79,7 @@ index 3c769abe9753833493730b128ac98df0436d3189..0e0da647c94fcdf8593bafaeebb0d15e
              drawn_layer: None,
          }
      }
-@@ -545,6 +548,7 @@ impl PassFields {
+@@ -507,6 +510,7 @@ impl PassFields {
          };
          out.render_area_hint = pass.render_area_hint;
          out.prefer_own_inputs = pass.prefer_own_inputs;
@@ -87,7 +87,7 @@ index 3c769abe9753833493730b128ac98df0436d3189..0e0da647c94fcdf8593bafaeebb0d15e
          out.drawn_layer = pass.drawn_layer;
          Ok(out)
      }
-@@ -814,6 +818,10 @@ impl RenderPassDescriptor<RtPlatform> for RtObj<PassFields> {
+@@ -777,6 +781,10 @@ impl RenderPassDescriptor<RtPlatform> for RtObj<PassFields> {
          self.lock().prefer_own_inputs = prefer;
      }
  
@@ -99,10 +99,10 @@ index 3c769abe9753833493730b128ac98df0436d3189..0e0da647c94fcdf8593bafaeebb0d15e
          self.lock().drawn_layer = Some(layer);
      }
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/diag.rs b/crates/reims-vgpu-vulkan/src/rt_platform/diag.rs
-index 9a03f555090639f857126fdc90cb99b982e59d89..789d8287578112c09e9446530f61f8e2713f0952 100644
+index 60d02dff2bae5cb3359c04f760a63c41a8cae551..e4e9d07fcd019882358dca7fd4bed69e44798fa2 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/diag.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/diag.rs
-@@ -2179,6 +2179,11 @@ impl FunctionName {
+@@ -2252,6 +2252,11 @@ impl FunctionName {
              name: f.info().name.into(),
          }
      }
@@ -115,10 +115,10 @@ index 9a03f555090639f857126fdc90cb99b982e59d89..789d8287578112c09e9446530f61f8e2
  
  impl std::fmt::Display for FunctionName {
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/render_pipeline.rs b/crates/reims-vgpu-vulkan/src/rt_platform/render_pipeline.rs
-index 5259d60518da7fc18198d26d35a2cd7c7f6d87ca..d9c1024fd19ae43180a5cc61bbae4b3d7465a33f 100644
+index c11608e14e2fff5ef9d9cede4c619ef188c6bf34..14d089263a569ddc8b1b044422ef76f307c3697a 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/render_pipeline.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/render_pipeline.rs
-@@ -135,6 +135,19 @@ pub struct RtRenderPipeline {
+@@ -142,6 +142,19 @@ pub struct RtRenderPipeline {
      /// kind of rt's refusals of a draw of it names (`super::render`): the names alone, which keep
      /// none of a library the guest released.
      functions: Named,
@@ -138,7 +138,7 @@ index 5259d60518da7fc18198d26d35a2cd7c7f6d87ca..d9c1024fd19ae43180a5cc61bbae4b3d
  }
  
  /// A render pipeline state's rasterization fields as its descriptor set them, for the first line
-@@ -420,6 +433,7 @@ pub fn of_tile_descriptor(
+@@ -506,6 +519,7 @@ pub fn of_tile_descriptor(
              samples,
          },
          functions,
@@ -146,15 +146,15 @@ index 5259d60518da7fc18198d26d35a2cd7c7f6d87ca..d9c1024fd19ae43180a5cc61bbae4b3d
      }))
  }
  
-@@ -641,6 +655,7 @@ fn make(
-         colors,
-         raster: Raster::of(descriptor),
-         formats: Formats::of(descriptor),
-+        clears: clears(&functions),
-         functions,
+@@ -876,6 +890,7 @@ fn state(
+         colors: shape.colors,
+         raster: shape.raster,
+         formats: shape.formats,
++        clears: clears(&shape.functions),
+         functions: shape.functions,
      }))
  }
-@@ -791,6 +806,10 @@ impl RenderPipeline<RtPlatform> for RtObj<RtRenderPipeline> {
+@@ -1025,6 +1040,10 @@ impl RenderPipeline<RtPlatform> for RtObj<RtRenderPipeline> {
          (self.rt()).is_some_and(|state| state.uses_own_inputs())
      }
  
@@ -166,10 +166,10 @@ index 5259d60518da7fc18198d26d35a2cd7c7f6d87ca..d9c1024fd19ae43180a5cc61bbae4b3d
          (self.rt()).is_some_and(|state| state.leaves_the_layer_to_its_draws())
      }
 diff --git a/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs b/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
-index a0e227314b2b6de1e307afcf92db19b302764059..2846581d9f5a7d4a6fd00fb2ae1543321416674b 100644
+index d37f2500767ff362997cff5816de2c6b78bab78e..a812743fe07d1c48ebd0fe94dbc98e9a61ee1d3e 100644
 --- a/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
 +++ b/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
-@@ -4629,6 +4629,13 @@ impl<P: Platform> GraphicsDecoder<P> {
+@@ -5029,6 +5029,13 @@ impl<P: Platform> GraphicsDecoder<P> {
                  if hints.prefer_own_inputs {
                      pass.set_prefer_own_inputs(true);
                  }
@@ -183,7 +183,7 @@ index a0e227314b2b6de1e307afcf92db19b302764059..2846581d9f5a7d4a6fd00fb2ae154332
                  // A pass the platform makes no encoder of is skipped whole ([`unmade`]).
                  *encoder = Some(match cb.render_encoder(ON, &pass)? {
                      Some(enc) => {
-@@ -5090,6 +5097,31 @@ struct RenderPassHints {
+@@ -5490,6 +5497,31 @@ struct RenderPassHints {
      prefer_own_inputs: bool,
  }
  
@@ -215,7 +215,7 @@ index a0e227314b2b6de1e307afcf92db19b302764059..2846581d9f5a7d4a6fd00fb2ae154332
  /// Pre-scans the render ops of one pass (`ops`, immediately after `ENCODER_BEGIN_RENDER`) up to
  /// `ENCODER_END` in a single linear pass, returning:
  /// - `render_area`: `[x, y, width, height]` covering the union of every draw's explicit scissor
-@@ -17480,6 +17512,39 @@ mod tests {
+@@ -19040,6 +19072,39 @@ mod tests {
                  prefer_own_inputs: true,
              }
          );

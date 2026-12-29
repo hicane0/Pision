@@ -29,10 +29,10 @@ Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
  4 files changed, 138 insertions(+), 1 deletion(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
-index 3b1aca2db1c8d0830024d50e933a6d8480197674..8954e50ef0890bcca913ccb3b0d77d89ba2609bd 100644
+index 6dc4b756e0434ffcbfa9b1ce7b674f4eaba5894a..4fdedf35a5deabb6f0e7c48e0f17d74f8a4e11cc 100644
 --- a/crates/metal2vulkan-runtime/src/device.rs
 +++ b/crates/metal2vulkan-runtime/src/device.rs
-@@ -1659,6 +1659,20 @@ impl Device {
+@@ -1886,6 +1886,20 @@ impl Device {
          self.shared.core.sample_locations.is_some()
      }
  
@@ -54,19 +54,19 @@ index 3b1aca2db1c8d0830024d50e933a6d8480197674..8954e50ef0890bcca913ccb3b0d77d89
      /// it sets no positions, sample `i` at `i`: Vulkan's standard sample locations, which the
      /// floor's `standardSampleLocations` makes every pass that sets none rasterize at. At 1, 2, 4
 diff --git a/crates/metal2vulkan-runtime/src/tests/labels.rs b/crates/metal2vulkan-runtime/src/tests/labels.rs
-index 451000187b1d2b15a6256226fcb9550e04336823..bf7afb30b9b97c28f764f952885b3c8d58b85381 100644
+index deb83c1e8c133e746116ae4e06b538ceb1b4e094..288c39e9a6cf6541cf3da7a354880ac9bda9f6db 100644
 --- a/crates/metal2vulkan-runtime/src/tests/labels.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
-@@ -974,6 +974,7 @@ labels! {
-     ReportedLossIdleWait = "reported_loss_idle_wait",
+@@ -1217,6 +1217,7 @@ labels! {
      ReportedLossUploadWait = "reported_loss_upload_wait",
+     ReportedStopUploadWait = "reported_stop_upload_wait",
      ResolveColor = "resolve_color",
 +    ResolveCombinedDepth = "resolve_combined_depth",
      ResolveDepth = "resolve_depth",
-     ResolveOver = "resolve_over",
-     ResolveOverView = "resolve_over_view",
+     ResolveDrawless = "resolve_drawless",
+     ResolveDrawlessStays = "resolve_drawless_stays",
 diff --git a/crates/metal2vulkan-runtime/src/tests/resolve.rs b/crates/metal2vulkan-runtime/src/tests/resolve.rs
-index b6c962daa7ed4ede7c3daa80ceb73884101beb83..9d2b6c02c2f0ee3ddce8139011b4065a3a977814 100644
+index 8a65b675223c96ab4eba0cb7bb04797274ab43c4..53591fe50d41954316e138d94909eb543eeff00d 100644
 --- a/crates/metal2vulkan-runtime/src/tests/resolve.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/resolve.rs
 @@ -12,7 +12,10 @@
@@ -80,8 +80,8 @@ index b6c962daa7ed4ede7c3daa80ceb73884101beb83..9d2b6c02c2f0ee3ddce8139011b4065a
 +//!   beside its stencil's `Sample0` on every device. A stencil resolve by
  //!   `DepthResolvedSample` is `ResolveFilter`. A pass that resolves nothing walks no resolve as
  //!   its encoder begins and ends; one that resolves walks its resolves.
- //! - Under a device cfg, on every device of the cfg's kind, as Metal resolves into a texture of
-@@ -553,6 +556,124 @@ mod on_device {
+ //! - Under a device cfg, on every device of the cfg's kind and through render pass objects where it
+@@ -710,6 +713,124 @@ pub(crate) mod on_device {
          });
      }
  
@@ -207,14 +207,14 @@ index b6c962daa7ed4ede7c3daa80ceb73884101beb83..9d2b6c02c2f0ee3ddce8139011b4065a
      const CLEAR: ClearColor = ClearColor {
          red: 0.25,
 diff --git a/crates/metal2vulkan/tests/api_signatures.tsv b/crates/metal2vulkan/tests/api_signatures.tsv
-index d6d13d225cc9e3c7efa465804003c7b71d7a2b05..72bace44ae4b79497b49334ba32d2af8bf10971e 100644
+index 5e2a5fbb0fffd6608bc6df5e9554509b526196a1..e94ec9b85715d735467ebc1a5d312494fe2b3933 100644
 --- a/crates/metal2vulkan/tests/api_signatures.tsv
 +++ b/crates/metal2vulkan/tests/api_signatures.tsv
-@@ -6462,6 +6462,7 @@ method	metal2vulkan-runtime::Device::recent_command_buffers	pub fn recent_comman
- method	metal2vulkan-runtime::Device::record_stage_breach	pub fn record_stage_breach(&self, request: &StageRequest, breach: StageBreach)
- method	metal2vulkan-runtime::Device::release_block	pub fn release_block(&self, block: Block) -> Result<(), Error>
+@@ -6478,6 +6478,7 @@ method	metal2vulkan-runtime::Device::release_block	pub fn release_block(&self, b
+ method	metal2vulkan-runtime::Device::replay_identity	pub fn replay_identity(&self) -> Vec<u8>
+ method	metal2vulkan-runtime::Device::replay_indirect_command_zeros	pub fn replay_indirect_command_zeros(&self, capture: BlockCaptureInfo, identity: &[u8]) -> Result<(), Error>
  method	metal2vulkan-runtime::Device::report_loss	pub fn report_loss(&self, loss: DeviceLoss)
 +method	metal2vulkan-runtime::Device::resolves_depth_alone	pub fn resolves_depth_alone(&self) -> bool
+ method	metal2vulkan-runtime::Device::restore_managed_buffer	pub fn restore_managed_buffer(&self, bytes: (BlockId, u64), copy: Option<(BlockId, u64)>, length: u64, written: bool) -> Result<Buffer, Error>
+ method	metal2vulkan-runtime::Device::settle_managed_copies	pub fn settle_managed_copies(&self) -> Result<(), Error>
  method	metal2vulkan-runtime::Device::supports_function_pointers	pub fn supports_function_pointers(&self) -> bool
- method	metal2vulkan-runtime::Device::supports_texture_sample_count	pub fn supports_texture_sample_count(&self, count: u32) -> bool
- method	metal2vulkan-runtime::Device::take_block	pub fn take_block(&self, class: MemoryClass, len: u64) -> Result<Block, Error>

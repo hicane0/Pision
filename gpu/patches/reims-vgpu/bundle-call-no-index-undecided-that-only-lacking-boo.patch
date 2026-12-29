@@ -39,10 +39,10 @@ Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
  4 files changed, 50 insertions(+), 11 deletions(-)
 
 diff --git a/guest/bundle/src/RgfxPipelineReflection.h b/guest/bundle/src/RgfxPipelineReflection.h
-index 7895193224a2b74dbcb3bec48ca358ed6d48b7dd..391b09063714ca68e87bc2d7296bc49d3610979b 100644
+index a41d9176191baf8f746a09ad0d023466f03d476e..3987c74d7b2de02dc126ca924ba44889b4f95eda 100644
 --- a/guest/bundle/src/RgfxPipelineReflection.h
 +++ b/guest/bundle/src/RgfxPipelineReflection.h
-@@ -173,10 +173,12 @@ bool RgfxStageReflectionOfEntry(const RgfxAirEntries &module, const RgfxAirEntry
+@@ -178,10 +178,12 @@ bool RgfxStageReflectionOfEntry(const RgfxAirEntries &module, const RgfxAirEntry
  // the Intel UHD Graphics 630 on macOS 26.7.1 and the M3 Max on macOS 27.0.1, the same answers; and
  // for undecided locations, a probe of tests/undecided_locations.metal's functions, the 5300M on
  // macOS 26.7.1 and the M3 Max on macOS 27.0.1, the same answers). Not known, so not refused: a
@@ -60,10 +60,10 @@ index 7895193224a2b74dbcb3bec48ca358ed6d48b7dd..391b09063714ca68e87bc2d7296bc49d
                                              const RgfxFunctionConstant *_Nullable values, uint32_t count,
                                              const RgfxFunctionConstant *_Nullable lacking, uint32_t lackingCount);
 diff --git a/guest/bundle/src/RgfxPipelineReflection.mm b/guest/bundle/src/RgfxPipelineReflection.mm
-index 0a3f80e79f8836e94ccbbc9ea18f5bd924185dbe..7b99e3bdbcbf069b144c94bb57743dfe832dae8e 100644
+index 08c192f711840b8c2d7ffa57113235e64b68a3e4..2924a69ea9ee4661c788d7f1f05a397e0ab344ae 100644
 --- a/guest/bundle/src/RgfxPipelineReflection.mm
 +++ b/guest/bundle/src/RgfxPipelineReflection.mm
-@@ -1455,6 +1455,28 @@ NSError *RgfxInvalidLocationError(const RgfxAirEntries &module, const RgfxAirEnt
+@@ -1474,6 +1474,28 @@ NSError *RgfxInvalidLocationError(const RgfxAirEntries &module, const RgfxAirEnt
  		}
  		return globals.count(g) == 0 && filled.count(g) != 0;
  	};
@@ -92,7 +92,7 @@ index 0a3f80e79f8836e94ccbbc9ea18f5bd924185dbe..7b99e3bdbcbf069b144c94bb57743dfe
  	struct Taken {
  		int table;
  		uint64_t from, to;
-@@ -1478,14 +1500,14 @@ NSError *RgfxInvalidLocationError(const RgfxAirEntries &module, const RgfxAirEnt
+@@ -1497,14 +1519,14 @@ NSError *RgfxInvalidLocationError(const RgfxAirEntries &module, const RgfxAirEnt
  				continue;
  		}
  		uint64_t index = n.index, length = n.count;
@@ -110,7 +110,7 @@ index 0a3f80e79f8836e94ccbbc9ea18f5bd924185dbe..7b99e3bdbcbf069b144c94bb57743dfe
  			} else {
  				return nil;
  			}
-@@ -1495,7 +1517,7 @@ NSError *RgfxInvalidLocationError(const RgfxAirEntries &module, const RgfxAirEnt
+@@ -1514,7 +1536,7 @@ NSError *RgfxInvalidLocationError(const RgfxAirEntries &module, const RgfxAirEnt
  				return nil;
  			length = static_cast<uint64_t>(v);
  		}
@@ -120,10 +120,10 @@ index 0a3f80e79f8836e94ccbbc9ea18f5bd924185dbe..7b99e3bdbcbf069b144c94bb57743dfe
  			// It takes no location, so it overlaps none after it.
  			if (what == nil)
 diff --git a/guest/bundle/tests/shell_tests.mm b/guest/bundle/tests/shell_tests.mm
-index 2fa3355c6f963347db542c919f55d4ee1588daa0..ef32631bec316af6ff8ee011f14e87091bf14086 100644
+index 8cbd5b0fde3005859ba8fce6782e258b65574935..f6f4d8642eae26dfaa0bb133b88949217c4699d8 100644
 --- a/guest/bundle/tests/shell_tests.mm
 +++ b/guest/bundle/tests/shell_tests.mm
-@@ -11182,9 +11182,10 @@ void test_undecided_locations_refused_as_metal()
+@@ -11602,9 +11602,10 @@ void test_undecided_locations_refused_as_metal()
  	            @"error: buffer argument a has invalid location "
  	            @"(<_ZL32__metal_implicit_attr_int_expr_6,1>) in k_mixed\n"
  	            @"error: buffer argument c has invalid location (<1,1>) in k_mixed\n");
@@ -136,7 +136,7 @@ index 2fa3355c6f963347db542c919f55d4ee1588daa0..ef32631bec316af6ff8ee011f14e8709
  	madeWith(@"k_predidx", "none");
  	madeWith(@"k_predidx", "bfalse");
  	madeWith(@"k_predidx", "idx");
-@@ -11195,7 +11196,7 @@ void test_undecided_locations_refused_as_metal()
+@@ -11615,7 +11616,7 @@ void test_undecided_locations_refused_as_metal()
  	// Every function under every taking, by each way, as this Mac's Metal answers.
  	NSArray *functions = @[
  		@"k_tex", @"k_smp", @"k_texarr", @"k_tg", @"k_two", @"k_mixed", @"k_unused", @"k_opt", @"k_predidx",

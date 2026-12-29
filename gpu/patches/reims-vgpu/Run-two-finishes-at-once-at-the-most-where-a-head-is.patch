@@ -31,8 +31,8 @@ Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
 Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
 ---
  .../reims-vgpu-vulkan/src/rt_platform/late.rs |   9 +-
- crates/reims-vgpu/src/graphics/compile.rs     | 115 ++++++++++++++++++
- 2 files changed, 123 insertions(+), 1 deletion(-)
+ crates/reims-vgpu/src/graphics/compile.rs     | 104 +++++++++++++++++-
+ 2 files changed, 107 insertions(+), 6 deletions(-)
 
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/late.rs b/crates/reims-vgpu-vulkan/src/rt_platform/late.rs
 index c05e08ff0859a9560da46b28bc3df7b0e16f9ce0..07d94b16e92cfad8b65d7dcb3c9d424356f81933 100644
@@ -62,33 +62,13 @@ index c05e08ff0859a9560da46b28bc3df7b0e16f9ce0..07d94b16e92cfad8b65d7dcb3c9d4243
  const FORM_AFTER: Duration = Duration::from_secs(2);
  
 diff --git a/crates/reims-vgpu/src/graphics/compile.rs b/crates/reims-vgpu/src/graphics/compile.rs
-index 60c87b12339e3c863a26c211767f47fdab4df7f6..2a43f5c3d2a72217a90e98d85bb5d61996154018 100644
+index 80c72b2a859f20590bc5ed19ef1c6224571155ff..24b039316200a996059e1405cb5bb56d1847894f 100644
 --- a/crates/reims-vgpu/src/graphics/compile.rs
 +++ b/crates/reims-vgpu/src/graphics/compile.rs
-@@ -39,6 +39,19 @@
- //! another context's pipeline may wait on its thread for it (above). Two contexts with such
- //! kernels can still hold every thread between them.
- //!
-+//! **Finishes at once.** A finish is the driver's compile and nothing waits for it but a command
-+//! buffer that asked ([`CompilePool::prioritize`]). On a host whose picture has to follow a head
-+//! (`reims_vgpu_vulkan::rt_platform::late`) the finishes nothing asked for run on
-+//! [`rt_platform::late::FINISHES`] threads at once and no more, whatever the pool has: with a
-+//! process's burst of creates every thread but one otherwise sits in the driver's compiler, each
-+//! compile slower for the others beside it (on a headset 7 finishes, each of two forms, on 6
-+//! CPUs: 10 to 18 s a pipeline that takes half a second alone), and the process's next create
-+//! waits those seconds for a thread though its own compile is milliseconds, and so does the
-+//! finish a command buffer asked for. With the bound, a create and an asked finish find a thread
-+//! free, and the CPUs are left to the threads that carry the command buffers out. A finish asked
-+//! for is not bounded, and counts among those running. On every other host the finishes hold what
-+//! a context's compiles may ("A thread left to the others").
-+//!
- //! **The times.** Each compile's wait and run time is logged at debug
- //! (`reims_vgpu::graphics::compile`), and, in the profiling trace
- //! ([`reims_vgpu_vulkan::core::trace`]), its hand-over, start and end as `cmphand`, `cmpstart`
-@@ -441,6 +454,10 @@ struct PoolState {
-     /// more, one at the least.
-     prepasses_running: usize,
-     prepasses_most: usize,
+@@ -522,6 +522,10 @@ struct PoolState {
+     reading: bool,
+     /// Compute creates are being held back, counted once until one is taken.
+     held: bool,
 +    /// The finishes running, and the most that run at once where none of them was asked for
 +    /// (the module docs, "Finishes at once"): the host's bound, or none.
 +    finishes_running: usize,
@@ -96,38 +76,36 @@ index 60c87b12339e3c863a26c211767f47fdab4df7f6..2a43f5c3d2a72217a90e98d85bb5d619
      /// The context that owns the scanout, whose compiles go first.
      favoured: Option<u32>,
      /// The pipeline compiles running, by object id, each with whether a waiting command buffer
-@@ -469,6 +486,10 @@ impl PoolState {
+@@ -597,6 +601,10 @@ impl PoolState {
          if kind == CompileKind::Prepass && self.prepasses_running >= self.prepasses_most {
              return None;
          }
-+        let unasked = kind == CompileKind::Finish && !promoted_only;
++        let unasked = kind == CompileKind::Finish && !promoted;
 +        if unasked && self.finishes_running >= self.finishes_most {
 +            return None;
 +        }
-         let may = |c: &u32| {
+         let eligible = |c: &u32| {
              self.queues.get(c).is_some_and(|q| {
-                 if promoted_only {
-@@ -514,6 +535,9 @@ impl PoolState {
-             CompileKind::Prepass => self.prepasses_running += 1,
-             _ => *self.running.entry(context).or_default() += 1,
+                 if promoted {
+@@ -690,6 +698,9 @@ impl PoolState {
+                 self.renders += 1;
+             }
          }
 +        if kind == CompileKind::Finish {
 +            self.finishes_running += 1;
 +        }
-         *self.held.entry(context).or_default() += 1;
          #[cfg(test)]
-         self.taken.push(context);
-@@ -538,6 +562,9 @@ impl PoolState {
-             }
-         };
-         one_fewer(&mut self.held);
-+        if kind == CompileKind::Finish {
-+            self.finishes_running = self.finishes_running.saturating_sub(1);
-+        }
-         if kind == CompileKind::Prepass {
-             self.prepasses_running = self.prepasses_running.saturating_sub(1);
-         } else {
-@@ -620,9 +647,25 @@ impl CompilePool {
+         self.taken.push(queued.of);
+         Some(queued)
+@@ -704,6 +715,7 @@ impl PoolState {
+         {
+             self.compiling.swap_remove(at);
+         }
++        if kind == CompileKind::Finish { self.finishes_running -= 1; }
+         if let Some(n) = self.running.get_mut(&context) {
+             if kind == CompileKind::Prepass {
+                 self.prepasses_running -= 1;
+@@ -803,9 +815,25 @@ impl CompilePool {
              pool.threads,
              reims_vgpu_vulkan::os::cpus_now()
          );
@@ -153,25 +131,30 @@ index 60c87b12339e3c863a26c211767f47fdab4df7f6..2a43f5c3d2a72217a90e98d85bb5d619
      /// The platform's monotonic clock, as the pool reads it.
      pub(crate) fn now(&self) -> MonoTime {
          (self.shared.now)()
-@@ -670,6 +713,7 @@ impl CompilePool {
+@@ -855,6 +883,7 @@ impl CompilePool {
          let mut state = shared.state.lock();
          state.prepasses_most = prepass_limit(started);
-         state.held_most = started.saturating_sub(1).max(1);
+         state.per_context = started.saturating_sub(1).max(1);
 +        state.finishes_most = usize::MAX;
          if started == 0 {
              log::warn!(
                  target: "reims_vgpu::graphics",
-@@ -813,6 +857,9 @@ impl CompilePool {
+@@ -998,12 +1027,9 @@ impl CompilePool {
          for (id, asked) in &mut state.compiling {
              *asked |= ids.contains(id);
          }
-+        drop(state);
+-        // One held back for the host's memory may go now.
+-        let beside = state.computes > 0;
+         drop(state);
+-        if beside {
+-            self.shared.waiting.notify_all();
+-        }
 +        // A thread that left the finishes waiting for their bound takes one now asked for.
 +        self.shared.waiting.notify_all();
      }
  
-     /// The context whose compiles go first (tests only).
-@@ -2004,6 +2051,74 @@ mod tests {
+     /// The context that owns the scanout, whose compiles go first ([`Self::favour`]); `None`
+@@ -2316,6 +2342,74 @@ mod tests {
          pool.wait_idle();
      }
  

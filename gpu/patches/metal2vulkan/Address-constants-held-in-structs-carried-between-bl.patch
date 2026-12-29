@@ -251,19 +251,19 @@ index 0000000000000000000000000000000000000000..70b79ccaf624b157275a30faf8faee25
 +    });
 +}
 diff --git a/crates/metal2vulkan-runtime/src/tests/labels.rs b/crates/metal2vulkan-runtime/src/tests/labels.rs
-index 2ed99e14e2bccfc9f8dcce2faa1c3b71e269d6ae..92ba94ff22e533db35a354cedef2b4a1fdcda6f3 100644
+index 12be7decedff192dcb8e123ab4389a4c1d07245f..abff17f48e5698e610488cb2a326b3bfbc61e3fe 100644
 --- a/crates/metal2vulkan-runtime/src/tests/labels.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
-@@ -464,6 +464,7 @@ labels! {
-     ExportSubmits = "export_submits",
-     ExportedOvers = "exported_overs",
-     ExtendedRangeArgumentBuffer = "extended_range_argument_buffer",
+@@ -542,6 +542,7 @@ labels! {
+     ExtendedRangeBgraInput = "extended_range_bgra_input",
+     ExtendedRangeBgraSamples = "extended_range_bgra_samples",
+     ExtendedRangeBgraSamplesInput = "extended_range_bgra_samples_input",
 +    AggregateGlobals = "aggregate_globals",
      OwnCoverage = "own_coverage",
      PaddedPhotoPlanes = "padded_photo_planes",
      PaddedPhotoHeap = "padded_photo_heap",
 diff --git a/crates/metal2vulkan-runtime/src/tests/mod.rs b/crates/metal2vulkan-runtime/src/tests/mod.rs
-index 968a058a69f5a1bb193e05c025657c18b51e7780..b5320cdd3e33d7a2f24d23177f4db479b0ddc9bf 100644
+index 49a41336b29807f439fc0b29a572a5d1cf14acde..a59ecb7cdd91acde39078f5c30c83428bbdd6494 100644
 --- a/crates/metal2vulkan-runtime/src/tests/mod.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/mod.rs
 @@ -1,3 +1,5 @@
@@ -273,23 +273,23 @@ index 968a058a69f5a1bb193e05c025657c18b51e7780..b5320cdd3e33d7a2f24d23177f4db479
  mod alias;
  mod aliased_encoders;
 diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
-index 3ccdec2cb6bbfb00d7ee15ed707e221cf6a42371..79c167f2f0e47798fce0fe6b851c469c3fdd7e80 100644
+index b498692e3e91eb338693a84c1ad5a5f996c6870a..6157293040a29cafa24a97734ec615ad2420a773 100644
 --- a/crates/metal2vulkan/src/cache/mod.rs
 +++ b/crates/metal2vulkan/src/cache/mod.rs
 @@ -60,7 +60,7 @@ mod tests;
  /// unchanged version, and its bless records the version. Independent of the crate's version and of
  /// [`ARTIFACT_FORMAT_VERSION`]. The commit that bumps it says what changed; this comment keeps no
  /// history.
--pub const SEMANTICS_VERSION: u32 = 2511;
-+pub const SEMANTICS_VERSION: u32 = 2512;
+-pub const SEMANTICS_VERSION: u32 = 2535;
++pub const SEMANTICS_VERSION: u32 = 2536;
  
  /// The byte-layout version of encoded artifacts (`CompiledFunction::to_bytes` and the
  /// [`PipelineArtifact`] encodings). Every encoded artifact carries it, and a decode under another
 diff --git a/crates/metal2vulkan/src/lower/access/local.rs b/crates/metal2vulkan/src/lower/access/local.rs
-index eec4a9146259cd1fff6d144efd77712cd7753e56..274e8fd1c32ce1ae509e6abd31c44da666bf5b51 100644
+index 0a409f2a9b3e8afa9b41009d2b9b2c9a812fa82a..130ca12cde24f4495ad42d877b95267e443a26e2 100644
 --- a/crates/metal2vulkan/src/lower/access/local.rs
 +++ b/crates/metal2vulkan/src/lower/access/local.rs
-@@ -122,6 +122,7 @@ use crate::air::ir::{
+@@ -121,6 +121,7 @@ use crate::air::ir::{
  use crate::budget::{tree_bytes, Meter, PRIVATE_ARENA_BYTES};
  use crate::device::requirements::VkFeature;
  use crate::error::{AccessCause, Capability, Error, Feature, Limit, LowerFamily, Unsupported};
@@ -297,7 +297,7 @@ index eec4a9146259cd1fff6d144efd77712cd7753e56..274e8fd1c32ce1ae509e6abd31c44da6
  use crate::lower::emit::EmitCx;
  use crate::lower::select::{Plan, SelectCx};
  use crate::lower::sync::barrier::{memory_model, semantics};
-@@ -1557,15 +1558,18 @@ impl Shapes {
+@@ -1537,15 +1538,18 @@ impl Shapes {
  struct Open<'b> {
      at: InstId,
      inst: &'b Inst,
@@ -318,7 +318,7 @@ index eec4a9146259cd1fff6d144efd77712cd7753e56..274e8fd1c32ce1ae509e6abd31c44da6
          InstKind::Gep { base, .. } => (k == 0).then_some(*base),
          InstKind::Cast { v, .. } | InstKind::Freeze(v) => (k == 0).then_some(*v),
          InstKind::Select { t, f, .. } => [*t, *f].get(k).copied(),
-@@ -1663,7 +1667,9 @@ fn shape_of(cx: &mut SelectCx<'_>, v: Value, m: &mut Meter) -> Result<Sh, Error>
+@@ -1643,7 +1647,9 @@ fn shape_of(cx: &mut SelectCx<'_>, v: Value, m: &mut Meter) -> Result<Sh, Error>
                          .insts
                          .get(i)
                          .ok_or_else(|| cx.invariant("a pointer without a definition"))?;
@@ -328,7 +328,7 @@ index eec4a9146259cd1fff6d144efd77712cd7753e56..274e8fd1c32ce1ae509e6abd31c44da6
                          InstKind::Alloca { .. }
                          | InstKind::Gep { .. }
                          | InstKind::Cast {
-@@ -1678,6 +1684,7 @@ fn shape_of(cx: &mut SelectCx<'_>, v: Value, m: &mut Meter) -> Result<Sh, Error>
+@@ -1658,6 +1664,7 @@ fn shape_of(cx: &mut SelectCx<'_>, v: Value, m: &mut Meter) -> Result<Sh, Error>
                      open.push(Open {
                          at: i,
                          inst,
@@ -336,7 +336,7 @@ index eec4a9146259cd1fff6d144efd77712cd7753e56..274e8fd1c32ce1ae509e6abd31c44da6
                          next: 0,
                          joined: Sh::Empty,
                          below: 0,
-@@ -1700,7 +1707,7 @@ fn shape_of(cx: &mut SelectCx<'_>, v: Value, m: &mut Meter) -> Result<Sh, Error>
+@@ -1680,7 +1687,7 @@ fn shape_of(cx: &mut SelectCx<'_>, v: Value, m: &mut Meter) -> Result<Sh, Error>
                  done.below = done.below.max(r.height);
                  done.next += 1;
              }
@@ -346,10 +346,10 @@ index eec4a9146259cd1fff6d144efd77712cd7753e56..274e8fd1c32ce1ae509e6abd31c44da6
                  next = x;
                  break;
 diff --git a/crates/metal2vulkan/src/lower/access/mod.rs b/crates/metal2vulkan/src/lower/access/mod.rs
-index 319d687dac51509dbbf7c2f8a7ec94ca99619c80..e9b55f210b102255eecf638e28bf9146caa43c00 100644
+index 619e9ff288ed432021c47148e66a264dabb9485d..6e42347dd5f34f8eca4e750045b64b012d9b99fb 100644
 --- a/crates/metal2vulkan/src/lower/access/mod.rs
 +++ b/crates/metal2vulkan/src/lower/access/mod.rs
-@@ -670,6 +670,28 @@ pub fn lowered_pointer(cx: &SelectCx<'_>, v: Value) -> Result<DemoteTy, Error> {
+@@ -676,6 +676,28 @@ pub fn lowered_pointer(cx: &SelectCx<'_>, v: Value) -> Result<DemoteTy, Error> {
      Ok(DemoteTy::FatPtr)
  }
  
@@ -460,7 +460,7 @@ index a533643c6b220ee0bda7ad3b0b7310bc5d876139..8195de49aa8d7ba03e2775ee9732ca58
  /// one ([`ArithStrategy::Forward`]): `select` and `emit` carry that value to the
  /// `extractvalue`'s block as they carry an operand.
 diff --git a/crates/metal2vulkan/src/lower/arith/mod.rs b/crates/metal2vulkan/src/lower/arith/mod.rs
-index 77f3fca6dbf2a651669d626091312aeb95c67337..6b0850a4fc646108c5956897990c3cdf7942a12e 100644
+index ba62c13f57c15b4abd99ba66b94d82dc2224d9a6..1c2c7c57cd70c4c7e4da799a20843442899001d5 100644
 --- a/crates/metal2vulkan/src/lower/arith/mod.rs
 +++ b/crates/metal2vulkan/src/lower/arith/mod.rs
 @@ -388,6 +388,10 @@ pub enum ArithStrategy {
@@ -491,7 +491,7 @@ index 77f3fca6dbf2a651669d626091312aeb95c67337..6b0850a4fc646108c5956897990c3cdf
              S::Member { path, .. } => {
                  6u32.saturating_add(u32::try_from(path.len()).unwrap_or(u32::MAX))
              }
-@@ -2603,6 +2608,7 @@ pub fn emit(
+@@ -2614,6 +2619,7 @@ pub fn emit(
          S::Handle(k) => crate::memory::leaf::k32(fb, *k)?,
          S::Forward(v) => cx.operand(fb, *v)?,
          S::Null(d) => aggregate::null_value(cx, fb, d)?,
@@ -499,7 +499,7 @@ index 77f3fca6dbf2a651669d626091312aeb95c67337..6b0850a4fc646108c5956897990c3cdf
          S::Member { of, path, bools } => {
              let x = cx.operand(fb, *of)?;
              let x = fb.composite_extract(x, path)?;
-@@ -2660,6 +2666,7 @@ fn arity(s: &ArithStrategy) -> Option<usize> {
+@@ -2671,6 +2677,7 @@ fn arity(s: &ArithStrategy) -> Option<usize> {
          | S::Handle(_)
          | S::Forward(_)
          | S::Null(_)
@@ -507,7 +507,7 @@ index 77f3fca6dbf2a651669d626091312aeb95c67337..6b0850a4fc646108c5956897990c3cdf
          | S::Member { .. } => Some(0),
          S::Chunked { parts, .. } => parts.first().and_then(|(_, p)| arity(p)),
          _ => None,
-@@ -2684,6 +2691,7 @@ fn value(
+@@ -2695,6 +2702,7 @@ fn value(
          | S::Handle(_)
          | S::Forward(_)
          | S::Null(_)

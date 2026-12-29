@@ -13,7 +13,7 @@ words with the two fields exchanged, bit for bit. Add ExtendedRange::Bgr10A2Srgb
 held raw in R32_UINT like Rgb10A2Srgb and sharing its codes, sRGB tables,
 filter grids and blend path, differing only in the field shifts. The format
 leaves the copies-only list and the no-image footprint table. Bump
-SEMANTICS_VERSION to 2493 so cached refusals of 628 pipelines are retired.
+SEMANTICS_VERSION to 2533 so cached refusals of 628 pipelines are retired.
 The conformance suite has not recorded 628 yet: its oracle is another chip
 and macOS build.
 
@@ -26,19 +26,18 @@ Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
  crates/metal2vulkan/src/cache/mod.rs          |  2 +-
  .../src/lower/arith/extended_range.rs         | 21 ++++---
  .../src/lower/arith/extended_range/tests.rs   |  1 +
- .../src/lower/sampler/extended.rs             | 22 ++++---
  .../src/metal/format/footprint.rs             |  2 +-
  crates/metal2vulkan/src/metal/format/mod.rs   | 55 +++++++++++++++---
  crates/metal2vulkan/src/metal/format/tests.rs | 58 +++++++++++++++----
  .../tests/engine_extended_range/targets.rs    |  1 +
  .../src/tests/engine_padded_blends.rs         |  3 +-
- 10 files changed, 127 insertions(+), 40 deletions(-)
+ 9 files changed, 114 insertions(+), 31 deletions(-)
 
 diff --git a/crates/metal2vulkan/src/cache/codec.rs b/crates/metal2vulkan/src/cache/codec.rs
-index a0f1bae948d863f817e1339b9fce25e0d8beb254..09ddd0444de78b0b7eab6b5b95e5115275ed9f2e 100644
+index af4f1e9e9d1ea4728f98243588646027c4436c69..e19a5fbea0365a052e435c3e3b64afe810e86eec 100644
 --- a/crates/metal2vulkan/src/cache/codec.rs
 +++ b/crates/metal2vulkan/src/cache/codec.rs
-@@ -1182,7 +1182,7 @@ codec_enum! {
+@@ -1173,7 +1173,7 @@ codec_enum! {
      }
      ExtendedRange {
          Bgr10 { srgb }, Bgra10 { srgb }, Planes { srgb }, R10X6, Rg10X12, R10X6Srgb, Rg10X12Srgb,
@@ -48,23 +47,23 @@ index a0f1bae948d863f817e1339b9fce25e0d8beb254..09ddd0444de78b0b7eab6b5b95e51152
      WordAttachment { Packed16 { fields }, Srgb8 { fields }, Rgb9e5 }
      FactorLane { Zero, One, Output(f0) }
 diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
-index 0198e3fb068ac54ab385a0c9b5cdfc2a331bbe9f..c3034eb9923113b6b89fbc69ebb58a6f81dd4f86 100644
+index 0043d530c4c9cce444d78f2e888492f77833940a..c8327487e0f1349a4461cc9de66e4389e99da1ef 100644
 --- a/crates/metal2vulkan/src/cache/mod.rs
 +++ b/crates/metal2vulkan/src/cache/mod.rs
 @@ -60,7 +60,7 @@ mod tests;
  /// unchanged version, and its bless records the version. Independent of the crate's version and of
  /// [`ARTIFACT_FORMAT_VERSION`]. The commit that bumps it says what changed; this comment keeps no
  /// history.
--pub const SEMANTICS_VERSION: u32 = 2508;
-+pub const SEMANTICS_VERSION: u32 = 2509;
+-pub const SEMANTICS_VERSION: u32 = 2532;
++pub const SEMANTICS_VERSION: u32 = 2533;
  
  /// The byte-layout version of encoded artifacts (`CompiledFunction::to_bytes` and the
  /// [`PipelineArtifact`] encodings). Every encoded artifact carries it, and a decode under another
 diff --git a/crates/metal2vulkan/src/lower/arith/extended_range.rs b/crates/metal2vulkan/src/lower/arith/extended_range.rs
-index d1ba0c31fd1be9a7ec51755b739a0504d24953af..a29001a1be3e0dd9d037099b6b0886622f50ca63 100644
+index b1e7845174e0115568c22d2b446f9c723552de42..dfe51bc7508549138a4ff9c74802fdd8a04c2481 100644
 --- a/crates/metal2vulkan/src/lower/arith/extended_range.rs
 +++ b/crates/metal2vulkan/src/lower/arith/extended_range.rs
-@@ -125,11 +125,12 @@ pub(crate) fn codes(
+@@ -126,11 +126,12 @@ pub(crate) fn codes(
              fb.vector_shuffle(c, fill, padded_lanes(form))
          }
          // `RGB10A2Unorm_sRGB`'s word: red, green and blue in 10-bit fields from bit 0, alpha's
@@ -80,7 +79,7 @@ index d1ba0c31fd1be9a7ec51755b739a0504d24953af..a29001a1be3e0dd9d037099b6b088662
              let c = fb.binary(BinOp::ShiftRightLogical, w, shifts)?;
              let m = per_lane(fb, [0x3FF, 0x3FF, 0x3FF, 0x3])?;
              fb.binary(BinOp::BitwiseAnd, c, m)
-@@ -219,7 +220,8 @@ fn srgb_lanes(form: ExtendedRange) -> [bool; 4] {
+@@ -222,7 +223,8 @@ fn srgb_lanes(form: ExtendedRange) -> [bool; 4] {
          ExtendedRange::Bgr10 { srgb: true }
          | ExtendedRange::Bgra10 { srgb: true }
          | ExtendedRange::Planes { srgb: true }
@@ -90,7 +89,7 @@ index d1ba0c31fd1be9a7ec51755b739a0504d24953af..a29001a1be3e0dd9d037099b6b088662
          ExtendedRange::R10X6Srgb => [true, false, false, false],
          _ => [false; 4],
      }
-@@ -253,7 +255,7 @@ fn value_of_codes(
+@@ -256,7 +258,7 @@ fn value_of_codes(
          true => {
              let n = fb.convert(ConvOp::ConvertUToF, c, ft)?;
              let a = match form {
@@ -99,7 +98,7 @@ index d1ba0c31fd1be9a7ec51755b739a0504d24953af..a29001a1be3e0dd9d037099b6b088662
                  _ => 1023.0,
              };
              (n, [1023.0, 1023.0, 1023.0, a])
-@@ -350,7 +352,7 @@ fn padded_codes(fb: &mut FunctionBuilder<'_>, form: ExtendedRange, v: Value) ->
+@@ -357,7 +359,7 @@ fn padded_codes(fb: &mut FunctionBuilder<'_>, form: ExtendedRange, v: Value) ->
          false => v,
      };
      let alpha = match form {
@@ -108,7 +107,7 @@ index d1ba0c31fd1be9a7ec51755b739a0504d24953af..a29001a1be3e0dd9d037099b6b088662
          _ => 1023.0,
      };
      let k = rounded_codes(fb, v, [1023.0, 1023.0, 1023.0, alpha], [0.0; 4])?;
-@@ -536,9 +538,10 @@ pub(crate) fn pack(
+@@ -637,9 +639,10 @@ pub(crate) fn pack(
              let six = splat(fb, u, 6)?;
              fb.binary(BinOp::ShiftLeftLogical, c, six)
          }
@@ -123,7 +122,7 @@ index d1ba0c31fd1be9a7ec51755b739a0504d24953af..a29001a1be3e0dd9d037099b6b088662
              let mut w = fb.composite_extract(k, &[0])?;
              for lane in 1..4u32 {
 diff --git a/crates/metal2vulkan/src/lower/arith/extended_range/tests.rs b/crates/metal2vulkan/src/lower/arith/extended_range/tests.rs
-index 1fe6c2a3cd0c01032d19684472a3862f77c4fd4a..e47b7a17f0404507e0dff52a95f72bfc6dfe94e0 100644
+index 7b2b8e558220b45a4046475f29a8651991ff0bfc..22010a9e8ec3e17a3d29bf068f99c157f2643c1d 100644
 --- a/crates/metal2vulkan/src/lower/arith/extended_range/tests.rs
 +++ b/crates/metal2vulkan/src/lower/arith/extended_range/tests.rs
 @@ -388,6 +388,7 @@ fn srgb_forms_take_the_transfer_by_the_devices_pow() {
@@ -134,45 +133,6 @@ index 1fe6c2a3cd0c01032d19684472a3862f77c4fd4a..e47b7a17f0404507e0dff52a95f72bfc
      ];
      for form in forms {
          let mut ops = vec![Op::Encode];
-diff --git a/crates/metal2vulkan/src/lower/sampler/extended.rs b/crates/metal2vulkan/src/lower/sampler/extended.rs
-index 09d965da31b4cd0ea3e9367d13a9fc3ffce23e51..6f4956c94283bcb650acc9d380e3d7ae8780a215 100644
---- a/crates/metal2vulkan/src/lower/sampler/extended.rs
-+++ b/crates/metal2vulkan/src/lower/sampler/extended.rs
-@@ -1390,6 +1390,7 @@ pub(super) fn flags(form: ExtendedRange) -> u32 {
-         ExtendedRange::R10X6Srgb => (PixelFormat::R10UnormX6SRGB, 0b0001, padded_srgb),
-         ExtendedRange::Rg10X12Srgb => (PixelFormat::RG10UnormX12SRGB, 0b0011, padded),
-         ExtendedRange::Rgb10A2Srgb => (PixelFormat::RGB10A2UnormSRGB, 0b1111, rgb10a2_srgb),
-+        ExtendedRange::Bgr10A2Srgb => (PixelFormat::BGR10A2UnormSRGB, 0b1111, rgb10a2_srgb),
-         // A bfloat form's samples and gathers read its texels unfiltered: its bits name its
-         // channels and border texels alone.
-         ExtendedRange::R16Bfloat => (PixelFormat::R16Bfloat, 0b0001, 0),
-@@ -1425,14 +1426,17 @@ mod tests {
-             assert_eq!(f & BicubicTexels::SRGB != 0, srgb);
-         }
-         // `RGB10A2Unorm_sRGB` has four channels, and its own packed field.
--        assert_eq!(border(ExtendedRange::Rgb10A2Srgb), four);
--        let field = flags(ExtendedRange::Rgb10A2Srgb)
--            & 0xF << crate::metal::texel_format::TexelFormat::PACKED;
--        assert_eq!(
--            field,
--            crate::metal::texel_format::PackedTexels::Rgb10A2Srgb
--                .class()
--                .0
--        );
-+        // `BGR10A2Unorm_sRGB`'s the same, its fields exchanged in the word alone.
-+        for form in [ExtendedRange::Rgb10A2Srgb, ExtendedRange::Bgr10A2Srgb] {
-+            assert_eq!(border(form), four, "{form:?}");
-+            let field = flags(form) & 0xF << crate::metal::texel_format::TexelFormat::PACKED;
-+            assert_eq!(
-+                field,
-+                crate::metal::texel_format::PackedTexels::Rgb10A2Srgb
-+                    .class()
-+                    .0,
-+                "{form:?}"
-+            );
-+        }
-     }
- }
 diff --git a/crates/metal2vulkan/src/metal/format/footprint.rs b/crates/metal2vulkan/src/metal/format/footprint.rs
 index 2345d74fe11016786d6166d922c86c0242f98432..aabf36d3ed553c6025de2de5cd0700e434f5b73b 100644
 --- a/crates/metal2vulkan/src/metal/format/footprint.rs
@@ -187,10 +147,10 @@ index 2345d74fe11016786d6166d922c86c0242f98432..aabf36d3ed553c6025de2de5cd0700e4
          // rows, two bytes a texel at 4:2:2 (`GBGR422`'s texel, a chroma pair in two texels) and
          // four at 4:4:4 (a 10-bit code triple in a 32-bit word; `YCBCRA8_444_1P` a byte a
 diff --git a/crates/metal2vulkan/src/metal/format/mod.rs b/crates/metal2vulkan/src/metal/format/mod.rs
-index 4b229576294991cd565c10da9bb8025a91ae0d8f..161a7148a9e45e4d8406b495547f01a5545ec6ee 100644
+index 3c77952c09490ef5eebde511a554c220939f8202..6796297238d55d584ceac0dd958e0a636600b84d 100644
 --- a/crates/metal2vulkan/src/metal/format/mod.rs
 +++ b/crates/metal2vulkan/src/metal/format/mod.rs
-@@ -430,6 +430,16 @@ pub enum ExtendedRange {
+@@ -419,6 +419,16 @@ pub enum ExtendedRange {
      /// loads it and draws elsewhere writes each color code back as `R10Unorm_X6_sRGB`'s, alpha
      /// kept, where the device's pass keeps the codes (the runtime's `extended-range-bits-kept`).
      Rgb10A2Srgb,
@@ -207,7 +167,7 @@ index 4b229576294991cd565c10da9bb8025a91ae0d8f..161a7148a9e45e4d8406b495547f01a5
      /// `R16Bfloat` (26): a bfloat code (the top 16 bits of an IEEE `float`) in a little-endian
      /// 16-bit word, held as `R16_UINT` ([`FormatEmulation::Bfloat`]). Measured on an Apple M4
      /// under macOS 27.0.1, every code of each bfloat format: a read (`read` and `read_write`, a
-@@ -479,6 +489,7 @@ impl ExtendedRange {
+@@ -468,6 +478,7 @@ impl ExtendedRange {
              PixelFormat::R10UnormX6SRGB => Some(ExtendedRange::R10X6Srgb),
              PixelFormat::RG10UnormX12SRGB => Some(ExtendedRange::Rg10X12Srgb),
              PixelFormat::RGB10A2UnormSRGB => Some(ExtendedRange::Rgb10A2Srgb),
@@ -215,7 +175,7 @@ index 4b229576294991cd565c10da9bb8025a91ae0d8f..161a7148a9e45e4d8406b495547f01a5
              PixelFormat::R16Bfloat => Some(ExtendedRange::R16Bfloat),
              PixelFormat::RG16Bfloat => Some(ExtendedRange::Rg16Bfloat),
              PixelFormat::RGBA16Bfloat => Some(ExtendedRange::Rgba16Bfloat),
-@@ -502,7 +513,9 @@ impl ExtendedRange {
+@@ -491,7 +502,9 @@ impl ExtendedRange {
      /// The unsigned integer format of the texels' bytes, which holds them.
      pub fn raw_format(self) -> vk::Format {
          match self {
@@ -226,7 +186,7 @@ index 4b229576294991cd565c10da9bb8025a91ae0d8f..161a7148a9e45e4d8406b495547f01a5
              ExtendedRange::Bgra10 { .. } => vk::Format::R16G16B16A16_UINT,
              ExtendedRange::Planes { .. } => vk::Format::R32G32_UINT,
              ExtendedRange::R10X6 | ExtendedRange::R10X6Srgb => vk::Format::R16_UINT,
-@@ -526,6 +539,7 @@ impl ExtendedRange {
+@@ -515,6 +528,7 @@ impl ExtendedRange {
              | ExtendedRange::R10X6Srgb
              | ExtendedRange::Rg10X12Srgb
              | ExtendedRange::Rgb10A2Srgb
@@ -234,7 +194,7 @@ index 4b229576294991cd565c10da9bb8025a91ae0d8f..161a7148a9e45e4d8406b495547f01a5
              | ExtendedRange::R16Bfloat
              | ExtendedRange::Rg16Bfloat
              | ExtendedRange::Rgba16Bfloat => false,
-@@ -547,7 +561,10 @@ impl ExtendedRange {
+@@ -536,7 +550,10 @@ impl ExtendedRange {
      pub fn padded_srgb(self) -> bool {
          matches!(
              self,
@@ -246,7 +206,7 @@ index 4b229576294991cd565c10da9bb8025a91ae0d8f..161a7148a9e45e4d8406b495547f01a5
          )
      }
  
-@@ -563,9 +580,20 @@ impl ExtendedRange {
+@@ -552,9 +569,20 @@ impl ExtendedRange {
                  | ExtendedRange::R10X6Srgb
                  | ExtendedRange::Rg10X12Srgb
                  | ExtendedRange::Rgb10A2Srgb
@@ -267,7 +227,7 @@ index 4b229576294991cd565c10da9bb8025a91ae0d8f..161a7148a9e45e4d8406b495547f01a5
      /// Whether Metal's linear mip filter of the form's samples is built as a blend of two levels'
      /// samples (`lower::sampler::extended`), measured on an Apple M3 Max: `BGR10_XR_sRGB`'s and
      /// `BGRA10_XR_sRGB`'s, the padded forms' `R10Unorm_X6` and `RG10Unorm_X12`, and their `_sRGB`
-@@ -621,7 +649,8 @@ impl ExtendedRange {
+@@ -588,7 +616,8 @@ impl ExtendedRange {
              ExtendedRange::Bgr10 { .. } => rgb,
              ExtendedRange::Bgra10 { .. }
              | ExtendedRange::Planes { .. }
@@ -277,7 +237,7 @@ index 4b229576294991cd565c10da9bb8025a91ae0d8f..161a7148a9e45e4d8406b495547f01a5
              ExtendedRange::R10X6 | ExtendedRange::R10X6Srgb => M::RED,
              ExtendedRange::Rg10X12 | ExtendedRange::Rg10X12Srgb => M::RED.union(M::GREEN),
              ExtendedRange::R16Bfloat => M::RED,
-@@ -637,7 +666,8 @@ impl ExtendedRange {
+@@ -604,7 +633,8 @@ impl ExtendedRange {
              ExtendedRange::Bgr10 { .. }
              | ExtendedRange::R10X6
              | ExtendedRange::R10X6Srgb
@@ -287,7 +247,7 @@ index 4b229576294991cd565c10da9bb8025a91ae0d8f..161a7148a9e45e4d8406b495547f01a5
              ExtendedRange::Planes { .. } | ExtendedRange::Rg10X12 | ExtendedRange::Rg10X12Srgb => 2,
              ExtendedRange::Bgra10 { .. } => 4,
              ExtendedRange::R16Bfloat => 1,
-@@ -705,8 +735,12 @@ impl ExtendedRange {
+@@ -672,8 +702,12 @@ impl ExtendedRange {
              let v = f64::from(v.clamp(0.0, 1.0));
              let linear = (v * 1023.0).round_ties_even() as usize;
              return match self {
@@ -302,7 +262,7 @@ index 4b229576294991cd565c10da9bb8025a91ae0d8f..161a7148a9e45e4d8406b495547f01a5
                      // `v` times 2^13 is exact.
                      let i = (v * 8192.0).round_ties_even() as u16;
                      let first = &padded_srgb::R10X6_SRGB_ENCODE_FIRST;
-@@ -1082,7 +1116,6 @@ macro_rules! formats_held_for_copies {
+@@ -1051,7 +1085,6 @@ macro_rules! formats_held_for_copies {
              | PixelFormat::YCBCR104441PHLG
              | PixelFormat::RGB10A2UnormPQ
              | PixelFormat::RGB10A2UnormHLG
@@ -310,7 +270,7 @@ index 4b229576294991cd565c10da9bb8025a91ae0d8f..161a7148a9e45e4d8406b495547f01a5
              | PixelFormat::BGR10A2UnormPQ
              | PixelFormat::R12UnormX4
              | PixelFormat::R12UnormX4PQ
-@@ -1483,7 +1516,11 @@ fn make_repr(pf: PixelFormat) -> Repr {
+@@ -1452,7 +1485,11 @@ fn make_repr(pf: PixelFormat) -> Repr {
          }
          // `RGB10A2Unorm`'s word, its color codes sRGB-encoded by Metal's own tables, which no
          // Vulkan format has: held raw ([`ExtendedRange::Rgb10A2Srgb`]).
@@ -323,7 +283,7 @@ index 4b229576294991cd565c10da9bb8025a91ae0d8f..161a7148a9e45e4d8406b495547f01a5
          // The bfloat formats: each code held raw in the integer format of its words.
          P::R16Bfloat => color(vec![combined(F::R16_UINT, E::Bfloat)]),
          P::RG16Bfloat => color(vec![combined(F::R16G16_UINT, E::Bfloat)]),
-@@ -2385,6 +2422,7 @@ pub(crate) fn color_output_components(pf: PixelFormat) -> Option<u8> {
+@@ -2324,6 +2361,7 @@ pub(crate) fn color_output_components(pf: PixelFormat) -> Option<u8> {
          | P::RGB10A82PXR10
          | P::RGB10A82PXR10SRGB
          | P::RGB10A2UnormSRGB
@@ -331,7 +291,7 @@ index 4b229576294991cd565c10da9bb8025a91ae0d8f..161a7148a9e45e4d8406b495547f01a5
          | P::RGBA16Bfloat
          | P::RGBA32Uint
          | P::RGBA32Sint
-@@ -2673,6 +2711,7 @@ pub(crate) fn out_of_bounds_alpha_one(pf: PixelFormat) -> Option<bool> {
+@@ -2615,6 +2653,7 @@ pub(crate) fn out_of_bounds_alpha_one(pf: PixelFormat) -> Option<bool> {
          | P::RGB10A82PXR10
          | P::RGB10A82PXR10SRGB
          | P::RGB10A2UnormSRGB
@@ -340,7 +300,7 @@ index 4b229576294991cd565c10da9bb8025a91ae0d8f..161a7148a9e45e4d8406b495547f01a5
          | P::RGBA32Sint
          | P::RGBA32Float
 diff --git a/crates/metal2vulkan/src/metal/format/tests.rs b/crates/metal2vulkan/src/metal/format/tests.rs
-index ee0fbbd5452edbc7fdc8e317b45900ff39977e03..c85cfe4c07a5d96a26e77dbf470f9bfc43a40270 100644
+index f6b8e9ebf6d3bb3f900a15e81fe13217d531db0f..928a286e4fe9afc17a4edb72a65b822e9a2d75b6 100644
 --- a/crates/metal2vulkan/src/metal/format/tests.rs
 +++ b/crates/metal2vulkan/src/metal/format/tests.rs
 @@ -86,9 +86,9 @@ fn refused_formats_are_exactly_the_documented_set() {
@@ -352,10 +312,10 @@ index ee0fbbd5452edbc7fdc8e317b45900ff39977e03..c85cfe4c07a5d96a26e77dbf470f9bfc
      // - `BGRA4Unorm`, held in the 4-bit word of its bits.
 -    // - the twenty held for copies alone (`copies_only`).
 +    // - the nineteen held for copies alone (`copies_only`).
-     // - `R10Unorm_PACKED` and `RG10Unorm_PACKED`, compiled as pass-refused color attachments.
-     assert_eq!(count("not_implemented"), 45 + 3 + 40 - 2, "{refused:?}");
+     assert_eq!(count("not_implemented"), 45 + 3 + 40, "{refused:?}");
      assert!(refused["not_implemented"].iter().all(|&pf| {
-@@ -1131,19 +1131,25 @@ fn formats_metal_names_are_named_and_refused_typed() {
+         (ycbcr_format(pf).is_some() && !ycbcr(pf))
+@@ -1112,18 +1112,24 @@ fn formats_metal_names_are_named_and_refused_typed() {
      // All but `R10Unorm_X6`, `RG10Unorm_X12` and their `_sRGB` twins, held raw
      // in their words' integer formats.
      // And the eleven RGBX formats, held in their RGBA twins (`x_channel`).
@@ -366,7 +326,6 @@ index ee0fbbd5452edbc7fdc8e317b45900ff39977e03..c85cfe4c07a5d96a26e77dbf470f9bfc
      // `ABGR4Unorm`'s word through a rotating view).
 -    // And the twenty held for copies alone (`copies_only`).
 +    // And the nineteen held for copies alone (`copies_only`).
-     // And `R10Unorm_PACKED` and `RG10Unorm_PACKED`, pass-refused color attachments (`packed_codes`).
      let bfloat = |pf| ExtendedRange::of(pf).is_some_and(ExtendedRange::bfloat);
 -    let rgb10a2_srgb = |pf| ExtendedRange::of(pf) == Some(ExtendedRange::Rgb10A2Srgb);
 +    let rgb10a2_srgb = |pf| {
@@ -380,12 +339,12 @@ index ee0fbbd5452edbc7fdc8e317b45900ff39977e03..c85cfe4c07a5d96a26e77dbf470f9bfc
              .iter()
              .filter(|&&pf| matches!(pf, formats_named_not_held!()))
              .count(),
--        named.len() - 4 - 11 - 3 - 1 - 1 - 20 - 2
-+        named.len() - 4 - 11 - 3 - 2 - 1 - 19 - 2
+-        named.len() - 4 - 11 - 3 - 1 - 1 - 20
++        named.len() - 4 - 11 - 3 - 2 - 1 - 19
      );
      for (raw, name) in named {
          let pf = PixelFormat::try_from(raw).unwrap_or_else(|e| panic!("{raw}: {e}"));
-@@ -2608,10 +2614,10 @@ fn footprint_answers_where_no_image_does() {
+@@ -2543,10 +2549,10 @@ fn footprint_answers_where_no_image_does() {
              );
          }
      }
@@ -399,7 +358,7 @@ index ee0fbbd5452edbc7fdc8e317b45900ff39977e03..c85cfe4c07a5d96a26e77dbf470f9bfc
  }
  
  /// Every byte count [`footprint`] states is the bytes of a format the crate **does** hold whose
-@@ -2632,7 +2638,6 @@ fn footprint_bytes_match_a_held_twin() {
+@@ -2567,7 +2573,6 @@ fn footprint_bytes_match_a_held_twin() {
          (P::RG12UnormX8, P::RG10UnormX12),
          (P::RGB10A2UnormPQ, P::RGB10A2Unorm),
          (P::RGB10A2UnormHLG, P::RGB10A2Unorm),
@@ -407,7 +366,7 @@ index ee0fbbd5452edbc7fdc8e317b45900ff39977e03..c85cfe4c07a5d96a26e77dbf470f9bfc
          (P::BGR10A2UnormPQ, P::BGR10A2Unorm),
          (P::YCBCR84221P, P::RG8Unorm),
          (P::YCBCR84221PSRGB, P::RG8Unorm),
-@@ -3079,3 +3084,36 @@ fn a_swizzle_reads_unchanged_where_each_channel_reads_its_own_value() {
+@@ -3023,3 +3028,36 @@ fn a_swizzle_reads_unchanged_where_each_channel_reads_its_own_value() {
      }
      assert!(checked > PixelFormat::ALL.len(), "{checked}");
  }
@@ -445,10 +404,10 @@ index ee0fbbd5452edbc7fdc8e317b45900ff39977e03..c85cfe4c07a5d96a26e77dbf470f9bfc
 +    );
 +}
 diff --git a/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs b/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs
-index 5c6ea93a667b93744f68d642907e769cddf62f01..50dd419510fa50c8a38dc4f895652409f946500e 100644
+index f8bfca65e5baabcef56ed6c0936cf46ec822f991..c8bd45661987203b5eb2a823c1862c8b40caf28e 100644
 --- a/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs
 +++ b/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs
-@@ -892,6 +892,7 @@ fn padded_targets_write_the_words_their_mask_keeps() {
+@@ -1046,6 +1046,7 @@ fn padded_targets_write_the_words_their_mask_keeps() {
              (PixelFormat::R10UnormX6, ExtendedRange::R10X6),
              (PixelFormat::RG10UnormX12, ExtendedRange::Rg10X12),
              (PixelFormat::RGB10A2UnormSRGB, ExtendedRange::Rgb10A2Srgb),

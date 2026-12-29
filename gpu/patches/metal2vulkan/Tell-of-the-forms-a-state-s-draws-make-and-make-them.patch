@@ -26,44 +26,61 @@ Upstream-Status: Pending
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
 ---
+ crates/metal2vulkan-runtime/src/kernel_map.rs |   5 +
  crates/metal2vulkan-runtime/src/lib.rs        |   2 +-
- crates/metal2vulkan-runtime/src/render.rs     | 245 +++++++++++++++++-
+ crates/metal2vulkan-runtime/src/render.rs     | 239 +++++++++++++++++-
  .../src/tests/amplification.rs                |  98 ++++++-
  .../metal2vulkan-runtime/src/tests/labels.rs  |   3 +
  .../src/tests/srgb_twin.rs                    |  68 +++++
  crates/metal2vulkan-runtime/src/texture.rs    |  17 ++
  crates/metal2vulkan/tests/api_signatures.tsv  |   5 +
- 7 files changed, 427 insertions(+), 11 deletions(-)
+ 8 files changed, 426 insertions(+), 11 deletions(-)
 
+diff --git a/crates/metal2vulkan-runtime/src/kernel_map.rs b/crates/metal2vulkan-runtime/src/kernel_map.rs
+index 67fc0e606134a0c4936a271541e70e79e9a91edb..c088e03ed39e41359ff72e7112ee0b50ac20fc9b 100644
+--- a/crates/metal2vulkan-runtime/src/kernel_map.rs
++++ b/crates/metal2vulkan-runtime/src/kernel_map.rs
+@@ -297,6 +297,11 @@ impl Kinds {
+     }
+ 
+     /// Raw bit representation of all kinds and states, for render variant record keys.
++    /// A draw form kept by the consumer. The high two bits are reserved.
++    pub(crate) fn from_raw(bits: u16) -> Option<Self> {
++        (bits < 1 << 14).then_some(Kinds(bits))
++    }
++
+     pub(crate) fn raw(self) -> u16 {
+         self.0
+     }
 diff --git a/crates/metal2vulkan-runtime/src/lib.rs b/crates/metal2vulkan-runtime/src/lib.rs
-index 1ebdb5080f490fdd2bd1f2dfb67aa7a447c9f3d9..aa5389b3900fb354fa586cdc6bd22c589d995359 100644
+index 7bddbd1b8940ee928281159914dc06f4157e9a33..02e17a4ec242dcf56deeedc49b8f000b9e48594e 100644
 --- a/crates/metal2vulkan-runtime/src/lib.rs
 +++ b/crates/metal2vulkan-runtime/src/lib.rs
-@@ -180,7 +180,7 @@ pub use pipeline::{ComputePipelineState, DispatchVariant};
+@@ -194,7 +194,7 @@ pub use pipeline::{ComputePipelineState, DispatchVariant};
  pub use pixel_format_info::{PixelFormatInfo, TextureLevelInfo, TextureLevelQuery};
  pub use positions::SamplePosition;
  pub use queue::CommandQueue;
 -pub use render::RenderPipelineState;
 +pub use render::{DrawForm, RenderPipelineState};
  pub use render_encoder::{
-     IndexBuffer, PatchIndexBuffers, RenderCommandEncoder, ScissorRect,
-     VertexAmplificationViewMapping, Viewport, VisibilityResultMode,
+     IndexBuffer, KeptWhole, PassCut, PatchIndexBuffers, RenderCommandEncoder, ScissorRect, VertexAmplificationViewMapping,
+     Viewport, VisibilityResultMode,
 diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
-index 6123e87f7967f83ab36597f1b07ff41b699dac44..8057cb326d151bd45c0c0dbdf8814abc156344fc 100644
+index aa48e5a98c8a1c6d4d21fb969bf4415cd2dac4cf..80858fc721feeae778b370259e0b933d053ebc53 100644
 --- a/crates/metal2vulkan-runtime/src/render.rs
 +++ b/crates/metal2vulkan-runtime/src/render.rs
-@@ -133,6 +133,7 @@ use metal2vulkan::pipeline::{
-     SlotClass, SlotInterface, SlotRef, SpecKey, Stage, StageEntries, StageSource, VertexStride,
+@@ -135,6 +135,7 @@ use metal2vulkan::pipeline::{
+     SlotRef, SpecKey, Stage, StageEntries, StageSource, VertexStride,
  };
  use metal2vulkan::Budget;
 +use std::collections::HashSet;
  use std::ffi::CString;
  use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
  use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
-@@ -243,6 +244,165 @@ pub(crate) struct RenderInner {
-     /// up to six contents beside its own while it lives (two for its passes, each with two for its
-     /// draws).
-     taken: Mutex<Memo<Taken, RenderPipelineState>>,
+@@ -240,6 +241,160 @@ pub(crate) struct RenderInner {
+     /// an earlier [`RenderPipelineState::finish_pipeline`], the lock held while it is made, and
+     /// held as long as the state.
+     extended: Mutex<Option<RenderPipelineState>>,
 +    /// Which form of which consumer's state this is ([`DrawForm`]): set as the state is made, unset
 +    /// until then for one of the consumer's, whose first form sets it, and for good for a content
 +    /// no form names.
@@ -84,7 +101,7 @@ index 6123e87f7967f83ab36597f1b07ff41b699dac44..8057cb326d151bd45c0c0dbdf8814abc
 +    arrays: u8,
 +    words: u64,
 +    amplified: Option<Amplified>,
-+    folded: bool,
++    folded: u8,
 +    /// What it is lowered again for of its textures' own formats, in [`TextureForm`]'s order.
 +    textures: Vec<TextureForm>,
 +}
@@ -98,6 +115,7 @@ index 6123e87f7967f83ab36597f1b07ff41b699dac44..8057cb326d151bd45c0c0dbdf8814abc
 +const PLANES: u8 = 4;
 +const CHROMA_HANDLES: u8 = 6;
 +const PLANE_HANDLES: u8 = 7;
++const TEXTURE_KINDS: u8 = 8;
 +
 +/// `aliases` and `chroma` as a form holds them; `None` where a slot or format has no such number.
 +fn texture_forms(
@@ -119,16 +137,9 @@ index 6123e87f7967f83ab36597f1b07ff41b699dac44..8057cb326d151bd45c0c0dbdf8814abc
 +            forms.extend(slots.map(|slot| (kind, slot, 0)));
 +        }
 +    }
-+    let handles = [
-+        (chroma.handles, CHROMA_HANDLES),
-+        (chroma.plane_handles, PLANE_HANDLES),
-+    ];
-+    forms.extend(
-+        handles
-+            .iter()
-+            .filter(|(on, _)| *on)
-+            .map(|&(_, kind)| (kind, 0, 0)),
-+    );
++    if chroma.kinds.raw() != 0 {
++        forms.push((TEXTURE_KINDS, 0, chroma.kinds.raw()));
++    }
 +    Some(forms)
 +}
 +
@@ -141,8 +152,9 @@ index 6123e87f7967f83ab36597f1b07ff41b699dac44..8057cb326d151bd45c0c0dbdf8814abc
 +    for &(kind, slot, format) in forms {
 +        let bit = 1u128.checked_shl(slot.into())?;
 +        match kind {
-+            CHROMA_HANDLES => chroma.handles = true,
-+            PLANE_HANDLES => chroma.plane_handles = true,
++            CHROMA_HANDLES => chroma.kinds = Kinds::from_raw(chroma.kinds.raw() | 1)?,
++            PLANE_HANDLES => chroma.kinds = Kinds::from_raw(chroma.kinds.raw() | 2)?,
++            TEXTURE_KINDS => chroma.kinds = Kinds::from_raw(format)?,
 +            CHROMA | 3 => chroma.slots[usize::from(kind - CHROMA)] |= bit,
 +            PLANES | 5 => chroma.planes[usize::from(kind - PLANES)] |= bit,
 +            ALIASED | 1 => {
@@ -167,7 +179,7 @@ index 6123e87f7967f83ab36597f1b07ff41b699dac44..8057cb326d151bd45c0c0dbdf8814abc
 +            None => 0,
 +            Some(a) => 1 + u8::from(a.layered),
 +        };
-+        bytes[3] = u8::from(self.folded);
++        bytes[3] = self.folded;
 +        bytes[4..8].copy_from_slice(&self.amplified.map_or(0, |a| a.count).to_le_bytes());
 +        bytes[8..].copy_from_slice(&self.words.to_le_bytes());
 +        for &(kind, slot, format) in &self.textures {
@@ -196,7 +208,7 @@ index 6123e87f7967f83ab36597f1b07ff41b699dac44..8057cb326d151bd45c0c0dbdf8814abc
 +                    count,
 +                }),
 +            },
-+            folded: folded != 0,
++            folded: if folded <= Fold::KINDS as u8 { folded } else { return None },
 +            textures: (textures.iter())
 +                .map(|&[kind, slot, a, b]| (kind, slot, u16::from_le_bytes([a, b])))
 +                .collect(),
@@ -225,27 +237,27 @@ index 6123e87f7967f83ab36597f1b07ff41b699dac44..8057cb326d151bd45c0c0dbdf8814abc
 +    }
  }
  
- /// What a render state's content beside its own was taken for: a pass whose colours of the
-@@ -1564,6 +1724,7 @@ impl crate::Device {
-                 mesh_linked,
-                 folded: OnceLock::new(),
+ /// Who asks for a render content, and so what a lookup and a make of it count as
+@@ -1813,6 +1968,7 @@ impl crate::Device {
+                 folded: Default::default(),
                  taken: Mutex::default(),
+                 extended: Mutex::default(),
 +                formed: OnceLock::new(),
              }),
          })
      }
-@@ -1668,6 +1829,7 @@ impl crate::Device {
-                 mesh_linked: Vec::new(),
-                 folded: OnceLock::new(),
-                 taken: Mutex::default(),
-+                formed: OnceLock::new(),
-             }),
-         })
-     }
-@@ -4328,6 +4490,53 @@ thread_local! {
+@@ -2037,6 +2193,7 @@ fn render_pipeline_state(
+             folded: Default::default(),
+             taken: Mutex::default(),
+             extended: Mutex::default(),
++            formed: OnceLock::new(),
+         }),
+     })
  }
+@@ -4829,6 +4986,53 @@ impl RenderPipelineState {
+         Ok(state)
+     }
  
- impl RenderPipelineState {
 +    /// No Metal counterpart: has `tell` hear of each [`DrawForm`] a draw makes of this state from
 +    /// now on, or of a clone of it, once each, on the thread that encodes. The first call's
 +    /// `tell` stays; a later call does nothing.
@@ -260,10 +272,10 @@ index 6123e87f7967f83ab36597f1b07ff41b699dac44..8057cb326d151bd45c0c0dbdf8814abc
 +    /// driver's.
 +    ///
 +    /// Err: as the draw that needs the form is refused; [`Error::Vulkan`] as `finish_pipeline`.
-+    pub fn finish_draw_form(&self, device: &crate::Device, form: &DrawForm) -> Result<(), Error> {
++    pub fn finish_draw_form(&self, _device: &crate::Device, form: &DrawForm) -> Result<(), Error> {
 +        let mut state = self.clone();
 +        if (form.lacked, form.arrays) != (0, 0) {
-+            state = state.for_colors(device, (form.lacked, form.arrays))?;
++            state = state.for_colors( (form.lacked, form.arrays))?;
 +        }
 +        if form.words != 0 || form.amplified.is_some() || !form.textures.is_empty() {
 +            let profile = self.inner.compiled.core.translator.profile();
@@ -272,10 +284,10 @@ index 6123e87f7967f83ab36597f1b07ff41b699dac44..8057cb326d151bd45c0c0dbdf8814abc
 +                    kind: crate::DrawKind::AttachmentFormats,
 +                }));
 +            };
-+            state = state.for_draws(device, (form.words, &aliases, chroma, form.amplified))?;
++            state = state.for_draws( (form.words, &aliases, chroma, form.amplified))?;
 +        }
-+        if form.folded {
-+            state = state.folded()?;
++        if form.folded != 0 {
++            state = state.folded(Fold(form.folded))?;
 +        }
 +        state.finish_pipeline()
 +    }
@@ -296,11 +308,11 @@ index 6123e87f7967f83ab36597f1b07ff41b699dac44..8057cb326d151bd45c0c0dbdf8814abc
      /// The state of this state's content for `pass`: of its descriptor with the colours of
      /// `lacked` (one bit an index) unset, for a pass that has no attachment for them
      /// ([`RenderCompiled::lacked_past`]), the fragment function storing those colours nowhere as
-@@ -4352,6 +4561,21 @@ impl RenderPipelineState {
+@@ -4852,6 +5056,20 @@ impl RenderPipelineState {
      ) -> Result<RenderPipelineState, Error> {
          #[cfg(test)]
          FOR_PASS.with(|calls| calls.set(calls.get() + 1));
-+        let state = self.for_colors(device, (lacked, arrays))?;
++        let state = self.for_colors( (lacked, arrays))?;
 +        match state.inner.compiled.renders_into(pass) {
 +            true => Ok(state),
 +            false => Err(Error::Unsupported(Gap::Draw {
@@ -312,13 +324,12 @@ index 6123e87f7967f83ab36597f1b07ff41b699dac44..8057cb326d151bd45c0c0dbdf8814abc
 +    /// [`for_pass`](Self::for_pass), whatever the pass.
 +    fn for_colors(
 +        &self,
-+        device: &crate::Device,
 +        (lacked, arrays): (u8, u8),
 +    ) -> Result<RenderPipelineState, Error> {
          let refused = || {
              Error::Unsupported(Gap::Draw {
                  kind: crate::DrawKind::AttachmentFormats,
-@@ -4363,8 +4587,8 @@ impl RenderPipelineState {
+@@ -4863,8 +5081,8 @@ impl RenderPipelineState {
          };
          let taken = Taken::Pass(lacked, arrays);
          let found = lock(&self.inner.taken).find(|k| *k == taken);
@@ -329,7 +340,7 @@ index 6123e87f7967f83ab36597f1b07ff41b699dac44..8057cb326d151bd45c0c0dbdf8814abc
              None => {
                  let mut descriptor = descriptor.clone();
                  for (at, color) in descriptor.color_attachments.iter_mut().enumerate() {
-@@ -4388,13 +4612,12 @@ impl RenderPipelineState {
+@@ -4889,13 +5107,12 @@ impl RenderPipelineState {
                          false => Err(refused()),
                      },
                  )?;
@@ -347,21 +358,21 @@ index 6123e87f7967f83ab36597f1b07ff41b699dac44..8057cb326d151bd45c0c0dbdf8814abc
          }
      }
  
-@@ -4459,8 +4682,10 @@ impl RenderPipelineState {
-                 mesh_linked: Vec::new(),
-                 folded: OnceLock::new(),
+@@ -4970,8 +5187,10 @@ impl RenderPipelineState {
+                 folded: Default::default(),
                  taken: Mutex::default(),
+                 extended: Mutex::default(),
 +                formed: OnceLock::new(),
              }),
          };
-+        self.formed(&state, |form| form.folded = true);
-         Ok(self.inner.folded.get_or_init(|| state).clone())
++        self.formed(&state, |form| form.folded = fold.0);
+         Ok(self.inner.folded[fold.at()].get_or_init(|| state).clone())
      }
  
-@@ -4555,6 +4780,12 @@ impl RenderPipelineState {
-                 )),
-             },
-         )?;
+@@ -5043,6 +5262,12 @@ impl RenderPipelineState {
+             return Ok(state);
+         }
+         let state = self.content((words, aliases, chroma, amplified), true)?;
 +        let profile = self.inner.compiled.core.translator.profile();
 +        if let Some(textures) = texture_forms(profile, aliases, chroma) {
 +            self.formed(&state, |form| {
@@ -493,13 +504,13 @@ index 2aceba7fd7ad9e1c9aaf0f8f31c4d861dedfb2c5..4bfc327d052c542dfc8efdb5ec18261e
 +    }
  }
 diff --git a/crates/metal2vulkan-runtime/src/tests/labels.rs b/crates/metal2vulkan-runtime/src/tests/labels.rs
-index f5e66de9625a7d2260cca25518211b1de7bf8a92..9c040b36e5491e3b7b29b9fb2285a56b87f6a1b4 100644
+index 87c624270ddc6ff0bd28f30134d101cb08da2f4c..b1e43d19e45e2cc81bc7b909a77e528c6906b2c4 100644
 --- a/crates/metal2vulkan-runtime/src/tests/labels.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
-@@ -421,6 +421,9 @@ labels! {
-     DrawDepthRange = "draw_depth_range",
+@@ -482,6 +482,9 @@ labels! {
      DrawDepthTests = "draw_depth_tests",
      DrawDualSource = "draw_dual_source",
+     DrawDualSourceRefused = "draw_dual_source_refused",
 +    DrawForms = "draw_forms",
 +    DrawFormsAhead = "draw_forms_ahead",
 +    DrawFormsOfFormats = "draw_forms_of_formats",
@@ -507,10 +518,10 @@ index f5e66de9625a7d2260cca25518211b1de7bf8a92..9c040b36e5491e3b7b29b9fb2285a56b
      DrawHeldStateInstructions = "draw_held_state_instructions",
      DrawIndexPlace = "draw_index_place",
 diff --git a/crates/metal2vulkan-runtime/src/tests/srgb_twin.rs b/crates/metal2vulkan-runtime/src/tests/srgb_twin.rs
-index 62f27635242a48cce74470e7fef712047f406452..e3f3addfb48bc3b3a308c8720962e85dd81b7c3e 100644
+index 10fbcdd743fff5d8356a3169cad2c1e6b8e421a7..06cf2e891125e989afcf195e862bceb4737ceba4 100644
 --- a/crates/metal2vulkan-runtime/src/tests/srgb_twin.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/srgb_twin.rs
-@@ -663,4 +663,72 @@ pub(crate) mod on_device {
+@@ -780,4 +780,72 @@ pub(crate) mod on_device {
              );
          });
      }
@@ -584,10 +595,10 @@ index 62f27635242a48cce74470e7fef712047f406452..e3f3addfb48bc3b3a308c8720962e85d
 +    }
  }
 diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
-index bcb3403159a20c7079dcbbf33b39253bc4c88695..6b6ae908b2c38e2e07197f7b5a3f1121466b05ad 100644
+index 0ac869d621019badf094106cc6b759dc1268206a..79bbbe0abae1ab949025d40c67d6c9f35470f16b 100644
 --- a/crates/metal2vulkan-runtime/src/texture.rs
 +++ b/crates/metal2vulkan-runtime/src/texture.rs
-@@ -5307,6 +5307,23 @@ fn storage_alias(
+@@ -5855,6 +5855,23 @@ fn storage_alias(
      })
  }
  
@@ -612,10 +623,10 @@ index bcb3403159a20c7079dcbbf33b39253bc4c88695..6b6ae908b2c38e2e07197f7b5a3f1121
  /// Metal Shading Language: "Multisampled textures only support the read attribute"). Such a
  /// texture has no storage view, so its image takes no storage usage, whose sample counts are the
 diff --git a/crates/metal2vulkan/tests/api_signatures.tsv b/crates/metal2vulkan/tests/api_signatures.tsv
-index a40835973ddd34ee3829b5c254fe7e5c1c8a2b93..205541959aec2f1ba70d02d17c38fadf9c996192 100644
+index 6acde96f5e1cab478be7a847f74a2f93370bc19c..88b4d2fd0cd639044abcacaf37243e812aec2dc7 100644
 --- a/crates/metal2vulkan/tests/api_signatures.tsv
 +++ b/crates/metal2vulkan/tests/api_signatures.tsv
-@@ -6478,6 +6478,8 @@ method	metal2vulkan-runtime::DeviceExtension::name	pub fn name(&self) -> &CStr
+@@ -6504,6 +6504,8 @@ method	metal2vulkan-runtime::DeviceExtension::name	pub fn name(&self) -> &CStr
  method	metal2vulkan-runtime::DeviceExtension::new	pub fn new(name: &CStr) -> DeviceExtension
  method	metal2vulkan-runtime::DeviceExtension::with_features	pub fn with_features<T>(name: &CStr, wanted: T, needs: fn(&T) -> bool) -> DeviceExtension where T: vk::ExtendsPhysicalDeviceFeatures2 + vk::ExtendsDeviceCreateInfo + Copy + Default + Send + Sync + 'static,
  method	metal2vulkan-runtime::Dispatch::partial_threadgroups	pub fn partial_threadgroups(self, threads_per_threadgroup: [u32; 3]) -> bool
@@ -624,7 +635,7 @@ index a40835973ddd34ee3829b5c254fe7e5c1c8a2b93..205541959aec2f1ba70d02d17c38fadf
  method	metal2vulkan-runtime::Error::basis	pub fn basis(&self) -> Option<RefusalBasis>
  method	metal2vulkan-runtime::Event::device	pub fn device(&self) -> &Device
  method	metal2vulkan-runtime::Event::restore_signaled_value	pub fn restore_signaled_value(&self, value: u64)
-@@ -6632,6 +6634,7 @@ method	metal2vulkan-runtime::RenderPipelineDescriptor::unwritten_fragment_inputs
+@@ -6675,6 +6677,7 @@ method	metal2vulkan-runtime::RenderPipelineDescriptor::unwritten_fragment_inputs
  method	metal2vulkan-runtime::RenderPipelineDescriptor::vertex_returns_value	pub fn vertex_returns_value(&self, budget: &crate::Budget, entries: &StageEntries) -> Result<bool, Error>
  method	metal2vulkan-runtime::RenderPipelineState::allocated_size	pub fn allocated_size(&self) -> u64
  method	metal2vulkan-runtime::RenderPipelineState::content_digest	pub fn content_digest(&self) -> Hash256
@@ -632,15 +643,15 @@ index a40835973ddd34ee3829b5c254fe7e5c1c8a2b93..205541959aec2f1ba70d02d17c38fadf
  method	metal2vulkan-runtime::RenderPipelineState::finish_pipeline	pub fn finish_pipeline(&self) -> Result<(), Error>
  method	metal2vulkan-runtime::RenderPipelineState::function_handle	pub fn function_handle(&self, function: &LinkedFunction, stage: Stage) -> Option<FunctionHandle>
  method	metal2vulkan-runtime::RenderPipelineState::imageblock_memory_length_for_dimensions	pub fn imageblock_memory_length_for_dimensions(&self, dimensions: [u32; 3]) -> Result<u64, Error>
-@@ -6643,6 +6646,7 @@ method	metal2vulkan-runtime::RenderPipelineState::max_total_threads_per_object_t
- method	metal2vulkan-runtime::RenderPipelineState::mesh_thread_execution_width	pub fn mesh_thread_execution_width(&self) -> u32
+@@ -6687,6 +6690,7 @@ method	metal2vulkan-runtime::RenderPipelineState::mesh_thread_execution_width	pu
  method	metal2vulkan-runtime::RenderPipelineState::new_visible_function_table	pub fn new_visible_function_table(&self, descriptor: &VisibleFunctionTableDescriptor) -> Result<VisibleFunctionTable, Error>
+ method	metal2vulkan-runtime::RenderPipelineState::new_visible_function_table_in	pub fn new_visible_function_table_in(&self, descriptor: &VisibleFunctionTableDescriptor, block: BlockId, offset: u64) -> Result<VisibleFunctionTable, Error>
  method	metal2vulkan-runtime::RenderPipelineState::object_thread_execution_width	pub fn object_thread_execution_width(&self) -> u32
 +method	metal2vulkan-runtime::RenderPipelineState::on_draw_form	pub fn on_draw_form(&self, tell: impl Fn(DrawForm) + Send + Sync + 'static)
  method	metal2vulkan-runtime::RenderPipelineState::precision_notes	pub fn precision_notes(&self) -> Vec<PrecisionNote>
  method	metal2vulkan-runtime::RenderPipelineState::required_threads_per_mesh_threadgroup	pub fn required_threads_per_mesh_threadgroup(&self) -> [u32; 3]
  method	metal2vulkan-runtime::RenderPipelineState::required_threads_per_object_threadgroup	pub fn required_threads_per_object_threadgroup(&self) -> [u32; 3]
-@@ -7367,6 +7371,7 @@ struct	metal2vulkan-runtime::DeviceFault	#[derive(Clone, Debug, PartialEq, Eq)]
+@@ -7394,6 +7398,7 @@ struct	metal2vulkan-runtime::DeviceFault	#[derive(Clone, Debug, PartialEq, Eq)]
  struct	metal2vulkan-runtime::DeviceLoss	#[derive(Clone, Debug, PartialEq, Eq)] pub struct DeviceLoss
  struct	metal2vulkan-runtime::DeviceOptions	#[derive(Clone, Default)] #[non_exhaustive] pub struct DeviceOptions
  struct	metal2vulkan-runtime::DispatchVariant	#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)] pub struct DispatchVariant

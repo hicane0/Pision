@@ -1,0 +1,440 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Cane <13256051+hicane0@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 00:13:35 +0800
+Subject: [PATCH] Give a large texture its own length within a tight host
+ budget
+
+Small persistent resources can pin a whole Private allocation after
+the large textures of a closed window are gone. Where the host asks
+for at most one Private unit of idle memory, place textures from
+4 MiB in allocations of their own length. Reuse an idle allocation
+of the same length. Otherwise keep the ordinary 64 MiB packing and
+preallocation for HDR and blur. Exercise both choices on the same
+free unit.
+
+Upstream-Status: Pending
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
+---
+ crates/metal2vulkan-runtime/src/counters.rs   |  6 +-
+ crates/metal2vulkan-runtime/src/memory.rs     | 80 +++++++++++++------
+ crates/metal2vulkan-runtime/src/places.rs     | 21 +++--
+ .../metal2vulkan-runtime/src/tests/places.rs  | 74 +++++++++++++++++
+ 4 files changed, 148 insertions(+), 33 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/src/counters.rs b/crates/metal2vulkan-runtime/src/counters.rs
+index 1db398f056b2d8d723f6501434e7b017ef321835..6460397da9e2e2e1fc0c4c46f38143aea2010729 100644
+--- a/crates/metal2vulkan-runtime/src/counters.rs
++++ b/crates/metal2vulkan-runtime/src/counters.rs
+@@ -4304,7 +4304,8 @@ pub struct Metrics {
+     /// Shared takes carved from a long allocation, one a take longer than the 16 MiB unit made for
+     /// itself, after that take: a take of the same length, which a long allocation alone serves.
+     pub shared_long_reuses: u64,
+-    /// As [`shared_long_reuses`](Self::shared_long_reuses), of Private takes.
++    /// As [`shared_long_reuses`](Self::shared_long_reuses), of Private takes,
++    /// a texture block of 4 MiB or more among them, which makes its own too.
+     pub private_long_reuses: u64,
+     /// Allocations of the pool the consumer's
+     /// [`BlockMappings::map`](crate::BlockMappings::map) mapped ahead of need: on the block-maker
+@@ -5988,7 +5989,8 @@ pub struct Gauges {
+     /// itself, that a later take of its length holds: the whole allocation, until its block comes
+     /// back.
+     pub shared_long_reused_bytes: u64,
+-    /// As [`shared_long_reused_bytes`](Self::shared_long_reused_bytes), of Private allocations.
++    /// As [`shared_long_reused_bytes`](Self::shared_long_reused_bytes), of Private allocations,
++    /// a texture block of 4 MiB or more among them, which makes its own too.
+     pub private_long_reused_bytes: u64,
+     /// Bytes of staging for copies between textures and the CPU (`replace_region`, `get_bytes`):
+     /// the staging regions, 16 MiB each, at most four: the first from the first copy until the
+diff --git a/crates/metal2vulkan-runtime/src/memory.rs b/crates/metal2vulkan-runtime/src/memory.rs
+index 2f28d23c83cd9641a0d278c3b200d2bfe4ea5d24..bc8a0de7c54d153d8121bc28d4ea7f3963046906 100644
+--- a/crates/metal2vulkan-runtime/src/memory.rs
++++ b/crates/metal2vulkan-runtime/src/memory.rs
+@@ -54,6 +54,22 @@ pub(crate) const PRIVATE_ALLOCATION_LEN: u64 = 64 << 20;
+ /// `Private` holds at least one live block, absorbing multi-surface 3x HDR bursts without stalling
+ /// `ring0`. An idle `Private` class with no live blocks keeps 1 reserve unit (0 once quiet).
+ pub(crate) const PRIVATE_RESERVE_UNITS: usize = 2;
++/// With a host budget of one Private unit or less, a texture block of this length or more
++/// gets an allocation of its own length ([`alone`]), so its
++/// memory goes back with its texture, whatever small textures live on. In a unit it would share
++/// the unit with them: once the large textures of a closed window went, their units stayed for
++/// the small ones left in them. A model of a window opened and closed twice put the bytes no
++/// texture used at about 200 MiB while it was open and 230 to 500 MiB after, and at 10 and 45 MiB
++/// with this length; 2 MiB gave the same as 4 MiB, 8 MiB helped little. The price is an allocation
++/// for each such texture where no idle one of its length is left.
++pub(crate) const ALONE_LEN: u64 = 4 << 20;
++
++/// Whether a take of `len` bytes, with `texture` for a compact texture block, gets its own
++/// length: past the class unit any, and a compact texture block from [`ALONE_LEN`] but for
++/// one of the unit's own length, which fills a unit.
++pub(crate) const fn alone(class: MemoryClass, len: u64, texture: bool) -> bool {
++    len > class.block_len() || (texture && len >= ALONE_LEN && len < class.block_len())
++}
+ 
+ /// A block's length, and its first byte's offset in its allocation, are multiples of this, or of
+ /// the device's `bufferImageGranularity` where that is larger: no block shares a page of that
+@@ -118,14 +134,20 @@ pub(crate) const IDLE_EVENTS: u64 = 4096;
+ /// not the device is in use ([`crate::submit::Work::idle_region`]).
+ pub(crate) const QUIET_NANOS: u64 = 10_000_000_000;
+ 
+-/// The long bound: the bytes a class's idle long allocations, each made for a take longer than
+-/// [`ALLOCATION_LEN`], hold at most while the device is in use. Past it the idle rule frees the
++/// The long bound: the bytes a class's idle long allocations, each made for a take that is
++/// [`alone`], hold at most while the device is in use. Past it the idle rule frees the
+ /// oldest of them but the newest, whatever its age, once the work committed before it went idle
+ /// retired ([`Cause::OverBound`]), one a pass; the newest goes only as the rule frees any, so a
+ /// program that takes one long length again each frame keeps it whatever its length. 256 MiB,
+ /// sixteen units.
+ pub(crate) const IDLE_LONG_BYTES: u64 = 256 << 20;
+ 
++pub(crate) fn idle_long_bytes(asked: Option<&str>) -> u64 {
++    (asked.and_then(|mib| mib.trim().parse::<u64>().ok()))
++        .and_then(|mib| mib.checked_mul(1 << 20))
++        .map_or(IDLE_LONG_BYTES, |bytes| bytes.min(IDLE_LONG_BYTES))
++}
++
+ /// A large allocation: one long allocation of this many bytes or more goes once it stayed idle
+ /// for [`IDLE_LARGE_NANOS`], however few of the device's events ([`IDLE_EVENTS`]) have come,
+ /// where the idle events and [`IDLE_LONG_BYTES`] would keep it: a guest that uploaded one texture
+@@ -1143,7 +1165,7 @@ struct Allocation {
+     /// the class's free bytes, and the idle rule frees it next, so the next allocation tries
+     /// device-local memory again.
+     retiring: bool,
+-    /// A long allocation, longer than [`ALLOCATION_LEN`], that holds a block of a take after the
++    /// A long allocation, made for a take that is [`alone`], that holds a block of a take after the
+     /// one it was made for, until it is idle again
+     /// ([`Gauges::shared_long_reused_bytes`](crate::Gauges::shared_long_reused_bytes)).
+     reused: bool,
+@@ -1158,13 +1180,17 @@ impl Allocation {
+     /// that fits shares, where a long one, made for a take longer than the unit, serves only a
+     /// take of its own length.
+     fn unit(&self) -> bool {
+-        self.len <= self.class.block_len()
++        self.len == self.class.block_len()
+     }
+ 
+-    /// Whether a take of `len` bytes may land in it: a unit allocation for any take, a long one
+-    /// for a take of exactly its length.
+-    fn serves(&self, len: u64) -> bool {
+-        !self.retiring && (self.unit() || self.len == len)
++    /// Whether a take of `len` bytes may land in it: a unit allocation for any take that is not
++    /// `alone`, a long one for one that is, of exactly its length.
++    fn serves(&self, len: u64, alone: bool) -> bool {
++        let fits = match alone {
++            true => self.len == len,
++            false => self.unit(),
++        };
++        !self.retiring && fits
+     }
+ }
+ 
+@@ -1252,6 +1278,8 @@ impl Share {
+ /// its retry ([`allocate_spilling`]); a submission or a recording that failed so asks the
+ /// thread to ([`Pool::free_idle_now`]).
+ pub(crate) struct Pool {
++    /// Within a one-unit host budget, avoid pinning a unit for each large texture.
++    pub(crate) compact: bool,
+     state: Mutex<State>,
+     /// Signalled whenever the state changes, for the block-maker thread and for takers waiting
+     /// on it.
+@@ -1818,7 +1846,9 @@ impl Pool {
+         granularity: u64,
+         alignment: u64,
+     ) -> Pool {
++        let idle_long = idle_long_bytes(std::env::var("M2V_IDLE_LONG_MIB").ok().as_deref());
+         Pool {
++            compact: idle_long <= PRIVATE_ALLOCATION_LEN,
+             state: Mutex::new(State {
+                 allocations: [Vec::new(), Vec::new()],
+                 owned: VecDeque::new(),
+@@ -2626,7 +2656,7 @@ impl Pool {
+         let due = events >= self.due_events.load(Ordering::SeqCst);
+         let quiet = self.quiet.swap(false, Ordering::SeqCst);
+         let texture = matches!(site, Site::TextureBlock);
+-        let mut fit = state.fit(class, len, align, texture, need_dmabuf);
++        let mut fit = state.fit(class, len, align, (texture, self.compact), need_dmabuf);
+         let mut make_started = started;
+         if fit.is_none() {
+             let wakes = state.wakes;
+@@ -2644,9 +2674,9 @@ impl Pool {
+             if texture
+                 && !state.unmapped
+                 && state.shares[index].idle >= len
+-                && (len <= class.block_len() || state.wakes != wakes)
++                && (!alone(class, len, self.compact && texture) || state.wakes != wakes)
+             {
+-                fit = state.fit(class, len, align, texture, need_dmabuf);
++                fit = state.fit(class, len, align, (texture, self.compact), need_dmabuf);
+             }
+         }
+         if let Some(fit) = fit {
+@@ -2717,7 +2747,7 @@ impl Pool {
+         started: u64,
+         need_dmabuf: bool,
+     ) -> Result<Option<Memory>, Error> {
+-        if len > class.block_len() || on_maker() {
++        if alone(class, len, self.compact && matches!(site, Site::TextureBlock)) || on_maker() {
+             return Ok(None);
+         }
+         let texture = matches!(site, Site::TextureBlock);
+@@ -2725,7 +2755,7 @@ impl Pool {
+         // The unit may have joined the pool since the take found no range ([`land`](Self::land)),
+         // with the thread asleep again.
+         if !state.stop {
+-            if let Some(fit) = state.fit(class, len, align, texture, need_dmabuf) {
++            if let Some(fit) = state.fit(class, len, align, (texture, self.compact), need_dmabuf) {
+                 let block = self.landed(state, class, fit, (make.block, len), site, false);
+                 return Ok(Some(self.took(class, block, started, false)));
+             }
+@@ -2744,7 +2774,7 @@ impl Pool {
+             if state.stop {
+                 break Err(Error::Quiesced);
+             }
+-            if let Some(fit) = state.fit(class, len, align, texture, need_dmabuf) {
++            if let Some(fit) = state.fit(class, len, align, (texture, self.compact), need_dmabuf) {
+                 break Ok(Some(fit));
+             }
+             if !state.makes(class) {
+@@ -2832,8 +2862,8 @@ impl Pool {
+     }
+ 
+     /// Makes a block of `len` bytes at a multiple of `align` at the start of an allocation of
+-    /// its own, of [`ALLOCATION_LEN`] or `len` where that is longer, whose rest later takes share,
+-    /// counted at `site`; the consumer maps the allocation first.
++    /// its own, of [`ALLOCATION_LEN`], whose rest later takes share, or of `len` where the take is
++    /// [`alone`], counted at `site`; the consumer maps the allocation first.
+     fn own(
+         &self,
+         core: &Core,
+@@ -2844,7 +2874,7 @@ impl Pool {
+         site: Site,
+     ) -> Result<Memory, Error> {
+         let started = make.started;
+-        let length = len.max(class.block_len());
++        let length = if alone(class, len, self.compact && matches!(site, Site::TextureBlock)) { len } else { class.block_len() };
+         let mut allocation =
+             make_allocation(core, class, length, Some(site), make.allocation, None)?;
+         let made = crate::host_time();
+@@ -3603,13 +3633,13 @@ impl State {
+         class: MemoryClass,
+         len: u64,
+         align: u64,
+-        texture: bool,
++        (texture, compact): (bool, bool),
+         need_dmabuf: bool,
+     ) -> Option<Fit> {
+         let index = class.index();
+         let (allocation, base) = (self.allocations[index].iter_mut())
+             .filter(|allocation| {
+-                allocation.serves(len)
++                allocation.serves(len, alone(class, len, texture && compact))
+                     && (!need_dmabuf || {
+                         #[cfg(unix)]
+                         {
+@@ -3741,7 +3771,7 @@ impl State {
+         self.shares.iter().any(|share| share.in_use > 0)
+     }
+ 
+-    /// Where the idle long allocations of `class`, each longer than [`ALLOCATION_LEN`], hold more
++    /// Where the idle long allocations of `class`, each of a take that is [`alone`], hold more
+     /// than [`IDLE_LONG_BYTES`]: the oldest of them, never the newest.
+     fn over_bound(&self, class: MemoryClass) -> Option<vk::DeviceMemory> {
+         let idle_long = (self.allocations[class.index()].iter()).filter(|allocation| {
+@@ -6065,7 +6095,7 @@ mod dmabuf_fit_tests {
+         // Allocation 2: flagged exported_dmabuf but missing its fd (transient export failure).
+         state.push(dummy_alloc(2, true, None));
+         // Neither can serve a need_dmabuf take.
+-        assert!(state.fit(MemoryClass::Shared, 64 << 10, 64 << 10, false, true).is_none());
++        assert!(state.fit(MemoryClass::Shared, 64 << 10, 64 << 10, (false, false), true).is_none());
+ 
+         // Allocation 3: valid exported dma-buf fd.
+         let file = std::fs::File::open("/dev/null").expect("open /dev/null");
+@@ -6073,7 +6103,7 @@ mod dmabuf_fit_tests {
+         state.push(dummy_alloc(3, true, Some(fd)));
+ 
+         let (carve, ..) = state
+-            .fit(MemoryClass::Shared, 64 << 10, 64 << 10, false, true)
++            .fit(MemoryClass::Shared, 64 << 10, 64 << 10, (false, false), true)
+             .expect("allocation with live dmabuf fd should fit");
+         assert_eq!(carve.allocation, AllocationId(3));
+         assert!(carve.exported_dmabuf);
+@@ -6157,13 +6187,15 @@ mod dmabuf_fit_tests {
+         // both carve from the remaining wholly free 64 MiB Private unit (`u2` = AllocationId(11)).
+         let hdr_len = 24_379_392_u64.next_multiple_of(64 << 10);
+         let blur_len = 38_285_312_u64.next_multiple_of(64 << 10);
++        // A tight budget gives each large texture a block of its own length.
++        assert!(state.fit(MemoryClass::Private, hdr_len, 2 << 20, (true, true), false).is_none());
+         let (carve_hdr, _, long_hdr, _) = state
+-            .fit(MemoryClass::Private, hdr_len, 2 << 20, true, false)
++            .fit(MemoryClass::Private, hdr_len, 2 << 20, (true, false), false)
+             .expect("23.25 MiB Private texture should carve from 64 MiB unit");
+         assert!(!long_hdr);
+         assert_eq!(carve_hdr.allocation, AllocationId(11));
+         let (carve_blur, _, long_blur, _) = state
+-            .fit(MemoryClass::Private, blur_len, 2 << 20, true, false)
++            .fit(MemoryClass::Private, blur_len, 2 << 20, (true, false), false)
+             .expect("36.5 MiB Private blur texture should carve from 64 MiB unit");
+         assert!(!long_blur);
+         assert_eq!(carve_blur.allocation, AllocationId(11));
+diff --git a/crates/metal2vulkan-runtime/src/places.rs b/crates/metal2vulkan-runtime/src/places.rs
+index 15fa6f4ea631dfa2fbe0f08f0b94705d5c9a6d43..51b2cd5b649541cbed327ff5fba25e62c2f60a1b 100644
+--- a/crates/metal2vulkan-runtime/src/places.rs
++++ b/crates/metal2vulkan-runtime/src/places.rs
+@@ -2,11 +2,11 @@
+ //! blocks. A texture block holds images alone, so no buffer lies beside an optimal image in one
+ //! block.
+ //!
+-//! A place is a resource's bytes at a multiple of its alignment. One no longer than the class's
++//! A place is a resource's bytes at a multiple of its alignment. One smaller than the separate allocation threshold in the class's
+ //! block length ([`MemoryClass::block_len`]) is the first that fits in the blocks of that length,
+ //! in the order they were taken; where none fits, the next such block comes from the pool, and goes
+ //! back where a block of the set came to have room during the take, so a block of the set always
+-//! holds a place. A longer one takes a block of its own length from the pool, which holds no other
++//! holds a place. A larger one takes a block of its own length from the pool, which holds no other
+ //! place, not even in the bytes past it, so its memory goes back with it. A place is free again
+ //! once its resource is freed, after every command buffer and upload that used it retired. A block
+ //! that empties goes back to the pool, whose free ranges its bytes join: the pool's idle rule keeps
+@@ -23,7 +23,7 @@
+ use crate::counters::{Gauge, Site};
+ use crate::device::{lock, Core};
+ use crate::error::{Error, Limit};
+-use crate::memory::{BlockId, Memory, MemoryClass, SPARSE};
++use crate::memory::{alone, BlockId, Memory, MemoryClass, GRANULE, SPARSE};
+ use std::sync::Mutex;
+ 
+ /// The length of the blocks a set takes for places no longer than it.
+@@ -101,6 +101,7 @@ fn place_in(
+     len: u64,
+     align: u64,
+ ) -> Option<(Place, Memory)> {
++    if apart(core, len) { return None; }
+     (blocks.iter_mut())
+         .filter(|block| block.memory.len == BLOCK_LEN)
+         .find_map(|block| block.take(core, len, align))
+@@ -108,15 +109,21 @@ fn place_in(
+ 
+ /// Moves [`Gauges::private_unit_used_bytes`](crate::Gauges::private_unit_used_bytes) with a place
+ /// of `len` bytes taken or freed (`taken`), where it lies in a block of the block length, which
+-/// fills a unit of the pool: a place no longer than that length.
++/// fills a unit of the pool: a place that is not [`apart`].
+ fn count_unit(core: &Core, len: u64, taken: bool) {
+-    match (len <= BLOCK_LEN, taken) {
++    match (!apart(core, len), taken) {
+         (true, true) => core.counters.rise_by(Gauge::PrivateUnitUsedBytes, len),
+         (true, false) => core.counters.fall_by(Gauge::PrivateUnitUsedBytes, len),
+         (false, _) => {}
+     }
+ }
+ 
++/// Whether a place of `len` bytes takes a block of its own, as long as itself: whether its bytes,
++/// rounded up as the pool rounds a take, are a texture block that is [`alone`].
++fn apart(core: &Core, len: u64) -> bool {
++    alone(MemoryClass::Private, len.next_multiple_of(GRANULE), core.pool.compact)
++}
++
+ /// A resource's place: `len` bytes at `offset` in a block of a set.
+ #[derive(Clone, Copy, Debug)]
+ pub(crate) struct Place {
+@@ -141,7 +148,7 @@ impl Places {
+     }
+ 
+     /// A place of `len` bytes at a multiple of `align`, a power of two, and its block: in a block
+-    /// of the block length, or, where `len` is longer, alone in the block taken for it. Where no
++    /// of the block length, or, where it is [`apart`], alone in the block taken for it. Where no
+     /// block has room, a Private block is taken from the pool, without the lock: of the block
+     /// length, or of `len` where that is longer. It joins the set with the place in it; where a
+     /// block of the set came to have room meanwhile, by a place freed or by another thread's take,
+@@ -158,7 +165,7 @@ impl Places {
+         if let Some(placed) = place_in(&mut lock(&self.blocks), core, len, align) {
+             return Ok(placed);
+         }
+-        let taken = core.take_memory(MemoryClass::Private, len.max(BLOCK_LEN), Site::TextureBlock);
++        let taken = core.take_memory(MemoryClass::Private, if apart(core, len) { len } else { BLOCK_LEN }, Site::TextureBlock);
+         let memory = match taken {
+             Ok(memory) => memory,
+             // Its spill, which would hold no place, refused by the consumer's host-memory
+diff --git a/crates/metal2vulkan-runtime/src/tests/places.rs b/crates/metal2vulkan-runtime/src/tests/places.rs
+index 78b68a3336cd6441d087b6d1109ff95497723cc6..88d2a22f2e132cd97310c0cd524db0fc6297c843 100644
+--- a/crates/metal2vulkan-runtime/src/tests/places.rs
++++ b/crates/metal2vulkan-runtime/src/tests/places.rs
+@@ -267,6 +267,80 @@ mod on_device {
+         }
+     }
+ 
++    /// A texture of 4 MiB or more takes an allocation of its own length, so what a closed window
++    /// leaves is the blocks its small textures fill: small textures made between large ones keep
++    /// one block once the large ones went, not one for each pair of them. A large texture made
++    /// again after that takes the idle allocation of its length.
++    #[test]
++    fn every_device_gives_large_textures_memory_back_beside_small_ones_that_stay() {
++        const MIB: u64 = 1 << 20;
++        const PAIRS: u32 = 12;
++        let instance = crate::tests::validation::instance(&[]);
++        let devices = devices_of_the_cfgs_kind(&instance);
++        assert!(!devices.is_empty(), "no device of this cfg's kind");
++        for (name, physical) in &devices {
++            let device = Device::new(physical, DeviceOptions::default())
++                .unwrap_or_else(|error| panic!("{name}: {error}"));
++            let core = device.core();
++            let counters = device.counters();
++            core.pool.await_internals();
++            let _grant = device
++                .grant_indices(IndexClass::Texture, 4096, 2 * PAIRS)
++                .unwrap_or_else(|error| panic!("{name}: {error}"));
++            let texture = |index: u32, side: u32| {
++                let format = PixelFormat::RGBA8Unorm;
++                let d = TextureDescriptor::new(TextureType::Type2D, format, side, side);
++                (device.new_texture(&d, Some(4096 + index)))
++                    .unwrap_or_else(|error| panic!("{name}: texture {index}: {error}"))
++            };
++            // 64 KiB and 6.25 MiB, in turn.
++            let (mut small, mut large) = (Vec::new(), Vec::new());
++            for pair in 0..PAIRS {
++                small.push(texture(2 * pair, 128));
++                large.push(texture(2 * pair + 1, 1280));
++            }
++            let held = || {
++                let gauges = counters.gauges();
++                (gauges.texture_block_held_bytes, gauges.texture_block_bytes)
++            };
++            assert_eq!(
++                core.places.blocks(),
++                1 + PAIRS as usize,
++                "{name}: one block of small textures, and one each large one"
++            );
++            let (all, used) = held();
++            assert!(
++                all - used < 16 * MIB,
++                "{name}: {all} bytes held for {used}: no more room than in one block"
++            );
++            // Kept idle while the idle clock is held.
++            let clock = core.pool.hold_idle_clock();
++            drop(large);
++            wait_until("the large textures freed", || {
++                counters.gauges().textures == u64::from(PAIRS)
++            });
++            assert_eq!(core.places.blocks(), 1, "{name}: the small textures' block");
++            assert_eq!(held().0, 16 * MIB, "{name}: and its bytes");
++
++            let before = counters.metrics();
++            let again = texture(1, 1280);
++            let after = counters.metrics();
++            assert_eq!(
++                (
++                    after.blocks_made - before.blocks_made,
++                    after.private_long_reuses - before.private_long_reuses,
++                ),
++                (0, 1),
++                "{name}: a large texture again, in an idle allocation of its length"
++            );
++            drop((again, small, clock));
++            wait_until("the textures freed", || {
++                counters.gauges().textures == 0 && core.places.blocks() == 0
++            });
++            println!("{name}: {all} bytes held for {used} with {PAIRS} large textures");
++        }
++    }
++
+     /// The consumer's Private allocations' gauges: each held whole, its blocks' bytes, and the
+     /// sparse ones, holding less than a sixteenth of their length.
+     fn takes(gauges: &Gauges) -> [u64; 4] {

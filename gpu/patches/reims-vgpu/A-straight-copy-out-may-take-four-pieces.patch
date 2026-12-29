@@ -22,10 +22,10 @@ Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
  2 files changed, 37 insertions(+), 21 deletions(-)
 
 diff --git a/crates/reims-vgpu/src/graphics/decode/surface_cache.rs b/crates/reims-vgpu/src/graphics/decode/surface_cache.rs
-index f3ff9f22aef996de68de18e41e4da24a728c29db..71e2b97be6378a04c8e9a7a55eddf740b71104e8 100644
+index 502e448cb136974f83057a1d64d92f26252aebfe..e87bc3abf3935a4a516bdb8fbc54074aa75456c4 100644
 --- a/crates/reims-vgpu/src/graphics/decode/surface_cache.rs
 +++ b/crates/reims-vgpu/src/graphics/decode/surface_cache.rs
-@@ -574,8 +574,8 @@
+@@ -590,8 +590,8 @@
  //!   each dirty shape owes no fill and lies in the surface's texels, its byte and pitch whole
  //!   texels apart. Into a view, each shape's rows go at their place and pitch; through pieces,
  //!   the GPU copies them into one piece that holds the shapes' extent from 16 bytes below its
@@ -36,7 +36,7 @@ index f3ff9f22aef996de68de18e41e4da24a728c29db..71e2b97be6378a04c8e9a7a55eddf740
  //!   host's CPU moves the rows alone into the pages, so
  //!   no other byte of the pages changes, as a copy out of the buffer narrowed to the shapes'
  //!   write-backs leaves them; a copy of more bands goes through the buffer, which keeps its memory
-@@ -1598,9 +1598,9 @@ struct StraightOut {
+@@ -1699,9 +1699,9 @@ struct StraightOut {
  /// `rows` of a surface's bytes, by their first bytes, in bands of at most `piece` bytes each: a
  /// band from its first row's first byte to its last's end, no row in two of them, each band's
  /// first byte a multiple of `texel`, the largest texel's bytes. `None` where they take more than
@@ -48,7 +48,7 @@ index f3ff9f22aef996de68de18e41e4da24a728c29db..71e2b97be6378a04c8e9a7a55eddf740
      for row in rows {
          match bands.last_mut() {
              Some(last) if row.end.max(last.end) - last.start <= piece => {
-@@ -1609,7 +1609,7 @@ fn bands(rows: &[Range<u64>], (piece, texel): (u64, u64)) -> Option<Vec<Range<u6
+@@ -1710,7 +1710,7 @@ fn bands(rows: &[Range<u64>], (piece, texel): (u64, u64)) -> Option<Vec<Range<u6
              last => {
                  let start = row.start - row.start % texel;
                  let apart = last.is_none_or(|last| last.end <= start);
@@ -57,7 +57,7 @@ index f3ff9f22aef996de68de18e41e4da24a728c29db..71e2b97be6378a04c8e9a7a55eddf740
                      return None;
                  }
                  bands.push(start..row.end);
-@@ -14639,6 +14639,11 @@ impl<P: Platform> Staging<P> {
+@@ -15399,6 +15399,11 @@ impl<P: Platform> Staging<P> {
  /// four whole ones the caches keep ([`SPARE_BYTES`]) where idle, else made.
  const ROUND_PIECES: usize = 2;
  
@@ -69,7 +69,7 @@ index f3ff9f22aef996de68de18e41e4da24a728c29db..71e2b97be6378a04c8e9a7a55eddf740
  /// The value of a circulating copy's own event once its first [`ROUND_PIECES`] rounds are done
  /// on the GPU, which each later round waits for ([`Rounds`]).
  const ROUNDS_BEGUN: u64 = 1;
-@@ -15538,10 +15543,11 @@ fn copy_on<P: Platform>(
+@@ -16298,10 +16303,11 @@ fn copy_on<P: Platform>(
              )),
              _ => None,
          };
@@ -83,7 +83,7 @@ index f3ff9f22aef996de68de18e41e4da24a728c29db..71e2b97be6378a04c8e9a7a55eddf740
              {
                  rounds::<P>(device, queues)?
              }
-@@ -24996,7 +25002,9 @@ pub(super) mod tests {
+@@ -26133,7 +26139,9 @@ pub(super) mod tests {
              bands(&rows(4, 112, 100), (350, 16)),
              Some(vec![32..356, 368..468])
          );
@@ -95,10 +95,10 @@ index f3ff9f22aef996de68de18e41e4da24a728c29db..71e2b97be6378a04c8e9a7a55eddf740
          // The next band would start 4 bytes below its row, in the last band's row.
          assert_eq!(
 diff --git a/crates/reims-vgpu/src/graphics/decode/surface_shapes.rs b/crates/reims-vgpu/src/graphics/decode/surface_shapes.rs
-index d4cc0ecaac105b42026e5a2469c05186a6f2ad5f..b1cd7bca5e7bccde9dee27d05d934ad682154c2d 100644
+index b8b2d6f0afbe7f21792aac3c2a6c32499f0a4541..c34ae5be9c2d5e33f8067e1b6f103eead62a9b25 100644
 --- a/crates/reims-vgpu/src/graphics/decode/surface_shapes.rs
 +++ b/crates/reims-vgpu/src/graphics/decode/surface_shapes.rs
-@@ -5746,15 +5746,15 @@ mod tests {
+@@ -6051,15 +6051,15 @@ mod tests {
      }
  
      /// Where the caches' copies are staged and no piece holds the dirty shape, as none of 16 MiB
@@ -120,7 +120,7 @@ index d4cc0ecaac105b42026e5a2469c05186a6f2ad5f..b1cd7bca5e7bccde9dee27d05d934ad6
              let mut r = shaped_staged();
              r.dec.surface_caches.set_staging_piece(piece);
              let cache = cache_id(&r);
-@@ -5768,7 +5768,7 @@ mod tests {
+@@ -6073,7 +6073,7 @@ mod tests {
              let done = download(&r, BLOCK);
              let calls = r.p.call_log().since(mark);
              let made = r.p.call_log().count(MAKE_MEMORY);
@@ -129,7 +129,7 @@ index d4cc0ecaac105b42026e5a2469c05186a6f2ad5f..b1cd7bca5e7bccde9dee27d05d934ad6
                  assert!(!copies_out(&calls, cache).is_empty(), "out of the buffer");
                  assert_ne!(made, 0, "whose memory is made");
                  complete_staged(&r);
-@@ -5778,18 +5778,26 @@ mod tests {
+@@ -6083,18 +6083,26 @@ mod tests {
              assert!(copies_out(&calls, cache).is_empty(), "none out of it");
              assert_eq!(made, 0, "no memory made");
              let back = written_back(&calls);

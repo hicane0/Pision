@@ -24,7 +24,7 @@ Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
  4 files changed, 176 insertions(+), 21 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/pass_trace.rs b/crates/metal2vulkan-runtime/src/pass_trace.rs
-index 62b419300ff0bccd345dcf3c130eb4768b725715..cdef3f36c5ede8e44e0506974348aa4e926471dc 100644
+index 38ba70a4c6f2669b2a36fc2e76dc3f9a29a57b00..9d045d9235b1921d8b69a150f186c678e736a3f9 100644
 --- a/crates/metal2vulkan-runtime/src/pass_trace.rs
 +++ b/crates/metal2vulkan-runtime/src/pass_trace.rs
 @@ -17,6 +17,21 @@ const MAX_SPANS: u32 = 256;
@@ -102,8 +102,8 @@ index 62b419300ff0bccd345dcf3c130eb4768b725715..cdef3f36c5ede8e44e0506974348aa4e
 +            }
              for (i, target) in pass.colors.iter().enumerate() {
                  let Some(t) = target else { continue };
-                 let a = &desc.color_attachments[i];
-@@ -116,11 +140,58 @@ impl Trace {
+                 let Some(desc) = desc else {
+@@ -126,11 +150,58 @@ impl Trace {
                      t.load.as_raw(),
                      t.store.as_raw()
                  );
@@ -162,7 +162,7 @@ index 62b419300ff0bccd345dcf3c130eb4768b725715..cdef3f36c5ede8e44e0506974348aa4e
      pub(crate) fn dispatch(
          &mut self,
          device: &ash::Device,
-@@ -135,8 +206,11 @@ impl Trace {
+@@ -145,8 +216,11 @@ impl Trace {
  
      /// Attachments whose final store changed to DONT_CARE, decided at encoder end.
      pub(crate) fn discard(&mut self, mask: DiscardMask) {
@@ -176,7 +176,7 @@ index 62b419300ff0bccd345dcf3c130eb4768b725715..cdef3f36c5ede8e44e0506974348aa4e
              let _ = write!(label, "~{:x}", mask.colors);
              if mask.depth || mask.stencil {
                  label.push(':');
-@@ -151,20 +225,14 @@ impl Trace {
+@@ -161,20 +235,14 @@ impl Trace {
      }
  
      pub(crate) fn interrupt(&mut self) {
@@ -201,7 +201,7 @@ index 62b419300ff0bccd345dcf3c130eb4768b725715..cdef3f36c5ede8e44e0506974348aa4e
          }
      }
  
-@@ -176,7 +244,7 @@ impl Trace {
+@@ -186,7 +254,7 @@ impl Trace {
          retiring: u64,
          duration: impl Fn(u32) -> Option<u64>,
      ) -> Option<String> {
@@ -210,7 +210,7 @@ index 62b419300ff0bccd345dcf3c130eb4768b725715..cdef3f36c5ede8e44e0506974348aa4e
          let mut line = match gpu_times {
              Some((start, end)) => {
                  format!("m2v-passes start={start} ns={}", end.saturating_sub(start))
-@@ -195,6 +263,21 @@ impl Trace {
+@@ -205,6 +273,21 @@ impl Trace {
              } else {
                  line.push('?');
              }
@@ -232,7 +232,7 @@ index 62b419300ff0bccd345dcf3c130eb4768b725715..cdef3f36c5ede8e44e0506974348aa4e
          }
          Some(line)
      }
-@@ -219,6 +302,16 @@ impl Trace {
+@@ -229,6 +312,16 @@ impl Trace {
      }
  }
  
@@ -249,7 +249,7 @@ index 62b419300ff0bccd345dcf3c130eb4768b725715..cdef3f36c5ede8e44e0506974348aa4e
  #[test]
  fn completed_passes_do_not_need_calibration() {
      let trace = Trace {
-@@ -229,13 +322,15 @@ fn completed_passes_do_not_need_calibration() {
+@@ -239,13 +332,15 @@ fn completed_passes_do_not_need_calibration() {
              Span {
                  label: "R".into(),
                  interrupts: 1,
@@ -266,7 +266,7 @@ index 62b419300ff0bccd345dcf3c130eb4768b725715..cdef3f36c5ede8e44e0506974348aa4e
          truncated: false,
      };
      let duration = |first| match first {
-@@ -246,13 +341,37 @@ fn completed_passes_do_not_need_calibration() {
+@@ -256,13 +351,37 @@ fn completed_passes_do_not_need_calibration() {
      let line = trace.line(Some(3), None, 100, duration).unwrap();
      assert_eq!(
          line,
@@ -305,7 +305,7 @@ index 62b419300ff0bccd345dcf3c130eb4768b725715..cdef3f36c5ede8e44e0506974348aa4e
  #[test]
  fn discard_label_reports_colour_depth_and_stencil_bits() {
      let cases = [
-@@ -313,9 +432,9 @@ fn discard_label_reports_colour_depth_and_stencil_bits() {
+@@ -323,9 +442,9 @@ fn discard_label_reports_colour_depth_and_stencil_bits() {
              committed: 0,
              spans: vec![Span {
                  label: "R".into(),
@@ -318,10 +318,10 @@ index 62b419300ff0bccd345dcf3c130eb4768b725715..cdef3f36c5ede8e44e0506974348aa4e
          };
          trace.discard(mask);
 diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
-index 642a3f5120fca80771b2c9c416c4917ca55feae0..d980a48cc21e778ceb7a3fcaa248b34680fe2fa5 100644
+index 51b80182f41d73567736660449a2ca5146e0755d..0f541a5b0bf877d2e585f05b8778214e3de4c342 100644
 --- a/crates/metal2vulkan-runtime/src/render.rs
 +++ b/crates/metal2vulkan-runtime/src/render.rs
-@@ -149,6 +149,20 @@ pub struct RenderPipelineState {
+@@ -151,6 +151,20 @@ pub struct RenderPipelineState {
      pub(crate) inner: Arc<RenderInner>,
  }
  
@@ -343,12 +343,12 @@ index 642a3f5120fca80771b2c9c416c4917ca55feae0..d980a48cc21e778ceb7a3fcaa248b346
  impl RenderPipelineState {
      /// For the tests: the vertex function and the fragment function the state keeps, none for a
 diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
-index 510cdca30cdb94a40e0c6e79b60846a646282553..8c049315d62cae508bde6581d281b3e180f7379f 100644
+index c4153db9e4e74c5ce454ff27c18d658424e8a9c4..659f8ab9f5063f057250de150d50fb7d6efc08b7 100644
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
-@@ -5751,6 +5751,19 @@ impl RenderCommandEncoder {
-                 }
+@@ -6928,6 +6928,19 @@ impl RenderCommandEncoder {
              }
+             building.vertex_bound();
              building.push_draw(core, command, &self.push);
 +            if let Some(trace) = building.pass_trace() {
 +                let state = self.pipeline.as_ref();

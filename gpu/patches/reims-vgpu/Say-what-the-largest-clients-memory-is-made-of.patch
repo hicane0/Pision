@@ -30,10 +30,10 @@ Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
  create mode 100644 crates/reims-vgpu-vulkan/src/rt_platform/shapes.rs
 
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform.rs b/crates/reims-vgpu-vulkan/src/rt_platform.rs
-index 11a177d07b716050613246dac9fe21879121d9e3..32c09591582ebe5004c24126579828b0da2f3663 100644
+index 0d24e5de144c215d6b847327fc3083eac963c795..fd7ec53b378d2ea014e2f111e817af7ccbb535e3 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform.rs
-@@ -69,6 +69,7 @@ pub mod precision;
+@@ -72,6 +72,7 @@ pub mod precision;
  pub mod queue;
  pub mod render;
  pub mod render_pipeline;
@@ -136,10 +136,10 @@ index 4cd35754401fddd977836d3ce8096db8baf5cace..f06f1aab67f1d730a2b5846956f726dd
      }
  
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
-index ddc7e14dbcfa4d616d6f8479910a98a53a2d7dfb..7b60426e34da2de73bde76d9fbe8089a6ad91c02 100644
+index 900418006e7bb0b8ebe75bc50ac92da16291f70c..4c32b94a23fb9f52e6cfd9d796a16559c916a06c 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
-@@ -2495,6 +2495,15 @@ pub(super) fn charged() -> Option<Vec<rt::Charge>> {
+@@ -2619,6 +2619,15 @@ pub(super) fn charged() -> Option<Vec<rt::Charge>> {
      Some(counters.charged())
  }
  
@@ -156,7 +156,7 @@ index ddc7e14dbcfa4d616d6f8479910a98a53a2d7dfb..7b60426e34da2de73bde76d9fbe8089a
  /// diagnostic's read, by reims-vgpu's trip line; `None` before the device is made.
  pub fn live_blocks_now() -> Option<u64> {
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/gauge_log.rs b/crates/reims-vgpu-vulkan/src/rt_platform/gauge_log.rs
-index 5103e9f6803c3e0d1a1a71dd4388fff6568d3cd0..8e6c9d625bd7c6d8ded60cddbe26142c4ae9bdc4 100644
+index cdaa93d3455f11761122ae459cfff4361b1baa88..058ff578635664b521dedb521ca325bd54cea801 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/gauge_log.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/gauge_log.rs
 @@ -19,6 +19,12 @@

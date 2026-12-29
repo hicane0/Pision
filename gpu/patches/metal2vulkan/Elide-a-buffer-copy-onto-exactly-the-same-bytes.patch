@@ -17,10 +17,10 @@ Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
  4 files changed, 26 insertions(+), 12 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/README.md b/crates/metal2vulkan-runtime/README.md
-index 3a44047dc7b321abeb2ec74519f5709f197d254f..6ddbcb1587c2efa558895ee958af72adf7057d6a 100644
+index f65b17aa1eacf55e74f1d3ce238d192eb122f411..3775a27edc97a262530f7b6a549b5c683b992e24 100644
 --- a/crates/metal2vulkan-runtime/README.md
 +++ b/crates/metal2vulkan-runtime/README.md
-@@ -5190,7 +5190,8 @@ while the driver's exit handler waited on a lock, with every runtime thread alre
+@@ -6104,7 +6104,8 @@ while the driver's exit handler waited on a lock, with every runtime thread alre
    27.0.1, its validation layer on as well, which took the copies without a word; an AMD Radeon Pro
    5300M and an Intel UHD Graphics 630 on macOS 26.7.1; probe `blit_buffer_copy_unaligned.m` in the
    conformance crate). Refused, as Metal's validation stops it: a range past either buffer's end
@@ -31,10 +31,10 @@ index 3a44047dc7b321abeb2ec74519f5709f197d254f..6ddbcb1587c2efa558895ee958af72ad
    is less than the distance between sourceOffset and destinationOffset". Two buffers whose ranges
    share bytes (placed over each other in a heap, or in one block) are aliases, which Metal's
 diff --git a/crates/metal2vulkan-runtime/src/blit.rs b/crates/metal2vulkan-runtime/src/blit.rs
-index edf0fae117c6afd7c0a33e16f0c0042bb95b57be..17761eaedc31e5a7a7d99e97130fe7054bd88062 100644
+index 29a1753c2830fce5c77687c8a8f31422883e2409..4a93d961a830c9316513da2bca3ff6e7459b279d 100644
 --- a/crates/metal2vulkan-runtime/src/blit.rs
 +++ b/crates/metal2vulkan-runtime/src/blit.rs
-@@ -272,7 +272,7 @@ impl BlitCommandEncoder {
+@@ -279,7 +279,7 @@ impl BlitCommandEncoder {
      /// for any other copy between two textures whose memory meets where one is placed in a heap,
      /// which Metal's validation stops; with a texture buffer,
      /// what those calls refuse ([`Refusal::BufferCopyOverlap`] for regions of one buffer whose
@@ -43,7 +43,7 @@ index edf0fae117c6afd7c0a33e16f0c0042bb95b57be..17761eaedc31e5a7a7d99e97130fe705
      /// [`Error::Vulkan`] where the command buffer cannot record.
      pub fn copy_from_texture(
          &mut self,
-@@ -649,7 +649,7 @@ impl BlitCommandEncoder {
+@@ -863,7 +863,7 @@ impl BlitCommandEncoder {
      ///
      /// Err: [`Refusal::OtherDevice`] for another device's buffer; [`Refusal::BufferCopyRange`] for
      /// a range past either buffer's end; [`Refusal::BufferCopyOverlap`] for one buffer's ranges
@@ -52,7 +52,7 @@ index edf0fae117c6afd7c0a33e16f0c0042bb95b57be..17761eaedc31e5a7a7d99e97130fe705
      /// [`Error::Vulkan`] where the command buffer cannot record.
      pub fn copy_from_buffer_to_buffer(
          &mut self,
-@@ -1887,13 +1887,13 @@ impl Span {
+@@ -2253,13 +2253,13 @@ impl Span {
  
  /// Checks a copy of `size` bytes from `source_offset` in `source` to `destination_offset` in
  /// `destination`, `same` where they are one buffer: the `vkCmdCopyBuffer` regions to record,
@@ -68,7 +68,7 @@ index edf0fae117c6afd7c0a33e16f0c0042bb95b57be..17761eaedc31e5a7a7d99e97130fe705
  pub(crate) fn buffer_to_buffer(
      source: Span,
      source_offset: u64,
-@@ -1919,6 +1919,11 @@ pub(crate) fn buffer_to_buffer(
+@@ -2285,6 +2285,11 @@ pub(crate) fn buffer_to_buffer(
          destination.base + destination_offset,
      );
      let meets = source.buffer == destination.buffer && from < to + size && to < from + size;
@@ -80,7 +80,7 @@ index edf0fae117c6afd7c0a33e16f0c0042bb95b57be..17761eaedc31e5a7a7d99e97130fe705
      if meets && same {
          return Err(Error::Refused(Refusal::BufferCopyOverlap {
              source_offset,
-@@ -1926,9 +1931,6 @@ pub(crate) fn buffer_to_buffer(
+@@ -2292,9 +2297,6 @@ pub(crate) fn buffer_to_buffer(
              size,
          }));
      }
@@ -91,10 +91,10 @@ index edf0fae117c6afd7c0a33e16f0c0042bb95b57be..17761eaedc31e5a7a7d99e97130fe705
          from,
          to,
 diff --git a/crates/metal2vulkan-runtime/src/error.rs b/crates/metal2vulkan-runtime/src/error.rs
-index a3d704e975ad15f09cadc78e1a20aa1270f7147d..7de679254b1aab14c6e69b903615e9dfb18e71b0 100644
+index 9078030c9a5d27b359927ec604e9587ddd9c3e62..3adccc80231f7ce31e559e35b2b38ac46db2cdff 100644
 --- a/crates/metal2vulkan-runtime/src/error.rs
 +++ b/crates/metal2vulkan-runtime/src/error.rs
-@@ -1186,7 +1186,7 @@ pub enum Refusal {
+@@ -1435,7 +1435,7 @@ pub enum Refusal {
          /// That buffer's length.
          len: u64,
      },
@@ -104,11 +104,11 @@ index a3d704e975ad15f09cadc78e1a20aa1270f7147d..7de679254b1aab14c6e69b903615e9df
      /// and copy as memmove does
      /// ([`BlitCommandEncoder::copy_from_buffer_to_buffer`](crate::BlitCommandEncoder::copy_from_buffer_to_buffer)).
 diff --git a/crates/metal2vulkan-runtime/src/tests/blit.rs b/crates/metal2vulkan-runtime/src/tests/blit.rs
-index c2e0e68b0d6ca1ef316cf62bb00c69abb4ac7a6b..361879adc569815730639e37ca49e42054f867b4 100644
+index 98d774485e53e42a38fbcdb4a879e1a4691c0887..320d817aec9197662f831c11927f081e3096d561 100644
 --- a/crates/metal2vulkan-runtime/src/tests/blit.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/blit.rs
 @@ -53,7 +53,7 @@
- //!   no byte of the runtime's own.
+ //!   reaching the host, and copies no byte of the runtime's own.
  //! - A copy between buffers takes ranges inside both buffers (`Refusal::BufferCopyRange`), at any
  //!   offsets and of any size, and, within one buffer, a source and a destination that share no
 -//!   byte (`Refusal::BufferCopyOverlap`); a size of 0 copies nothing. Two buffers' ranges in one
@@ -136,7 +136,7 @@ index c2e0e68b0d6ca1ef316cf62bb00c69abb4ac7a6b..361879adc569815730639e37ca49e420
      // only where the size is less than the offsets' distance.
      assert_eq!(
          refused(buffer_to_buffer(
-@@ -3452,7 +3463,7 @@ pub(crate) mod on_device {
+@@ -3453,7 +3464,7 @@ pub(crate) mod on_device {
      /// validation names a copy between buffers among the defined copies between aliases. Each
      /// shift takes chunks no longer than itself, one copy command a chunk, a barrier between
      /// two: a blit barrier a chunk more than a copy's one. Two ranges on the same bytes

@@ -26,105 +26,47 @@ Upstream-Status: Pending
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
 ---
- crates/metal2vulkan-runtime/src/render.rs     |   4 +-
- .../src/render_encoder.rs                     |   5 +-
- .../metal2vulkan-runtime/src/tests/fetch.rs   | 282 ++++++++++++++++--
+ .../metal2vulkan-runtime/src/tests/fetch.rs   | 247 +++++++++++++++++-
  .../metal2vulkan-runtime/src/tests/labels.rs  |   3 +
  crates/metal2vulkan/src/cache/mod.rs          |   4 +-
- crates/metal2vulkan/src/error/mod.rs          |   4 +-
- .../metal2vulkan/src/lower/fragment/color.rs  |  49 +--
- .../metal2vulkan/src/lower/fragment/fetch.rs  |  18 +-
- .../metal2vulkan/src/lower/fragment/input.rs  |  19 +-
- crates/metal2vulkan/src/lower/fragment/mod.rs |   4 +
- .../src/lower/stage_io/color_write.rs         |   2 +-
- .../lower/stage_io/extended_unorm_color.rs    |   9 +-
- crates/metal2vulkan/src/lower/stage_io/mod.rs |   9 +
- .../metal2vulkan/src/lower/stage_io/plan.rs   |  14 +
- .../metal2vulkan/src/pipeline/lower_inputs.rs |  13 +-
- crates/metal2vulkan/src/pipeline/sym.rs       |   2 +-
- .../tests/engine_extended_range/targets.rs    |  81 +++--
- docs/API.md                                   |   6 +-
- 18 files changed, 406 insertions(+), 122 deletions(-)
+ .../metal2vulkan/src/lower/fragment/color.rs  |   5 +-
+ .../src/lower/stage_io/color_write.rs         |   1 -
+ .../lower/stage_io/extended_unorm_color.rs    |   4 -
+ .../tests/engine_extended_range/targets.rs    |  15 +-
+ 7 files changed, 254 insertions(+), 25 deletions(-)
 
-diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
-index a6d15769b77240b771be5c787af8a0c62e3c3590..b33181c43b6bd96ef4d2978f122d99406fd43914 100644
---- a/crates/metal2vulkan-runtime/src/render.rs
-+++ b/crates/metal2vulkan-runtime/src/render.rs
-@@ -412,7 +412,7 @@ pub(crate) struct Draws {
-     /// colour the pass renders as its own input (`docs/RESOURCE-ID.md`).
-     pub(crate) in_place_textures: Vec<u32>,
-     /// The colours of `fetched` the fragment function reads through an element holding a 2D
--    /// array view, at its layer 0 (`LoweringInputs::arrayed_fetches`), bit `i` colour `i`: a
-+    /// array view, at the layer it renders (`LoweringInputs::arrayed_fetches`), bit `i` colour `i`: a
-     /// content's for a pass whose fetched attachments are 2D array textures
-     /// ([`RenderPipelineState::for_pass`]), 0 for every other content.
-     pub(crate) arrays: u8,
-@@ -4011,7 +4011,7 @@ impl RenderPipelineState {
-     /// `lacked` (one bit an index) unset, for a pass that has no attachment for them
-     /// ([`RenderCompiled::lacked_past`]), the fragment function storing those colours nowhere as
-     /// for any descriptor that leaves them unset; and with the colours of `arrays` (one bit an
--    /// index) fetched through elements holding 2D array views, at their layer 0, for a pass whose
-+    /// index) fetched through elements holding 2D array views, at the layer drawn, for a pass whose
-     /// attachments of those colours are 2D array textures ([`RenderCompiled::arrayed_fetches`]),
-     /// as `LoweringInputs::arrayed_fetches` lowers them. A content of its own, which this state
-     /// keeps among the last two it took (`taken`), taking it again with no key of the
-diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
-index 70d77d921ca089d166d2bdd1d6d40f9d67514a3a..b76c98d9ce52ec388a2f9575cc6a739a0597fa9e 100644
---- a/crates/metal2vulkan-runtime/src/render_encoder.rs
-+++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
-@@ -6260,7 +6260,8 @@ impl RenderCommandEncoder {
-         // Each colour attachment the fragment function reads (`[[color(n)]]`), through its
-         // texture's second element at the fragment's own pixel: a 2D texture (a 2D multisample
-         // one in a multisampled pass), or a 2D array texture (a multisampled one) the function
--        // fetches at layer 0 (`Draws::arrays`) where the pass renders one layer, whose first level
-+        // fetches at the layer it renders (`Draws::arrays`; its shadow holds one layer, so the pass
-+        // renders one where it is read through that), whose first level
-         // and layer the pass renders, which a shader reaches and the device reads attachments
-         // through, and whose image no other attachment of the pass shares (a surface's planes
-         // share one hazard id). An `RGB10A8_2P_XR10` attachment's own alpha plane
-@@ -6312,7 +6313,7 @@ impl RenderCommandEncoder {
-             let shaped = match texture.descriptor().texture_type {
-                 crate::TextureType::Type2D | crate::TextureType::Type2DMultisample => !arrayed,
-                 crate::TextureType::Type2DArray | crate::TextureType::Type2DMultisampleArray => {
--                    arrayed && a.layers == 1
-+                    arrayed && (a.layers == 1 || texture.looped())
-                 }
-                 _ => false,
-             };
 diff --git a/crates/metal2vulkan-runtime/src/tests/fetch.rs b/crates/metal2vulkan-runtime/src/tests/fetch.rs
-index 89f20f90178b8c23331b2fbbdc884200687af252..db71bbdc8c40f991117b06fd5d06384d027eba3f 100644
+index bc09833bcd8b13c4f11f5b09fabb88429c532feb..9a7887d5671bec2c8a776739b55884be2753b65c 100644
 --- a/crates/metal2vulkan-runtime/src/tests/fetch.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/fetch.rs
 @@ -10,7 +10,7 @@
  
  #[cfg(any(m2v_gpu, m2v_cpu_icd))]
  pub(crate) mod on_device {
--    use crate::floor::ATTACHMENT_READ_EXTENSIONS;
-+    use crate::floor::{ATTACHMENT_READ_EXTENSIONS, RASTER_ORDER_EXTENSIONS};
+-    use crate::floor::{ATTACHMENT_READ_EXTENSIONS, TILE_IMAGE_EXTENSIONS};
++    use crate::floor::{ATTACHMENT_READ_EXTENSIONS, RASTER_ORDER_EXTENSIONS, TILE_IMAGE_EXTENSIONS};
      use crate::tests::blit::on_device::settled;
-     use crate::tests::command::on_device::{each_device, each_device_with};
-     use crate::tests::draw::on_device::{
-@@ -20,13 +20,13 @@ pub(crate) mod on_device {
+     use crate::tests::command::on_device::{
+         each_device, each_device_and_without, each_device_with, Without,
+@@ -21,7 +21,7 @@ pub(crate) mod on_device {
+     use crate::tests::indirect::on_device::{commands, each_form, ok};
+     use crate::tests::labels::Label;
      use crate::texture::TextureObject;
-     use crate::{
+-    use crate::{
++    use crate::{HeapRange,
          Buffer, BufferLayout, ClearColor, ColorAttachmentDescriptor, CommandQueue, Device,
--        DeviceOptions, DrawKind, Error, ExportHandle, FunctionDescriptor, Gap, IndexBuffer,
--        IndexClass, IndexType, Instance, Library, LoadAction, MemoryClass, PixelFormat, PlaneSpec,
--        PrimitiveType, Region, RenderPassDescriptor, RenderPipelineDescriptor, StageSource,
--        StorageMode, SurfaceForm, SurfaceSpec, Texture, TextureDescriptor, TexturePlace,
--        TextureType, TextureUsage, VisibilityResultMode,
-+        DeviceOptions, DrawKind, Error, ExportHandle, FunctionDescriptor, Gap, HeapRange,
-+        IndexBuffer, IndexClass, IndexType, Instance, Library, LoadAction, MemoryClass,
-+        PixelFormat, PlaneSpec, PrimitiveType, Region, RenderPassDescriptor,
-+        RenderPipelineDescriptor, StageSource, StorageMode, SurfaceForm, SurfaceSpec, Texture,
-+        TextureDescriptor, TexturePlace, TextureType, TextureUsage, VisibilityResultMode,
+         DeviceOptions, DrawKind, Error, ExportHandle, FunctionDescriptor, Gap, IndexBuffer,
+         IndexClass, IndexType, IndirectCommandBufferDescriptor, IndirectCommandType, Instance,
+@@ -30,7 +30,7 @@ pub(crate) mod on_device {
+         SurfaceSpec, Texture, TextureDescriptor, TexturePlace, TextureType, TextureUsage,
+         VisibilityResultMode,
      };
 -    use metal2vulkan::metal::{BlendFactor, ColorWriteMask};
 +    use metal2vulkan::metal::{BlendFactor, ColorWriteMask, PrimitiveTopologyClass};
      use metal2vulkan_devtools::{engine_dir, llvm_assemble_text, AssembleError};
  
      /// The draw counts of the passes, each over a target of its own.
-@@ -1691,15 +1691,15 @@ done:
+@@ -2161,8 +2161,8 @@ done:
      }
  
      /// A 2D array texture whose first slice the pass renders, one layer, is fetched as a 2D
@@ -135,17 +77,7 @@ index 89f20f90178b8c23331b2fbbdc884200687af252..db71bbdc8c40f991117b06fd5d06384d
      /// (`render_target_array_length` 1), and into slice 0 of a two-slice array in a pass of one
      /// layer, whose slice 1 keeps its bytes. Such a pass draws through a content of the state's
      /// whose fragment function fetches an arrayed element (`LoweringInputs::arrayed_fetches`),
-     /// lowered at the first such pass's `set_render_pipeline_state` and kept in the device's
--    /// bounded map of contents: lowered once over the passes, the map at a cap of 1 holding 1. A
--    /// pass that renders slice 1 of the array, or both its slices, is
--    /// `Gap::Draw { FetchedAttachment }`.
-+    /// bounded map of contents: lowered once over the passes, the map at a cap of 1 holding 1. The
-+    /// attachments no form reads are `Gap::Draw { FetchedAttachment }`: slice 1 of the array but in
-+    /// place, and both its slices through a shadow.
-     #[test]
-     fn every_device_fetches_the_first_slice_of_a_2d_array_rendering_one_layer() {
-         let Some(d) = fetching(
-@@ -1750,10 +1750,11 @@ done:
+@@ -2222,10 +2222,11 @@ done:
              let start = lowered();
              let mut counts = Vec::new();
              let mut lowerings = Vec::new();
@@ -158,7 +90,7 @@ index 89f20f90178b8c23331b2fbbdc884200687af252..db71bbdc8c40f991117b06fd5d06384d
                  let (drew, counted) = pass_at(
                      (name, &device, &queue),
                      &state,
-@@ -1783,8 +1784,8 @@ done:
+@@ -2255,8 +2256,8 @@ done:
              );
              assert_eq!(entries(), 1, "{name}: the map holds its cap");
              let draws = DRAWS[1];
@@ -169,39 +101,7 @@ index 89f20f90178b8c23331b2fbbdc884200687af252..db71bbdc8c40f991117b06fd5d06384d
              assert_eq!(
                  less(counts[1], counts[0]),
                  want,
-@@ -1836,29 +1837,256 @@ done:
-                 "{name}: no lowering past the first"
-             );
- 
--            // The slices past the first, and more than one layer, stay refused.
-+            // What the form reads of the slices past the first, and of more than one layer.
-             for (what, place) in [("slice 1 of two", [1, 0]), ("both slices of two", [0, 2])] {
-                 let two = array(2);
-+                let reads = inputs(&device, &two) || (place[0] == 0 && two.looped());
-                 let (drew, _) =
-                     pass_at((name, &device, &queue), &state, (&two, place), clear, 1, 1);
--                assert!(refused(&drew), "{name}: {what}: {drew:?}");
-+                assert!(
-+                    if reads { drew.is_ok() } else { refused(&drew) },
-+                    "{name}: {what}: {drew:?}"
-+                );
-             }
-             println!(
-                 "fetch-array: {name}: {draws} fetching draws into a one-slice array exact through \
--                 {}: {:?} against one draw's {:?}; slice 0 of two exact, slice 1 kept; slice 1 \
--                 and both slices refused; {} lowerings for the arrayed content, once",
--                if looped {
--                    "the feedback loop"
--                } else {
--                    "copies into the shadow"
--                },
--                counts[1],
--                counts[0],
--                lowerings[0],
-+                 {:?}: {:?} against one draw's {:?}; slice 0 of two exact, slice 1 kept; {} \
-+                 lowerings for the arrayed content, once",
-+                read_in, counts[1], counts[0], lowerings[0],
-             );
+@@ -2357,6 +2358,236 @@ done:
          });
      }
  
@@ -439,13 +339,13 @@ index 89f20f90178b8c23331b2fbbdc884200687af252..db71bbdc8c40f991117b06fd5d06384d
      /// fetched as a texture of an image of its own is: `exf_fetch_count` over N draws, exact in the
      /// buffer at its pitch, through the feedback loop where its linear image took the feedback
 diff --git a/crates/metal2vulkan-runtime/src/tests/labels.rs b/crates/metal2vulkan-runtime/src/tests/labels.rs
-index bb629c6677f3adfa990475e5e7a3c4fb7ace4953..cb90e174435a3f4dd8814411a73fcb5602d8ed39 100644
+index 2ee25deb350e428f263b8385ca2b56622924d83f..91befeef1f3f4950ece321ccac50e802191e975c 100644
 --- a/crates/metal2vulkan-runtime/src/tests/labels.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
-@@ -515,6 +515,9 @@ labels! {
-     Fetch = "fetch",
-     FetchA8 = "fetch_a8",
-     FetchArray = "fetch_array",
+@@ -625,6 +625,9 @@ labels! {
+     FetchCommandsNoLoop = "fetch_commands_no_loop",
+     FetchCommandsNoLoopRecords = "fetch_commands_no_loop_records",
+     FetchHeldRange = "fetch_held_range",
 +    FetchLayers = "fetch_layers",
 +    FetchLayersInPlace = "fetch_layers_in_place",
 +    FetchLayersThroughLoop = "fetch_layers_through_loop",
@@ -453,518 +353,135 @@ index bb629c6677f3adfa990475e5e7a3c4fb7ace4953..cb90e174435a3f4dd8814411a73fcb56
      FetchOrdered = "fetch_ordered",
      FetchOrderedAdd = "fetch_ordered_add",
 diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
-index effd69204dffa9d37b0c12d2c29f0b2fe2c2564c..9b1bf40a038e53858521367f5c1e9be621c42b56 100644
+index 117327eae57e4dd6c3f99ef5c852eec5a3e2bc52..1d4fae43692479b5e31dd03091f1b7b778123df7 100644
 --- a/crates/metal2vulkan/src/cache/mod.rs
 +++ b/crates/metal2vulkan/src/cache/mod.rs
 @@ -60,7 +60,7 @@ mod tests;
  /// unchanged version, and its bless records the version. Independent of the crate's version and of
  /// [`ARTIFACT_FORMAT_VERSION`]. The commit that bumps it says what changed; this comment keeps no
  /// history.
--pub const SEMANTICS_VERSION: u32 = 2513;
-+pub const SEMANTICS_VERSION: u32 = 2514;
+-pub const SEMANTICS_VERSION: u32 = 2536;
++pub const SEMANTICS_VERSION: u32 = 2537;
  
  /// The byte-layout version of encoded artifacts (`CompiledFunction::to_bytes` and the
  /// [`PipelineArtifact`] encodings). Every encoded artifact carries it, and a decode under another
-@@ -93,7 +93,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 641;
+@@ -93,7 +93,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 648;
  /// changes no behaviour, and then updates that hash alone with the commit saying why, or changes
  /// behaviour and also bumps this version. The commit that bumps it says what changed; this comment
  /// keeps no history.
--pub const RUNTIME_VERSION: u32 = 2663;
-+pub const RUNTIME_VERSION: u32 = 2664;
+-pub const RUNTIME_VERSION: u32 = 2720;
++pub const RUNTIME_VERSION: u32 = 2721;
  
  /// Writes a digest as lowercase hex.
  pub(crate) fn write_hex(f: &mut fmt::Formatter<'_>, name: &str, hash: &Hash256) -> fmt::Result {
-diff --git a/crates/metal2vulkan/src/error/mod.rs b/crates/metal2vulkan/src/error/mod.rs
-index 09303edbfc7b6390c8b10bf2795b49ff0a741ad5..efbc919fa517b76cde2c7a317d08e450e859aeaf 100644
---- a/crates/metal2vulkan/src/error/mod.rs
-+++ b/crates/metal2vulkan/src/error/mod.rs
-@@ -1570,8 +1570,8 @@ pub enum FormatCause {
-     /// subtraction of the color.
-     TwoPlaneBlend,
-     /// A fragment function reads an `RGB10A8_2P_XR10` attachment (`[[color(n)]]`) through a 2D
--    /// array view (`LoweringInputs::arrayed_fetches`) and may use its alpha lane, which the
--    /// attachment's alpha plane holds: the second-plane array's elements, through which a read of
-+    /// array view (`LoweringInputs::arrayed_fetches`) on a device with the attachment feedback loop
-+    /// and may use its alpha lane, which the attachment's alpha plane holds: the second-plane array's elements, through which a read of
-     /// a 2D attachment takes its alpha, are 2D views. Whether the lane is used is the function's
-     /// structure: any use of the input but an extract of lane 0, 1 or 2, a shuffle that takes none
-     /// of lane 3, or an insert over lane 3, of the input or of a value that carries it whole.
 diff --git a/crates/metal2vulkan/src/lower/fragment/color.rs b/crates/metal2vulkan/src/lower/fragment/color.rs
-index 51667e706d26ef74a7933cf1bedf9dcf2c851839..06efd44f5a824845f016f813219a848e126a3495 100644
+index 6dd981a2326d76740346937dcd69cbf66298b812..59d9fef64104f76a4348f0618d137693e85b136e 100644
 --- a/crates/metal2vulkan/src/lower/fragment/color.rs
 +++ b/crates/metal2vulkan/src/lower/fragment/color.rs
-@@ -39,9 +39,10 @@
- //! (`PushField::FetchedPlane`) or its own input attachment when the subpass takes both planes.
- //! Both read the byte at the fragment's pixel and round to `half` ([`plane_alpha`]). Metal's tile
- //! holds the `half` the draw wrote there too, so the read is within half a byte step of it, under
--//! the same note. With neither form the function needs `VkFeature::AttachmentFeedbackLoopLayout`.
--//! A read of such an attachment
--//! through a 2D array view is not implemented (`Feature::Format`, its cause
-+//! the same note. A device without the attachment feedback loop reads it from the plane's own
-+//! input attachment, and where the plane is none refuses it, as needing
-+//! `VkFeature::AttachmentFeedbackLoopLayout`, at the attachment; a read of such an attachment
-+//! through the loop and a 2D array view is not implemented (`Feature::Format`, its cause
- //! `FormatCause::TwoPlaneAlphaRead`, at the attachment). An integer read of one is Metal's
- //! pipeline error.
- //!
-@@ -248,23 +249,32 @@ pub(crate) fn plan_fetch(
-         let texels = class.sampled_type;
-         cx.push.insert(PushField::FetchedColor { color, texels });
-         cx.families.fragment.fetch_coord = Some(stage_io::frag_coord(cx));
-+        if class.arrayed {
-+            cx.families.fragment.fetch_layer = stage_io::layer(cx);
-+        }
-         cx.facts.insert(RuntimeFact::FramebufferFetch { color });
-     }
--    // Read in place where the render pass takes the color as its input attachment: a 2D
--    // element's read of the input's class (`fragment::input`). An alpha read through
-+    // Read in place where the render pass takes the color as its input attachment, of the input's
-+    // class (`fragment::input`): an input attachment reads the layer the invocation renders, so a
-+    // 2D array attachment's is read as a 2D one's. An alpha read through
+@@ -260,7 +260,7 @@ pub(crate) fn plan_fetch(
      // set 2 keeps its colour in the feedback loop too.
      let class = cx.families.fragment.texture_fetches.get(&color).copied();
      if let (Some(class), Some(&input)) = (class, cx.inputs.input_attachments.get(&color)) {
-         // A two-plane colour can read in place only when its alpha is an input too.
-         // With the feedback loop the alpha comes from the second-plane array instead.
 -        if !class.arrayed && plane != Some(AlphaPlane::Element) && class.sampled_type == input {
 +        if plane != Some(AlphaPlane::Element) && class.sampled_type == input {
-             let swizzle = if cx.inputs.alpha_in_red_colors.contains(&color) {
-                 super::InPlaceSwizzle::AlphaInRed
-             } else if cx
-                 .inputs
-                 .extended_unorm_colors
-                 .get(&color)
--                .is_some_and(|e| crate::metal::format::extended_unorm_sixteen(e.pixel_format))
-+                .is_some_and(|e| {
-+                    // An input attachment or tile image is in Vulkan's component order, where a
-+                    // single-plane form's image holds blue in red. The pushed sampled view already
-+                    // exchanges the two.
-+                    crate::metal::format::ExtendedRange::of_codes(e.pixel_format).is_some()
-+                })
-             {
-                 super::InPlaceSwizzle::SwapRb
-             } else {
-@@ -308,10 +318,11 @@ pub(crate) fn plan_fetch(
- /// interface names the attachment among its extended-range colors, which link holds to the
- /// pipeline's (`color_writes::check`), and whether the read takes its alpha from the attachment's
- /// alpha plane: a read of an `RGB10A8_2P_XR10` attachment that may use its alpha lane. An integer
--/// read is Metal's pipeline error. An alpha read needs both inputs of the subpass or the
--/// attachment feedback loop, and is not implemented
--/// through a 2D array view (`LoweringInputs::arrayed_fetches`, naming
--/// `FormatCause::TwoPlaneAlphaRead`): the second-plane array's elements are 2D views.
-+/// read is Metal's pipeline error. Such an alpha read needs the attachment feedback loop, in which
-+/// the alpha plane is at home (`VkFeature::AttachmentFeedbackLoopLayout`), or, without it, the plane's
-+/// own input attachment. The loop's read is not implemented through a 2D array view
-+/// (`LoweringInputs::arrayed_fetches`, naming `FormatCause::TwoPlaneAlphaRead`): the second-plane
-+/// array's elements are 2D views.
- fn extended_unorm_read(
-     cx: &mut SelectCx<'_>,
-     b: &ParamBinding,
-@@ -329,24 +340,20 @@ fn extended_unorm_read(
+             let alpha_in_red = cx.inputs.alpha_in_red_colors.contains(&color);
+             cx.families
+                 .fragment
+@@ -354,7 +354,7 @@ pub(crate) fn alpha_read(
+     color: u32,
+     e: ExtendedUnormColor,
+ ) -> Result<AlphaPlane, Error> {
+-    if cx.inputs.arrayed_fetches.contains(&color) {
++    if cx.inputs.arrayed_fetches.contains(&color) && cx.profile.fields().enabled.features.contains(&VkFeature::AttachmentFeedbackLoopLayout) {
+         let refused = Unsupported::format_use(FormatCause::TwoPlaneAlphaRead);
+         return Err(refused.at_attachment(Attachment::Color(color)).into());
      }
-     let planes = crate::metal::format::second_plane(e.pixel_format).is_some();
-     let plane = planes && form.lanes == 4 && reads_alpha_lane(cx, b.param);
--    if plane && cx.inputs.arrayed_fetches.contains(&color) {
--        let refused = Unsupported::format_use(FormatCause::TwoPlaneAlphaRead);
--        return Err(refused.at_attachment(Attachment::Color(color)).into());
--    }
-     let looped = VkFeature::AttachmentFeedbackLoopLayout;
-     let input = |slot| {
-         slot < crate::pipeline::IN_PLACE_COLORS
-             && cx.inputs.input_attachments.get(&slot) == Some(&SampledType::Float)
-     };
-     let has_loop = cx.profile.fields().enabled.features.contains(&looped);
-+    if plane && has_loop && cx.inputs.arrayed_fetches.contains(&color) {
-+        let refused = Unsupported::format_use(FormatCause::TwoPlaneAlphaRead);
-+        return Err(refused.at_attachment(Attachment::Color(color)).into());
-+    }
-     let plane = if !plane {
-         None
-     } else if let Some(slot) = e.plane.filter(|&slot| {
--        !cx.inputs.tile_image_attachments
--            && color < slot
--            && input(color)
--            && input(slot)
+@@ -384,7 +384,6 @@ pub(crate) fn alpha_read(
+             && color < slot
+             && input(color)
+             && input(slot)
 -            && !cx.inputs.arrayed_fetches.contains(&color)
-+        !cx.inputs.tile_image_attachments && color < slot && input(color) && input(slot)
      }) {
-         Some(if has_loop {
+         Ok(if has_loop {
              AlphaPlane::Both(slot)
-@@ -626,7 +633,7 @@ pub(crate) fn input_texel<'c>(
- 
- /// The texel of color `color` read through the sampled-texture array's element the consumer pushes
- /// for it (`PushField::FetchedColor`), an element of `class`: a fetch at level 0 of the integer
--/// part of the invocation's `FragCoord`, its own pixel, at layer 0 of an arrayed element, and at
-+/// part of the invocation's `FragCoord`, its own pixel, at its `Layer` of an arrayed element, and at
- /// its `SampleId` for a per-sample function, a signed-integer texel's bits as `uint`s. The element
- /// is uniform over the draw.
- fn pushed_texel(
-diff --git a/crates/metal2vulkan/src/lower/fragment/fetch.rs b/crates/metal2vulkan/src/lower/fragment/fetch.rs
-index b3f811d660bf92c3fa1f2eb7c6f0a7a66c28f70f..52b6fb2f258297fec73798cde6de3c923cccc79a 100644
---- a/crates/metal2vulkan/src/lower/fragment/fetch.rs
-+++ b/crates/metal2vulkan/src/lower/fragment/fetch.rs
-@@ -110,7 +110,8 @@ pub(super) fn sample(cx: &mut EmitCx<'_>, fb: &mut FunctionBuilder<'_>) -> BResu
- 
- /// The invocation's pixel, a `uvec2` from the integer part of `FragCoord.xy` (the pixel's
- /// center, single-sampled): the texel a fetch of the attachment's pushed texture reads; where
--/// `layered`, a `uvec3` of it and layer 0, the texel of an arrayed element.
-+/// `layered`, a `uvec3` of it and the layer the invocation renders (`FragmentPlan::fetch_layer`),
-+/// the texel of an arrayed element, whose first layer is the pass's.
- pub(super) fn pixel(
-     cx: &mut EmitCx<'_>,
-     fb: &mut FunctionBuilder<'_>,
-@@ -135,7 +136,16 @@ pub(super) fn pixel(
-         return fb.composite_construct(uvec2, &[x, y]);
-     }
-     let uvec3 = fb.module().ty(SType::Vector { elem: u32_, len: 3 })?;
--    let zero = fb.module().constant(Constant::Null { ty: u32_ })?;
--    let zero = fb.module().const_value(zero)?;
--    fb.composite_construct(uvec3, &[x, y, zero])
-+    let layer = match cx.plan.families.fragment.fetch_layer {
-+        Some(object) => {
-+            let g = stage_io::object_global(cx, object)?;
-+            let p = fb.module().global_value(g)?;
-+            fb.load(p, MemAccess::default())?
-+        }
-+        None => {
-+            let zero = fb.module().constant(Constant::Null { ty: u32_ })?;
-+            fb.module().const_value(zero)?
-+        }
-+    };
-+    fb.composite_construct(uvec3, &[x, y, layer])
- }
-diff --git a/crates/metal2vulkan/src/lower/fragment/input.rs b/crates/metal2vulkan/src/lower/fragment/input.rs
-index 26b6bd0e38b9022a6f88ba9b97d42ba85bf4757a..e9ca8a28eb56927df4c1217b19c4621a5352015c 100644
---- a/crates/metal2vulkan/src/lower/fragment/input.rs
-+++ b/crates/metal2vulkan/src/lower/fragment/input.rs
-@@ -169,7 +169,8 @@ pub(crate) fn kept_texel<'c>(
- 
- /// A `[[color(color)]]` read's texel, in place where `word` (its pushed word) says so: color
- /// `color`'s input attachment's texel ([`texel`]), remapped to Metal's channel order by `swizzle`
--/// (`AlphaInRed` for `A8Unorm` in `R8_UNORM`, `SwapRb` for `BGRA10_XR` in `R16G16B16A16_UNORM`),
-+/// (`AlphaInRed` for `A8Unorm` in `R8_UNORM`, `SwapRb` for the single-plane
-+/// extended-range forms, whose images hold blue in red),
- /// its signed texel's bits as `uint`s where `signed`; else `pushed`'s texel, the element's read as
- /// without it.
- pub(crate) fn color_texel<'c>(
-@@ -182,22 +183,6 @@ pub(crate) fn color_texel<'c>(
-     let set = in_place(fb, word)?;
-     let read: ArmFn<'_, EmitCx<'c>> = Box::new(move |fb, cx| {
-         let t = texel(cx, fb, color)?;
--        // An input attachment or tile image is in Vulkan's component order.
--        // The pushed sampled view already exchanges the two fields.
--        let xr = cx
--            .plan
--            .families
--            .stage_io
--            .interface
--            .extended_unorm_colors
--            .get(&color);
--        let t = if xr.is_some_and(|e| {
--            crate::metal::format::ExtendedRange::of_codes(e.pixel_format).is_some()
--        }) {
--            fb.vector_shuffle(t, t, &[2, 1, 0, 3])?
--        } else {
--            t
--        };
-         let t = match signed {
-             true => uint_bits(fb, t)?,
-             false => t,
-diff --git a/crates/metal2vulkan/src/lower/fragment/mod.rs b/crates/metal2vulkan/src/lower/fragment/mod.rs
-index 6f6cb5eaa8463126f4a3001da5618086750920ba..8ae2d3daf8000e98e1462e53f91a2ab4141c15ef 100644
---- a/crates/metal2vulkan/src/lower/fragment/mod.rs
-+++ b/crates/metal2vulkan/src/lower/fragment/mod.rs
-@@ -206,6 +206,10 @@ pub struct FragmentPlan {
-     /// The stage interface's `FragCoord` object, which gives the pixel a color read through a
-     /// pushed texture fetches (`texture_fetches`).
-     pub fetch_coord: Option<usize>,
-+    /// The stage interface's `Layer` object, the layer of the pass a color read through a pushed
-+    /// arrayed texture fetches (`LoweringInputs::arrayed_fetches`). `None` where the function reads
-+    /// no such color, and on a device that declares no `Layer`, whose draws all render layer 0.
-+    pub fetch_layer: Option<usize>,
-     /// The stage interface's `SampleId` object, at which a function compiled for a multisampled
-     /// pipeline (`LoweringInputs::multisampled`) reads each color it fetches: Metal runs such a
-     /// function once per covered sample and reads its own sample.
 diff --git a/crates/metal2vulkan/src/lower/stage_io/color_write.rs b/crates/metal2vulkan/src/lower/stage_io/color_write.rs
-index 447c2c5ff3d10d91d6a7b540b5f9493a52c32b4b..c5a80ba592f99d2dc7b56be778c59c792792bf37 100644
+index 5fafc491c4b6dba368b39283c016c9c45ad26bbc..47913e438033d6edd788790eec95ffc1baef6ad3 100644
 --- a/crates/metal2vulkan/src/lower/stage_io/color_write.rs
 +++ b/crates/metal2vulkan/src/lower/stage_io/color_write.rs
-@@ -76,7 +76,7 @@ pub(crate) fn plan(
-             feats.contains(&VF::RasterizationOrderColorAttachmentAccess)
-                 && !feats.contains(&VF::AttachmentFeedbackLoopLayout)
+@@ -99,7 +99,6 @@ pub(crate) fn plan(
+             false => input,
          };
--        if !(1..=4).contains(&f.lanes) || !ordered || cx.inputs.arrayed_fetches.contains(&color) {
-+        if !(1..=4).contains(&f.lanes) || !ordered {
-             return Err(Unsupported::not_implemented(Feature::Format).into());
-         }
-         if cx.inputs.input_attachments.get(&color) != Some(&SampledType::Float) {
+         if !given
+-            || cx.inputs.arrayed_fetches.contains(&color)
+             || cx.inputs.input_attachments.get(&color) != Some(&SampledType::Float)
+         {
+             return Err(Error::NeedsInput(RuntimeInput::OrderedColorInput));
 diff --git a/crates/metal2vulkan/src/lower/stage_io/extended_unorm_color.rs b/crates/metal2vulkan/src/lower/stage_io/extended_unorm_color.rs
-index 7f3e34e55f0e1e73d38c05b9cbf1c415288dc08c..2593ad16b4d297222a538cc74fc989c8fc0a57bf 100644
+index e38d3fc854af28dd304d91a38359fb5e1f32a9cf..e42c669c9eb433cea8b9f29edbf69e12ceb0c149 100644
 --- a/crates/metal2vulkan/src/lower/stage_io/extended_unorm_color.rs
 +++ b/crates/metal2vulkan/src/lower/stage_io/extended_unorm_color.rs
-@@ -222,8 +222,7 @@ fn can_read_color_in_place(cx: &SelectCx<'_>, color: u32) -> bool {
+@@ -182,7 +182,6 @@ pub(super) fn replace_second(
+     let enabled = &cx.profile.fields().enabled.features;
+     let tile = cx.inputs.tile_image_attachments;
+     if !over_limit
+-        || cx.inputs.arrayed_fetches.contains(&color)
+         || cx.inputs.input_attachments.get(&color) != Some(&SampledType::Float)
+         || (tile && !enabled.contains(&VkFeature::ShaderTileImageColorReadAccess))
      {
-         return false;
+@@ -222,7 +221,6 @@ fn blend_read(cx: &mut SelectCx<'_>, color: u32, format: PixelFormat) -> Result<
+     if cx.inputs.tile_image_attachments
+         && enabled.contains(&VkFeature::ShaderTileImageColorReadAccess)
+         && cx.inputs.input_attachments.get(&color) == Some(&SampledType::Float)
+-        && !cx.inputs.arrayed_fetches.contains(&color)
+     {
+         return Ok(());
      }
--    !cx.inputs.arrayed_fetches.contains(&color)
--        && cx.inputs.input_attachments.get(&color) == Some(&SampledType::Float)
-+    cx.inputs.input_attachments.get(&color) == Some(&SampledType::Float)
- }
- 
- fn refused_blend(e: ExtendedUnormColor) -> Error {
-@@ -244,7 +243,7 @@ fn refused_blend(e: ExtendedUnormColor) -> Error {
- ///
- /// Retains the pipeline refusal where a destination plane the blend uses cannot be read in place
- /// (feedback-loop / dynamic-rendering paths, `bare` passes without input attachments, tile images
--/// without coherent color reads, arrayed fetches, or planes past `IN_PLACE_COLORS`).
-+/// without coherent color reads, or planes past `IN_PLACE_COLORS`).
- fn plan_shader_blend(
-     cx: &mut SelectCx<'_>,
-     color: u32,
-@@ -264,9 +263,7 @@ fn plan_shader_blend(
+@@ -242,7 +240,6 @@ fn blend_read(cx: &mut SelectCx<'_>, color: u32, format: PixelFormat) -> Result<
+         )
+             && !cx.inputs.tile_image_attachments
+             && cx.inputs.input_attachments.get(&color) == Some(&SampledType::Float)
+-            && !cx.inputs.arrayed_fetches.contains(&color)
+         {
+             return Ok(());
+         }
+@@ -259,7 +256,6 @@ fn blend_read(cx: &mut SelectCx<'_>, color: u32, format: PixelFormat) -> Result<
      }
-     let unordered =
-         !tile_image && !features.contains(&VkFeature::RasterizationOrderColorAttachmentAccess);
--    if cx.inputs.arrayed_fetches.contains(&color)
--        || cx.inputs.input_attachments.get(&color) != Some(&SampledType::Float)
--    {
-+    if cx.inputs.input_attachments.get(&color) != Some(&SampledType::Float) {
-         return Err(refused_blend(e));
+     if cx.inputs.input_attachments.get(&color) != Some(&SampledType::Float)
+         || cx.inputs.tile_image_attachments
+-        || cx.inputs.arrayed_fetches.contains(&color)
+     {
+         return Err(Error::NeedsInput(RuntimeInput::OrderedColorInput));
      }
-     let needs_alpha = e.plane.is_some() && shader_blend_needs_dst_alpha(b);
-diff --git a/crates/metal2vulkan/src/lower/stage_io/mod.rs b/crates/metal2vulkan/src/lower/stage_io/mod.rs
-index a416981dcfede0dfb5bbfa2a526a0b31a9b82337..68b6feba7207c4f77a22ea53b668c5f217eeac8f 100644
---- a/crates/metal2vulkan/src/lower/stage_io/mod.rs
-+++ b/crates/metal2vulkan/src/lower/stage_io/mod.rs
-@@ -970,6 +970,15 @@ pub fn frag_coord(cx: &mut SelectCx<'_>) -> usize {
-     )
- }
- 
-+/// Plan the fragment's `Layer` input for a family that reads the layer the invocation renders
-+/// (framebuffer fetch of a 2D array attachment): the index of its object, shared with a
-+/// `[[render_target_array_index]]` input that reads the builtin. It is 0 where the vertex function
-+/// stores none. `None` on a profile that cannot declare the builtin, whose vertex functions store
-+/// none either.
-+pub fn layer(cx: &mut SelectCx<'_>) -> Option<usize> {
-+    plan::layer(cx)
-+}
-+
- /// Plan the fragment's `SampleId` input for a family that reads the invocation's sample
- /// (framebuffer fetch in a multisampled pass): the index of its object, shared with a
- /// `[[sample_id]]` input. Its stage interface states `SampleId`, so the function runs once per
-diff --git a/crates/metal2vulkan/src/lower/stage_io/plan.rs b/crates/metal2vulkan/src/lower/stage_io/plan.rs
-index f0ba526179f2ff4587ea82efed7dc3d7f89d370b..f393f508af56b2ec927a952d89ae46c6414a09fd 100644
---- a/crates/metal2vulkan/src/lower/stage_io/plan.rs
-+++ b/crates/metal2vulkan/src/lower/stage_io/plan.rs
-@@ -1573,6 +1573,20 @@ fn declarable(cx: &SelectCx<'_>, b: crate::spv::BuiltIn) -> bool {
-         .any(|(_, f)| enabled.contains(f))
- }
- 
-+/// The object of the fragment's `Layer` input, where the profile can declare it. It is off the
-+/// stage interface, whose `Layer` is the `[[render_target_array_index]]` of the function, which a
-+/// vertex function that writes the index passes on as written.
-+pub(super) fn layer(cx: &mut SelectCx<'_>) -> Option<usize> {
-+    use crate::spv::BuiltIn as B;
-+    let enabler = enabler(cx, B::Layer, Feature::LayeredRendering).ok()?;
-+    Some(cx.families.stage_io.object(IoObject::Builtin {
-+        builtin: B::Layer,
-+        dir: IoDir::Input,
-+        shape: Shape::U32,
-+        enabler,
-+    }))
-+}
-+
- /// Plan fragment parameter `b` of AIR type `ty`, a scalar integer, reading index `builtin` as 0
- /// (`Source::Absent`) on a profile that cannot declare it, listing it among
- /// `StageIo::zero_indices`.
-diff --git a/crates/metal2vulkan/src/pipeline/lower_inputs.rs b/crates/metal2vulkan/src/pipeline/lower_inputs.rs
-index f81429e0d076c8e61833fb91b23c071630bccf33..f015daeecbddbb1e71713c146e2a72b2e4a7d9cc 100644
---- a/crates/metal2vulkan/src/pipeline/lower_inputs.rs
-+++ b/crates/metal2vulkan/src/pipeline/lower_inputs.rs
-@@ -743,10 +743,11 @@ pub struct LoweringInputs {
-     #[cfg_attr(feature = "serde", serde(default))]
-     pub storage_constant_buffers: BTreeSet<SlotRef>,
-     /// Colour attachments a fragment function reads (`[[color(n)]]`) under the identity domains
--    /// through an element holding a 2D array view whose first layer is the slice the pass renders
--    /// (`PushField::FetchedColor`), as a 2D array texture's (a multisampled one in a multisampled
--    /// pipeline) is where the pass renders its first slice, one layer. The function fetches such
--    /// an element as an arrayed image at layer 0, as it fetches any other as a 2D image; a colour
-+    /// through an element holding a 2D array view whose first layer is the first slice the pass
-+    /// renders (`PushField::FetchedColor`), as a 2D array texture's (a multisampled one in a
-+    /// multisampled pipeline) is where the pass renders from its first slice. The function fetches
-+    /// such an element as an arrayed image at the layer it renders (`Layer`, 0 where the device
-+    /// declares none, whose draws render no other), as it fetches any other as a 2D image; a colour
-     /// it does not read is ignored.
-     #[cfg_attr(feature = "serde", serde(default))]
-     pub arrayed_fetches: BTreeSet<u32>,
-@@ -802,8 +803,8 @@ pub struct LoweringInputs {
-     /// alpha directly from the second input. A texture slot cannot select either plane.
-     /// Under it:
-     ///
--    /// - a `[[color(n)]]` read of such a colour through a 2D element (not one of
--    ///   [`arrayed_fetches`](Self::arrayed_fetches)) tests bit 31 of its pushed word
-+    /// - a `[[color(n)]]` read of such a colour, through a 2D element or an arrayed one
-+    ///   ([`arrayed_fetches`](Self::arrayed_fetches)), tests bit 31 of its pushed word
-     ///   (`PushField::FetchedColor`): set, it reads colour `n`'s input attachment, at the
-     ///   invocation's sample in a multisampled pipeline; clear, its element as without it;
-     /// - a texture slot the function reads only at the fragment's own pixel
-diff --git a/crates/metal2vulkan/src/pipeline/sym.rs b/crates/metal2vulkan/src/pipeline/sym.rs
-index 7251e7aadd2ad3853238db080b43aa29bbdc849b..3321a36118b4540aabbd09cc9b48e6ebfe245357 100644
---- a/crates/metal2vulkan/src/pipeline/sym.rs
-+++ b/crates/metal2vulkan/src/pipeline/sym.rs
-@@ -556,7 +556,7 @@ pub enum PushField {
-     /// through which a fragment function reads color attachment `color` (`[[color(n)]]`): one
-     /// `u32`, the index of an element holding a 2D view of the attachment's level and slice
-     /// (multisampled in a multisampled pipeline; a 2D array view whose first layer is that slice
--    /// for a colour of `LoweringInputs::arrayed_fetches`, fetched at layer 0), which the function
-+    /// for a colour of `LoweringInputs::arrayed_fetches`, fetched at the layer drawn), which the function
-     /// fetches as `texels` at the integer part of its `FragCoord` (and its `SampleId`). No
-     /// descriptor holds the attachment.
-     /// The function states `RuntimeFact::FramebufferFetch` for the color, and its fetches are
 diff --git a/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs b/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs
-index 775b19189df1ec0e3341cbf726a6a9de8f1885fa..73d62c9ae4ea9934a9f7f2f48519599b7769b24d 100644
+index 3f085cedfcf92c64b4e31e984f42b11396542329..f26848329a40cdf6746511efb9d89144f4a3f8df 100644
 --- a/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs
 +++ b/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs
-@@ -1596,15 +1596,23 @@ fn uncovered_two_plane_and_bgr10_blends_use_in_place_input_attachments() {
-                 .unwrap_or_else(|e| panic!("ordered {name} L3: {e}"));
-         }
- 
--        // Without `input_attachments` (dynamic rendering / feedback-loop path, or `bare` pass),
--        // or with an arrayed fetch on color 0: two-plane multiply falls back to fixed-function
--        // blending, while every other uncovered blend MUST stay refused.
--        let bare_inputs = fragment_inputs(&r, &ordered);
-+        // Beside a fetch of colour 0 as a 2D array attachment the blend reads its input the same:
-+        // an input attachment reads the layer drawn.
-         let mut arrayed_inputs = inputs.clone();
-         arrayed_inputs.arrayed_fetches.insert(0);
-+        let arrayed = compile_with(&bc, "rt6_fill_rgba16float", &ordered, &arrayed_inputs)
-+            .unwrap_or_else(|e| panic!("ordered arrayed {name}: {e}"));
-+        let relocated = |f| relocate(f, &l.table).expect("relocate");
-+        assert_eq!(relocated(&arrayed), relocated(&f), "ordered arrayed {name}");
-+
-+        // Without `input_attachments` (dynamic rendering / feedback-loop path, or `bare` pass):
-+        // two-plane multiply falls back to fixed-function blending, while every other uncovered
-+        // blend MUST stay refused.
-+        let bare_inputs = fragment_inputs(&r, &ordered);
-         if name == "multiply" {
--            for (kind, fb_inputs) in [("bare", &bare_inputs), ("arrayed", &arrayed_inputs)] {
--                let f = compile_with(&bc, "rt6_fill_rgba16float", &ordered, fb_inputs)
-+            {
-+                let kind = "bare";
-+                let f = compile_with(&bc, "rt6_fill_rgba16float", &ordered, &bare_inputs)
-                     .unwrap_or_else(|e| panic!("ordered {kind} multiply: {e}"));
-                 assert!(
-                     f.interface.in_place_colors.is_empty(),
-@@ -1642,14 +1650,6 @@ fn uncovered_two_plane_and_bgr10_blends_use_in_place_input_attachments() {
-                     if u.cause == Some(Cause::Format(FormatCause::TwoPlaneBlend))),
-                 "bare {name}: {e:?}"
-             );
--
--            let e = compile_with(&bc, "rt6_fill_rgba16float", &ordered, &arrayed_inputs)
--                .expect_err("arrayed fetch must refuse");
--            assert!(
--                matches!(&e, Error::Unsupported(u)
--                    if u.cause == Some(Cause::Format(FormatCause::TwoPlaneBlend))),
--                "arrayed {name}: {e:?}"
--            );
-         }
-     }
- 
-@@ -1852,15 +1852,16 @@ fn uncovered_two_plane_and_bgr10_blends_use_in_place_input_attachments() {
-             "unordered tile-image {name}: {e:?}"
-         );
- 
--        // Arrayed fetch on color 0: refused.
-+        // Arrayed fetch on color 0: read in place as without it.
-         let mut arrayed_inputs = inputs.clone();
-         arrayed_inputs.arrayed_fetches.insert(0);
--        let e = compile_with(&bc, "rt6_fill_rgba16float", &unordered, &arrayed_inputs)
--            .expect_err("unordered arrayed must refuse");
--        assert!(
--            matches!(&e, Error::Unsupported(u)
--                if u.cause == Some(Cause::Format(FormatCause::TwoPlaneBlend))),
--            "unordered arrayed {name}: {e:?}"
-+        let arrayed = compile_with(&bc, "rt6_fill_rgba16float", &unordered, &arrayed_inputs)
-+            .unwrap_or_else(|e| panic!("unordered arrayed {name}: {e}"));
-+        let relocated = |f| relocate(f, &l.table).expect("relocate");
-+        assert_eq!(
-+            relocated(&arrayed),
-+            relocated(&f),
-+            "unordered arrayed {name}"
-         );
-     }
- 
-@@ -2047,10 +2048,27 @@ fn unordered_two_plane_multiply_keeps_its_fixed_blend_under_a_fetch() {
-     assert_eq!((rgb.src_alpha, rgb.dst_alpha), (V::ZERO, V::ZERO));
-     let alpha = states[1].expect("alpha plane").blend.expect("alpha blend");
-     assert_eq!((alpha.src_color, alpha.dst_color), (V::DST_COLOR, V::ZERO));
--    for s in [&*v, &*f] {
-+    // A 2D array attachment's fetch reads both planes in place, at the layer drawn. Through the
-+    // feedback loop its alpha plane would take a 2D element: refused.
-+    inputs.arrayed_fetches.insert(0);
-+    let arrayed = compile_with(&fetch, "exf_fetch_blend", &unordered, &inputs)
-+        .unwrap_or_else(|e| panic!("arrayed fetching multiply: {e}"));
-+    assert_eq!(arrayed.interface.in_place_colors, [0u32]);
-+    let linked = link(&[&v, &arrayed], &render(&r), &unordered).expect("arrayed link");
-+    for (s, l) in [(&*v, &l), (&*f, &l), (&*arrayed, &linked)] {
-         let w = relocate(s, &l.table).expect("relocate");
-         check_words_valid(&w, &s.requirements, &unordered).expect("L3");
-     }
-+    let looped = venue("lavapipe");
-+    let mut inputs = fragment_inputs(&r, &looped);
-+    inputs.arrayed_fetches.insert(0);
-+    let e = compile_with(&fetch, "exf_fetch_blend", &looped, &inputs)
-+        .expect_err("the alpha plane of a 2D array attachment through the loop");
-+    assert!(
-+        matches!(&e, Error::Unsupported(u)
-+            if u.cause == Some(Cause::Format(FormatCause::TwoPlaneAlphaRead))),
-+        "{e:?}"
-+    );
- }
- 
- /// The view of lavapipe with only the three facts the attachment depends on varied.
-@@ -2208,14 +2226,21 @@ fn ordered_r32_add_requires_matching_float_inputs() {
-     integer.input_attachments.insert(0, SampledType::Uint);
-     let mut tile = inputs.clone();
+@@ -1750,12 +1750,13 @@ fn ordered_r32_add_requires_a_single_sample_float_input() {
      tile.tile_image_attachments = true;
-+    assert!(matches!(
-+        compile_with(&bc, "rt6_fill_r32float", p, &tile),
-+        Err(Error::Unsupported(_))
-+    ));
-+    // An array's input attachment is read at the layer drawn, as a 2D one's.
      let mut array = inputs;
      array.arrayed_fetches.insert(0);
 -    for wrong in [tile, array] {
--        assert!(matches!(
--            compile_with(&bc, "rt6_fill_r32float", p, &wrong),
--            Err(Error::Unsupported(_))
--        ));
+-        assert_eq!(
+-            compile_with(&bc, "rt6_fill_r32float", p, &wrong).unwrap_err(),
+-            Error::NeedsInput(RuntimeInput::OrderedColorInput)
+-        );
 -    }
++    assert_eq!(
++        compile_with(&bc, "rt6_fill_r32float", p, &tile).unwrap_err(),
++        Error::NeedsInput(RuntimeInput::OrderedColorInput)
++    );
 +    let layered = compile_with(&bc, "rt6_fill_r32float", p, &array).unwrap();
 +    let linked = link(&[&v, &layered], &render(&r), p).unwrap();
-+    check_words_valid(
-+        &relocate(&layered, &linked.table).unwrap(),
-+        &layered.requirements,
-+        p,
-+    )
-+    .unwrap();
-     {
-         let wrong = integer;
-         assert!(matches!(
-diff --git a/docs/API.md b/docs/API.md
-index 11506e26f7c7fbf64b8eeed1fff0afe50a032dfc..2a33762ecedd22925f14417c246299f71fb19d87 100644
---- a/docs/API.md
-+++ b/docs/API.md
-@@ -277,9 +277,9 @@ the runtime's, the command line's, the compile worker's and every validation too
-   array's element at the index the consumer pushes for that attachment
-   (`PushField::FetchedColor { color, texels }`, `texels` the read's numeric class), and a
-   read-only signed-integer attachment joins `signed_color_attachments`. An attachment the
--  consumer reads through an element holding a 2D array view, whose first layer is the slice the
--  pass renders, joins `arrayed_fetches`: the function reads that element as an arrayed image at
--  layer 0, as it reads any other as a 2D image. A vertex function that
-+  consumer reads through an element holding a 2D array view, whose first layer is the first slice
-+  the pass renders, joins `arrayed_fetches`: the function reads that element as an arrayed image at
-+  the layer it renders, as it reads any other as a 2D image. A vertex function that
-   writes `[[render_target_array_index]]` compiles in the variant that writes `Layer`, which stores
-   0 for an index at or past the render pass's length the consumer pushes
-   (`PushField::RenderTargetArrayLength`, `renderTargetArrayLength` at least 1), and one that writes
++    check_words_valid(&relocate(&layered, &linked.table).unwrap(), &layered.requirements, p).unwrap();
+     // A device that orders neither read refuses the rule, naming both reads' features.
+     let unordered = r32_device(false, false, false);
+     let mut given = fragment_inputs(&r, p);
+@@ -2302,7 +2303,7 @@ fn two_plane_shader_blends_take_only_the_planes_the_colour_needs() {
+                 add_plane_inputs(&mut inputs, p);
+                 let mut array = inputs.clone();
+                 array.arrayed_fetches.insert(0);
+-                assert!(compile(&array).is_err(), "{what}: arrayed colour");
++                assert!(compile(&array).is_ok(), "{what}: arrayed colour");
+                 if alpha {
+                     let mut partial = inputs.clone();
+                     partial.input_attachments.remove(&1);

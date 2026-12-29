@@ -72,10 +72,10 @@ index ac852df8cbdcbecca519b6b389c62849ab18b3f3..e1159e643de98bd11ce61609ca56afef
                              for (i, want) in want.iter().enumerate() {
                                  let b = [c[at * 8 + 2 * i], c[at * 8 + 2 * i + 1]];
 diff --git a/crates/metal2vulkan-runtime/src/tests/fetch.rs b/crates/metal2vulkan-runtime/src/tests/fetch.rs
-index db71bbdc8c40f991117b06fd5d06384d027eba3f..a9bf3a59db37862ea940bbad6372d2c0aed56ed2 100644
+index 9a7887d5671bec2c8a776739b55884be2753b65c..3bc737e4625d17759aa29aa49b0f99c398421137 100644
 --- a/crates/metal2vulkan-runtime/src/tests/fetch.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/fetch.rs
-@@ -1858,12 +1858,42 @@ done:
+@@ -2359,12 +2359,42 @@ done:
      }
  
      /// The draws of [`fetches_each_layer`]'s passes, each into the layer it names, one after another:
@@ -122,7 +122,7 @@ index db71bbdc8c40f991117b06fd5d06384d027eba3f..a9bf3a59db37862ea940bbad6372d2c0
      /// slice 0 and from slice 1, the layer of each named by its vertex function and by vertex
      /// amplification): a layer holds what as many draws leave in a 2D texture of its own. Over
      /// textures of their own images and of a heap, of a format held as itself, of the extended-range
-@@ -2040,7 +2070,12 @@ done:
+@@ -2541,7 +2571,12 @@ done:
                          }
                          drew.unwrap_or_else(|e| panic!("{what}: a draw: {e}"));
                          for (at, bytes) in (0..SLICES).zip(&bytes) {
@@ -136,7 +136,7 @@ index db71bbdc8c40f991117b06fd5d06384d027eba3f..a9bf3a59db37862ea940bbad6372d2c0
                              let draws = match at.checked_sub(slice) {
                                  Some(0) if length < 2 => LAYERS.len(),
                                  Some(layer) if layer < length => into(layer),
-@@ -2053,8 +2088,11 @@ done:
+@@ -2554,8 +2589,11 @@ done:
                  }
              }
              println!(
@@ -150,7 +150,7 @@ index db71bbdc8c40f991117b06fd5d06384d027eba3f..a9bf3a59db37862ea940bbad6372d2c0
              );
          });
      }
-@@ -2087,6 +2125,145 @@ done:
+@@ -2588,6 +2626,145 @@ done:
          fetches_each_layer(Label::FetchLayersThroughLoop, options);
      }
  
@@ -562,18 +562,18 @@ index 0000000000000000000000000000000000000000..d556137dc76924fda5b15e3f76a5a5e8
 +    }
 +}
 diff --git a/crates/metal2vulkan-runtime/src/tests/labels.rs b/crates/metal2vulkan-runtime/src/tests/labels.rs
-index 35ef0757a162f13874027436edc3787d0f5d7e0f..15039b4b927df5a380aec32fe90e1ee418c227fc 100644
+index 56e9a16a4559d025bddcd5ce7353ca9c59e8ff6b..02f69766a0c136f8d51d2e0208e895c008fd57d5 100644
 --- a/crates/metal2vulkan-runtime/src/tests/labels.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
-@@ -534,6 +534,7 @@ labels! {
-     FetchArray = "fetch_array",
+@@ -643,6 +643,7 @@ labels! {
+     FetchHeldRange = "fetch_held_range",
      FetchLayers = "fetch_layers",
      FetchLayersInPlace = "fetch_layers_in_place",
 +    FetchLayersMultisampled = "fetch_layers_multisampled",
      FetchLayersThroughLoop = "fetch_layers_through_loop",
      FetchModifierPlane = "fetch_modifier_plane",
      FetchOrdered = "fetch_ordered",
-@@ -549,6 +550,7 @@ labels! {
+@@ -658,6 +659,7 @@ labels! {
      FetchOver = "fetch_over",
      FetchRenderTarget = "fetch_render_target",
      FetchSavedColor = "fetch_saved_color",
@@ -582,10 +582,10 @@ index 35ef0757a162f13874027436edc3787d0f5d7e0f..15039b4b927df5a380aec32fe90e1ee4
      FetchSurface = "fetch_surface",
      FilterNest = "filter_nest",
 diff --git a/crates/metal2vulkan-runtime/src/tests/mod.rs b/crates/metal2vulkan-runtime/src/tests/mod.rs
-index 24cb34158485a52be24fd82f4f5df94adaf8e1a2..a09b3e7b173435ec6ef9b7fa9ffc6fae8d80954b 100644
+index f6e9a3a25aaf7f028c938cd7443c6758db4c9da7..feba6a8c698176ae18b228e4c50a5c2ba89fc239 100644
 --- a/crates/metal2vulkan-runtime/src/tests/mod.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/mod.rs
-@@ -79,6 +79,7 @@ mod fault;
+@@ -86,6 +86,7 @@ mod fault;
  mod feature_enables;
  mod fence;
  mod fetch;

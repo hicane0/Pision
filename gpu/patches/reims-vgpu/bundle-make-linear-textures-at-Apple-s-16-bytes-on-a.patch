@@ -13,7 +13,7 @@ Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
  2 files changed, 90 insertions(+), 2 deletions(-)
 
 diff --git a/guest/bundle/src/RgfxBuffer.mm b/guest/bundle/src/RgfxBuffer.mm
-index 24fc83b5997e775c9c7ee57b887fb24cda9e607d..3956d744386f9c43f779dc55b1a3f7aa9f47627a 100644
+index 403104cc2e347fa7c3feded94717b75953e00466..c581891f8c1c0fe8bbaf6c03333022d728262955 100644
 --- a/guest/bundle/src/RgfxBuffer.mm
 +++ b/guest/bundle/src/RgfxBuffer.mm
 @@ -39,6 +39,10 @@ constexpr MTLResourceOptions kBit24 = 1u << 24;
@@ -27,7 +27,7 @@ index 24fc83b5997e775c9c7ee57b887fb24cda9e607d..3956d744386f9c43f779dc55b1a3f7aa
  // The whole 4 KiB pages `length` bytes at `pointer` lie in, which both x86-64 Macs' GPUs answer a
  // buffer's allocatedSize with (oracle_bundle buffers and nocopy.*, AMD 5300M and Intel 630, macOS
  // 26.7.1): a buffer made from a length or bytes in any storage mode answers its length rounded up
-@@ -1051,6 +1055,12 @@ RGFX_RESOURCE_SPI
+@@ -1061,6 +1065,12 @@ RGFX_RESOURCE_SPI
  // offsets 0 and 0x100 with the pitch 2048 alone); the bundle answers nil, as the AMD, logged at
  // debug. A texture buffer takes an alignment of its own, and a device that answers none (a unit
  // test's nil device) asks none.
@@ -40,7 +40,7 @@ index 24fc83b5997e775c9c7ee57b887fb24cda9e607d..3956d744386f9c43f779dc55b1a3f7aa
  - (BOOL)rgfxAtLinearAlignment:(MTLTextureDescriptor *)descriptor
                         offset:(NSUInteger)offset
                    bytesPerRow:(NSUInteger)bytesPerRow
-@@ -1063,14 +1073,16 @@ RGFX_RESOURCE_SPI
+@@ -1073,14 +1083,16 @@ RGFX_RESOURCE_SPI
  	        ? [(id<RgfxLinearAlignmentSource>)device
  	              rgfxLinearTextureAlignmentForPixelFormat:descriptor.pixelFormat]
  	        : [device minimumLinearTextureAlignmentForPixelFormat:descriptor.pixelFormat];
@@ -60,10 +60,10 @@ index 24fc83b5997e775c9c7ee57b887fb24cda9e607d..3956d744386f9c43f779dc55b1a3f7aa
  }
  
 diff --git a/guest/bundle/tests/shell_tests.mm b/guest/bundle/tests/shell_tests.mm
-index ef32631bec316af6ff8ee011f14e87091bf14086..52cf55a0e1ec4c68c4a29eb42bc57b5a74255ab2 100644
+index f6f4d8642eae26dfaa0bb133b88949217c4699d8..2467211724bf94484371c8247ecc3cad24b76ad8 100644
 --- a/guest/bundle/tests/shell_tests.mm
 +++ b/guest/bundle/tests/shell_tests.mm
-@@ -17219,6 +17219,81 @@ void test_buffer_texture_linear_alignment()
+@@ -18315,6 +18315,81 @@ void test_buffer_texture_linear_alignment()
  	}
  }
  
@@ -145,11 +145,11 @@ index ef32631bec316af6ff8ee011f14e87091bf14086..52cf55a0e1ec4c68c4a29eb42bc57b5a
  // didModifyData of a texture over a Managed buffer, the plain form's, the linear form's and a view's,
  // tells the host the whole buffer (BUFFER_DID_MODIFY_RANGE of all of it), as Metal's uploads it to
  // the GPU's copy (the AMD 5300M's two copies, `oracle_storage AMD didmodify length` and `nocopy`);
-@@ -27182,6 +27257,7 @@ int main(int argc, char **argv)
+@@ -28741,6 +28816,7 @@ int main(int argc, char **argv)
  		test_buffer_texture_slices();
  		test_buffer_texture_did_modify_data_tells_the_host();
  		test_buffer_texture_linear_alignment();
 +		test_buffer_texture_linear_alignment_of_an_apple_gpu();
  		test_managed_texture_cpu_copy();
  		test_managed_texture_reads_on_unified_memory();
- 		test_managed_texture_cpu_copy_in_slabs();
+ 		test_managed_texture_asks_the_host_its_place();

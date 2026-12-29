@@ -14,10 +14,10 @@ Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
  3 files changed, 31 insertions(+), 2 deletions(-)
 
 diff --git a/crates/reims-vgpu-c/include/reims_vgpu.h b/crates/reims-vgpu-c/include/reims_vgpu.h
-index 4ac2533852ce6779a945d73b31f9dab166c21036..ddb04ec98ce25cd87ab49e6e7bc14eaf60888881 100644
+index 6f71f89341ba94dcb8e83cba80efd99d9381f413..ddbeb8f2fa34b809b6c0d4ea17915709c818ef7e 100644
 --- a/crates/reims-vgpu-c/include/reims_vgpu.h
 +++ b/crates/reims-vgpu-c/include/reims_vgpu.h
-@@ -1192,6 +1192,10 @@ uint64_t rvg_graphics_device_pool_range(const RvgGraphicsDevice *device, uint64_
+@@ -1270,6 +1270,10 @@ uint64_t rvg_graphics_device_pool_range(const RvgGraphicsDevice *device, uint64_
  // `device` is NULL or a live graphics device handle, not used again.
  void rvg_graphics_device_release(RvgGraphicsDevice *device);
  
@@ -29,10 +29,10 @@ index 4ac2533852ce6779a945d73b31f9dab166c21036..ddb04ec98ce25cd87ab49e6e7bc14eaf
  // the thread that then exits, whether its graphics devices were released or kept to the exit. Not
  // from an exit handler, where the runtime supports no quiesce: a host whose exit reaches one with
 diff --git a/crates/reims-vgpu-c/src/graphics.rs b/crates/reims-vgpu-c/src/graphics.rs
-index 2f9c9469d5c905951a103f1af3bc812e4f7b2ea3..10bc67d2e99556192730aff6973d651506bb8e34 100644
+index ea54bc25f77093307be3e8c40a1477220e806e25..e49c309d8d49bbb51a8600dccf37d9a7896d4dea 100644
 --- a/crates/reims-vgpu-c/src/graphics.rs
 +++ b/crates/reims-vgpu-c/src/graphics.rs
-@@ -980,6 +980,13 @@ pub unsafe extern "C" fn rvg_graphics_device_release(device: *mut RvgGraphicsDev
+@@ -1063,6 +1063,13 @@ pub unsafe extern "C" fn rvg_graphics_device_release(device: *mut RvgGraphicsDev
      })
  }
  
@@ -47,10 +47,10 @@ index 2f9c9469d5c905951a103f1af3bc812e4f7b2ea3..10bc67d2e99556192730aff6973d6515
  /// the thread that then exits, whether its graphics devices were released or kept to the exit. Not
  /// from an exit handler, where the runtime supports no quiesce: a host whose exit reaches one with
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
-index 00a401544230f1566fca50b22aea19c0d88c5120..e12ce5031abd35729d8a70162fcecf9008ad4b78 100644
+index 56d23697823957bdf63fd210caf0163699199a30..aa751f4c944dec1a5dfa9f9cbff87513513be612 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
-@@ -1542,6 +1542,22 @@ type Folding = Option<(rt::Counters, [u64; FOLDED_METRICS], usize)>;
+@@ -1629,6 +1629,22 @@ type Folding = Option<(rt::Counters, [u64; FOLDED_METRICS], usize)>;
  /// The process's [`Folding`], once a device is made.
  static COUNTERS: crate::core::sync::Mutex<Folding> = crate::core::sync::Mutex::new(None);
  
@@ -73,7 +73,7 @@ index 00a401544230f1566fca50b22aea19c0d88c5120..e12ce5031abd35729d8a70162fcecf90
  /// The over-copies' kinds the process logged ([`note_over_copy_kinds`]), over its devices, in the
  /// order logged: at most rt's 256 of each device.
  static OVER_COPY_KINDS_LOGGED: crate::core::sync::Mutex<Vec<rt::OverCopyKind>> =
-@@ -2864,7 +2880,7 @@ pub fn open(page_size: u64, host_memory_limit: Option<u64>) -> Result<RtObj<RtDe
+@@ -3022,7 +3038,7 @@ pub fn open(page_size: u64, host_memory_limit: Option<u64>) -> Result<RtObj<RtDe
      super::gauge_log::watch(loss.flights());
      let order = || Arc::clone(loss.flights());
      let stage_fills = Arc::new(super::stage::fills(device.clone(), uuid));
@@ -82,7 +82,7 @@ index 00a401544230f1566fca50b22aea19c0d88c5120..e12ce5031abd35729d8a70162fcecf90
          rt: device,
          facts,
          caps,
-@@ -2879,7 +2895,9 @@ pub fn open(page_size: u64, host_memory_limit: Option<u64>) -> Result<RtObj<RtDe
+@@ -3037,7 +3053,9 @@ pub fn open(page_size: u64, host_memory_limit: Option<u64>) -> Result<RtObj<RtDe
          host_gpu,
          loss,
          stage_fills,

@@ -19,15 +19,15 @@ where the factor depends on the colour. A runtime test draws a fade over
 a scene of small triangles both ways and requires equal bits at every other
 pixel.
 
-The kept translations of older builds are not read (SEMANTICS_VERSION 2523,
-ARTIFACT_FORMAT_VERSION 645).
+The kept translations of older builds are not read (SEMANTICS_VERSION 2546,
+ARTIFACT_FORMAT_VERSION 652).
 
 Upstream-Status: Pending
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
 ---
  crates/metal2vulkan-runtime/src/device.rs     |  12 +
- crates/metal2vulkan-runtime/src/render.rs     |  26 +-
+ crates/metal2vulkan-runtime/src/render.rs     |   7 +
  .../src/tests/fetch_blend.rs                  |   4 +-
  .../metal2vulkan-runtime/src/tests/labels.rs  |   3 +
  crates/metal2vulkan-runtime/src/tests/mod.rs  |   1 +
@@ -44,15 +44,15 @@ Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
  .../metal2vulkan/src/pipeline/fetch_blend.rs  |   4 +-
  .../metal2vulkan/src/pipeline/lower_inputs.rs |   6 +
  crates/metal2vulkan/src/pipeline/mod.rs       |   1 +
- 18 files changed, 582 insertions(+), 19 deletions(-)
+ 18 files changed, 569 insertions(+), 13 deletions(-)
  create mode 100644 crates/metal2vulkan-runtime/src/tests/shader_runs.rs
  create mode 100644 crates/metal2vulkan/src/pipeline/fade_fetch.rs
 
 diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
-index a008e386637597ad1ce2e6827da95a6c530145ac..8d12bc7f3c3c61577afcb2c14800d49c734b9cd4 100644
+index 5c6584acda617dd822d30653a4d245bde97d1d1c..9f0ee39dd50a2c035a67ddaca5a9cf77db4d7fb8 100644
 --- a/crates/metal2vulkan-runtime/src/device.rs
 +++ b/crates/metal2vulkan-runtime/src/device.rs
-@@ -333,6 +333,10 @@ pub(crate) struct Core {
+@@ -335,6 +335,10 @@ pub(crate) struct Core {
      /// Whether the device's blend stands for a fragment function's read of a colour it only blends
      /// over ([`fetch_blends`](Self::fetch_blends)).
      pub(crate) blends_fetches: AtomicBool,
@@ -63,7 +63,7 @@ index a008e386637597ad1ce2e6827da95a6c530145ac..8d12bc7f3c3c61577afcb2c14800d49c
      /// Device creation enabled the pipeline statistics the pass trace counts shader runs with
      /// (`crate::pass_trace::counts_runs`).
      pub(crate) statistics: bool,
-@@ -1440,6 +1444,7 @@ impl Device {
+@@ -1615,6 +1619,7 @@ impl Device {
              color_writes,
              tile_image_color_read: capabilities.tile_image_color_read,
              blends_fetches: AtomicBool::new(true),
@@ -71,7 +71,7 @@ index a008e386637597ad1ce2e6827da95a6c530145ac..8d12bc7f3c3c61577afcb2c14800d49c
              statistics: capabilities.features.core.pipeline_statistics_query == vk::TRUE,
              avoid_multisample_tile_read,
              secondary_in_dynamic_rendering: !(capabilities.driver_bugs)
-@@ -2548,6 +2553,13 @@ impl Core {
+@@ -2901,6 +2906,13 @@ impl Core {
          self.blends_fetches.load(Ordering::Relaxed)
      }
  
@@ -86,48 +86,23 @@ index a008e386637597ad1ce2e6827da95a6c530145ac..8d12bc7f3c3c61577afcb2c14800d49c
      pub(crate) fn tile_reads(&self, samples: u32) -> bool {
          self.tile_image_color_read && (samples == 1 || !self.avoid_multisample_tile_read)
 diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
-index d152cf6f12740b11ffa68f215bd1fdeb36f00120..5785aea99210ae8132aceb74dd5f8741872fe978 100644
+index 23f8aeb5d3b1e81fb0331324d957e23c38e631e2..f3a1ba85b33d24f696159fe4cfbfd9449d9a5ebd 100644
 --- a/crates/metal2vulkan-runtime/src/render.rs
 +++ b/crates/metal2vulkan-runtime/src/render.rs
-@@ -1898,18 +1898,31 @@ impl crate::Device {
-                         digest
-                     };
-                     // One device's cache may hold contents made with and without the device's
--                    // blend for a fetch (`Core::fetch_blends`).
--                    let kept: Hash256;
--                    let content = if core.fetch_blends() {
-+                    // blend for a fetch (`Core::fetch_blends`), and one sample for a
-+                    // fade (`Core::one_sample_fetches`).
-+                    let kept: [&[u8]; 2] = [
-+                        if core.fetch_blends() {
-+                            b""
-+                        } else {
-+                            b"kept-fetches"
-+                        },
-+                        if core.one_sample_fetches() {
-+                            b""
-+                        } else {
-+                            b"kept-samples"
-+                        },
-+                    ];
-+                    let apart: Hash256;
-+                    let content = if kept.concat().is_empty() {
-                         content
-                     } else {
-                         use sha2::{Digest, Sha256};
--                        kept = Sha256::new()
--                            .chain_update(b"kept-fetches")
-+                        apart = Sha256::new()
-+                            .chain_update(kept.concat())
-                             .chain_update(content)
-                             .finalize()
-                             .into();
--                        &kept
-+                        &apart
-                     };
-                     // A content for a pass's 2D arrays or for its draws' bindings has no record of
-                     // its own, nor has one that writes zero to a colour, which is lowered beside
-@@ -2980,6 +2993,7 @@ fn lowered_content(
+@@ -2065,6 +2065,12 @@ fn render_pipeline_state(
+                     kept = Sha256::new().chain_update(b"kept-fetches").chain_update(base).finalize().into();
+                     &kept
+                 };
++                let samples: Hash256;
++                let base = if core.one_sample_fetches() { base } else {
++                    use sha2::{Digest, Sha256};
++                    samples = Sha256::new().chain_update(b"kept-samples").chain_update(base).finalize().into();
++                    &samples
++                };
+                 let zeroed_digest: Hash256;
+                 let base = if let Some(at) = zeroed {
+                     use sha2::{Digest, Sha256};
+@@ -3319,6 +3325,7 @@ fn lowered_content(
      variant.input_attachments = inputs && core.use_inputs(descriptor.raster_sample_count);
      variant.tile_image_attachments = core.tile_reads(descriptor.raster_sample_count);
      variant.fetch_blends = core.fetch_blends();
@@ -158,27 +133,27 @@ index 09891880da2183457dfdcee9ed5f0ab5e693b5e7..16cb72d281c1cd80c2a504318746dc40
          let pick = |of: Beside, text: &'static str| if of == beside { text } else { "" };
          let second = beside == B::WritesSecond;
 diff --git a/crates/metal2vulkan-runtime/src/tests/labels.rs b/crates/metal2vulkan-runtime/src/tests/labels.rs
-index 2649268e28efda05a51426d551ba62f8edc84d6d..fc2fd70221931743203fa724300423cd9f448f90 100644
+index 411f4e6c3f16a4de5ee2d5689bc63655d6bc46eb..cc92162f7f1bee28b25ab3bd2af1caca6d758b9a 100644
 --- a/crates/metal2vulkan-runtime/src/tests/labels.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
-@@ -503,6 +503,9 @@ labels! {
-     ExtendedRangeShaderBlendTransient = "extended_range_shader_blend_transient",
-     ExtendedRangeSrgbTwins = "extended_range_srgb_twins",
-     ExtendedRangeTargets = "extended_range_targets",
+@@ -600,6 +600,9 @@ labels! {
+     ExtendedRangeTargetsMrt = "extended_range_targets_mrt",
+     ExtendedRangeViews = "extended_range_views",
+     FailedDeviceIdleWait = "failed_device_idle_wait",
 +    Fade = "fade",
 +    FadeKept = "fade_kept",
 +    FadeRefused = "fade_refused",
      FailedIdleWait = "failed_idle_wait",
      FailedRecordMaking = "failed_record_making",
-     FailedRecordMakingBeginTwice = "failed_record_making_begin_twice",
+     FailedRecordMakingSurface = "failed_record_making_surface",
 diff --git a/crates/metal2vulkan-runtime/src/tests/mod.rs b/crates/metal2vulkan-runtime/src/tests/mod.rs
-index 83ca98465d314b22f0c2e43b4e3d32af407bcbf5..a0dcfff0fbf673ab1f8cc1576f4494f7020b2825 100644
+index 929529e6f68d2c652a2a53952d7b5c59331dcc89..9e2dcbdc181d17e4cd27c11804e31ee742e14981 100644
 --- a/crates/metal2vulkan-runtime/src/tests/mod.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/mod.rs
-@@ -230,6 +230,7 @@ mod sampler_writes;
- mod sampling;
+@@ -259,6 +259,7 @@ mod sampling;
  mod set_pools;
  mod set_reuse;
+ mod settle;
 +mod shader_runs;
  mod shadow;
  mod shadow_clear_twin;
@@ -560,28 +535,28 @@ index 0000000000000000000000000000000000000000..5f63de7d0ff024758cd6ee786dc11dbf
 +    }
 +}
 diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
-index 307de96da0b60f169aef47b001a60ea878fb9255..daeba03fd6c354c5986c332a46c7caac1df267c1 100644
+index e0791633ec352edc6b8ca1b6527f6ef8ba91f4d5..d8a449c04f8a0282cadd7344825222c1eb799066 100644
 --- a/crates/metal2vulkan/src/cache/mod.rs
 +++ b/crates/metal2vulkan/src/cache/mod.rs
 @@ -60,7 +60,7 @@ mod tests;
  /// unchanged version, and its bless records the version. Independent of the crate's version and of
  /// [`ARTIFACT_FORMAT_VERSION`]. The commit that bumps it says what changed; this comment keeps no
  /// history.
--pub const SEMANTICS_VERSION: u32 = 2522;
-+pub const SEMANTICS_VERSION: u32 = 2523;
+-pub const SEMANTICS_VERSION: u32 = 2545;
++pub const SEMANTICS_VERSION: u32 = 2546;
  
  /// The byte-layout version of encoded artifacts (`CompiledFunction::to_bytes` and the
  /// [`PipelineArtifact`] encodings). Every encoded artifact carries it, and a decode under another
-@@ -70,7 +70,7 @@ pub const SEMANTICS_VERSION: u32 = 2522;
+@@ -70,7 +70,7 @@ pub const SEMANTICS_VERSION: u32 = 2545;
  /// re-typed in an encoded type, its `codec` body or its `envelope`. A variant removed while its tag
  /// stays unused needs no bump: an entry holding it fails to decode, which is a miss. The commit that
  /// bumps it says what changed; this comment keeps no history.
--pub const ARTIFACT_FORMAT_VERSION: u32 = 644;
-+pub const ARTIFACT_FORMAT_VERSION: u32 = 645;
+-pub const ARTIFACT_FORMAT_VERSION: u32 = 651;
++pub const ARTIFACT_FORMAT_VERSION: u32 = 652;
  
  /// The version of what this crate gives a runtime for the runs of a compiled pipeline, beside the
  /// compile: the device a run opens and what it enables, the Vulkan and Metal vocabularies a runtime
-@@ -287,6 +287,11 @@ pub struct VariantKey {
+@@ -217,6 +217,11 @@ pub struct VariantKey {
      /// then runs once per pixel of a multisampled pass, not once per covered sample.
      #[cfg_attr(feature = "serde", serde(default))]
      pub fetch_blends: bool,
@@ -593,16 +568,16 @@ index 307de96da0b60f169aef47b001a60ea878fb9255..daeba03fd6c354c5986c332a46c7caac
  }
  
  impl VariantKey {
-@@ -320,6 +325,7 @@ impl VariantKey {
+@@ -241,6 +246,7 @@ impl VariantKey {
              && !self.input_attachments
              && !self.tile_image_attachments
              && !self.fetch_blends
 +            && !self.one_sample_fetches
      }
  
-     /// The lowering inputs of the function of `stage` under this key: its storage-image choices,
+     /// The lowering inputs of the function of `stage` under this key. For every function: its
 diff --git a/crates/metal2vulkan/src/lower/fragment/fetch.rs b/crates/metal2vulkan/src/lower/fragment/fetch.rs
-index 52b6fb2f258297fec73798cde6de3c923cccc79a..bf897a962948c79fcaaaff926353a33beb1cc1df 100644
+index 91b2b11fc609dcc2079ca86f81674f692ebb547a..1a5eca58aa5e7ad3ed112a35df10c28ecb0f4fc5 100644
 --- a/crates/metal2vulkan/src/lower/fragment/fetch.rs
 +++ b/crates/metal2vulkan/src/lower/fragment/fetch.rs
 @@ -82,8 +82,13 @@ pub(crate) fn half_float_format(pf: crate::metal::PixelFormat) -> bool {
@@ -643,10 +618,10 @@ index 52b6fb2f258297fec73798cde6de3c923cccc79a..bf897a962948c79fcaaaff926353a33b
      let g = stage_io::object_global(cx, object)?;
      let p = fb.module().global_value(g)?;
 diff --git a/crates/metal2vulkan/src/lower/fragment/mod.rs b/crates/metal2vulkan/src/lower/fragment/mod.rs
-index 8ae2d3daf8000e98e1462e53f91a2ab4141c15ef..02a7bdb056f33e695707a42c1b05be4c4c502372 100644
+index 17a756d81df774ea55a119700cf8dc6ceca289df..60ce756210efd2bb7a02066b7816a895b89932e5 100644
 --- a/crates/metal2vulkan/src/lower/fragment/mod.rs
 +++ b/crates/metal2vulkan/src/lower/fragment/mod.rs
-@@ -214,6 +214,9 @@ pub struct FragmentPlan {
+@@ -227,6 +227,9 @@ pub struct FragmentPlan {
      /// pipeline (`LoweringInputs::multisampled`) reads each color it fetches: Metal runs such a
      /// function once per covered sample and reads its own sample.
      pub fetch_sample: Option<usize>,
@@ -657,10 +632,10 @@ index 8ae2d3daf8000e98e1462e53f91a2ab4141c15ef..02a7bdb056f33e695707a42c1b05be4c
      /// over the covered samples, or why it has none (`coverage`).
      pub coverage: Option<CoveragePlan>,
 diff --git a/crates/metal2vulkan/src/lower/texture/mod.rs b/crates/metal2vulkan/src/lower/texture/mod.rs
-index 1a7c2aba1fcc00597bc9d33cc206009ead026a19..2502456250c292f0d416aa716eb65fee0cfeb737 100644
+index 919d83b2a1b3927bf2a79afce4da37d2e5e9a9b5..6e4aef14e4ac5d90742f24efe3164838c4a8462d 100644
 --- a/crates/metal2vulkan/src/lower/texture/mod.rs
 +++ b/crates/metal2vulkan/src/lower/texture/mod.rs
-@@ -1001,9 +1001,10 @@ pub fn declare(
+@@ -1055,9 +1055,10 @@ pub fn declare(
          }
      }
      // And each color's input attachment the function reads in place (`fragment::input`), of a
@@ -675,10 +650,10 @@ index 1a7c2aba1fcc00597bc9d33cc206009ead026a19..2502456250c292f0d416aa716eb65fee
      d.inputs = crate::lower::fragment::input::declare(mb, inputs, multisampled, tile_image)?;
      // And each class a fetched color attachment is read through (`fragment::color`'s
 diff --git a/crates/metal2vulkan/src/pipeline/api_tests.rs b/crates/metal2vulkan/src/pipeline/api_tests.rs
-index ec8a881e357fadd78845b651b3fac007ca3a475e..12b0c65554641fe0a627875f77f577b0fec9bc54 100644
+index 6de469b61e09ebcd45ebf9cf09df3ce71a956f85..a841ed84b4962dcc2fe01c978a3a268fa1717dd8 100644
 --- a/crates/metal2vulkan/src/pipeline/api_tests.rs
 +++ b/crates/metal2vulkan/src/pipeline/api_tests.rs
-@@ -122,6 +122,7 @@ mod serde_round_trips {
+@@ -112,6 +112,7 @@ mod serde_round_trips {
              input_attachments: true,
              tile_image_attachments: true,
              fetch_blends: true,
@@ -686,7 +661,7 @@ index ec8a881e357fadd78845b651b3fac007ca3a475e..12b0c65554641fe0a627875f77f577b0
          });
          round_trip(&SpecializationKey {
              data: vec![1, 0, 0, 0],
-@@ -288,6 +289,7 @@ mod serde_round_trips {
+@@ -278,6 +279,7 @@ mod serde_round_trips {
              tile_image_attachments: true,
              kept_colors: BTreeSet::from([0]),
              fetch_blends: BTreeSet::from([0]),
@@ -695,10 +670,10 @@ index ec8a881e357fadd78845b651b3fac007ca3a475e..12b0c65554641fe0a627875f77f577b0
          });
      }
 diff --git a/crates/metal2vulkan/src/pipeline/compile.rs b/crates/metal2vulkan/src/pipeline/compile.rs
-index 2840a1a3a3412a93c5b37028a86ebd9160d85e94..0d7ebb2a19f6bbe06b093aa03444011f15d8cf06 100644
+index aca42b3ef8766e114941e7da2260ea75cdad9e28..913f70a0a608fa261771e1ab44c8494a99660504 100644
 --- a/crates/metal2vulkan/src/pipeline/compile.rs
 +++ b/crates/metal2vulkan/src/pipeline/compile.rs
-@@ -59,9 +59,9 @@ use crate::pipeline::descriptor::{
+@@ -57,9 +57,9 @@ use crate::pipeline::descriptor::{
      VertexDescriptor,
  };
  use crate::pipeline::facts::RuntimeFact;
@@ -709,7 +684,7 @@ index 2840a1a3a3412a93c5b37028a86ebd9160d85e94..0d7ebb2a19f6bbe06b093aa03444011f
  use crate::reflection;
  use crate::spirv::ir::TypedModule;
  
-@@ -2915,7 +2915,14 @@ fn lower_inputs_with(
+@@ -2944,7 +2944,14 @@ fn lower_inputs_with(
                  ..d
              };
              let mut out = fragment_inputs(d, variant, p);
@@ -725,10 +700,10 @@ index 2840a1a3a3412a93c5b37028a86ebd9160d85e94..0d7ebb2a19f6bbe06b093aa03444011f
              (out.signed_color_attachments).extend(signed_colors_fetched(spec, d.color_attachments));
              out.unattached_colors =
 diff --git a/crates/metal2vulkan/src/pipeline/compile/key.rs b/crates/metal2vulkan/src/pipeline/compile/key.rs
-index 994e4ad4b20f47b31ede5b8d31ca03fe8fe65d5c..71124cbedffbfdda9e3bd23a0fdaecb48a3b3adf 100644
+index 347394b3233a11c6a6c70954dfc9e02e26f2247b..1f7fee34864124035acf1b602772826240d07f51 100644
 --- a/crates/metal2vulkan/src/pipeline/compile/key.rs
 +++ b/crates/metal2vulkan/src/pipeline/compile/key.rs
-@@ -489,6 +489,9 @@ pub fn function_key(
+@@ -472,6 +472,9 @@ pub fn function_key(
          h.bytes(b"fetch-blends")
              .bytes(format!("{:?}", inputs.fetch_blends).as_bytes());
      }
@@ -739,10 +714,10 @@ index 994e4ad4b20f47b31ede5b8d31ca03fe8fe65d5c..71124cbedffbfdda9e3bd23a0fdaecb4
      if inputs.texture_rows {
          h.bytes(b"texture-rows");
 diff --git a/crates/metal2vulkan/src/pipeline/compile/tests.rs b/crates/metal2vulkan/src/pipeline/compile/tests.rs
-index a0af3e51cb3c7970bc98ff1154b2d061fa6d572b..2a10b604f83493ea93d9d02c6d96e4d8b2e6d9de 100644
+index 16899e314638a36fe344a542d0b2ee242a571bf9..6d0146c80d85c866c1fe02c08f14304ece4e8cf9 100644
 --- a/crates/metal2vulkan/src/pipeline/compile/tests.rs
 +++ b/crates/metal2vulkan/src/pipeline/compile/tests.rs
-@@ -684,6 +684,7 @@ fn the_inputs_encoding_is_the_earlier_derived_debug() {
+@@ -780,6 +780,7 @@ fn the_inputs_encoding_is_the_earlier_derived_debug() {
                  .replace(", input_attachments: {}", "")
                  .replace(", kept_colors: {}", "")
                  .replace(", fetch_blends: {}", "")
@@ -898,10 +873,10 @@ index f8a4619c2c1180e334f5747c912fe4d60760479c..a7ac44ad3d23428ece6a61c75465b135
      for inst in body.insts.values() {
          m.tick(1)?;
 diff --git a/crates/metal2vulkan/src/pipeline/lower_inputs.rs b/crates/metal2vulkan/src/pipeline/lower_inputs.rs
-index 3e3d2895789f4e9c5b24d9d627eeb1c210ab1092..bdd3afc451400a79fde010368ac40929e2fe15a9 100644
+index f3bef9d6f9114fbdf96cc2cc297cd0db3a4e05bc..7efac6df9b95ed5ffc32dd943acb815b0a2393b6 100644
 --- a/crates/metal2vulkan/src/pipeline/lower_inputs.rs
 +++ b/crates/metal2vulkan/src/pipeline/lower_inputs.rs
-@@ -842,6 +842,12 @@ pub struct LoweringInputs {
+@@ -841,6 +841,12 @@ pub struct LoweringInputs {
      /// for any other function.
      #[cfg_attr(feature = "serde", serde(default))]
      pub fetch_blends: BTreeSet<u32>,
@@ -915,7 +890,7 @@ index 3e3d2895789f4e9c5b24d9d627eeb1c210ab1092..bdd3afc451400a79fde010368ac40929
      /// (`SPV_EXT_shader_tile_image`): each a `TileImageEXT` variable at `Location(c)` that a
      /// coherent `OpColorAttachmentReadEXT` reads, where without it each is an input attachment.
 diff --git a/crates/metal2vulkan/src/pipeline/mod.rs b/crates/metal2vulkan/src/pipeline/mod.rs
-index 3abee75b1aa7d9ee01e900a8a7d42466831b9c5e..091688646dad052827d33b660b484355372c865b 100644
+index 2af1c0694aff5f053ae2f04b8e9b204070f73f34..af8d99a173bf8ca2a3655c033d03e657f533d419 100644
 --- a/crates/metal2vulkan/src/pipeline/mod.rs
 +++ b/crates/metal2vulkan/src/pipeline/mod.rs
 @@ -85,6 +85,7 @@ pub(crate) mod compile;

@@ -3,7 +3,7 @@ bundle-call-no-index-undecided-that-only-lacking-boo.patch
 bundle-answer-the-encoder-selectors-visionOS-sends-a.patch
 bundle-make-linear-textures-at-Apple-s-16-bytes-on-a.patch
 bundle-let-a-pipeline-create-take-the-whole-control-.patch
-bundle-reflect-a-pointer-to-a-struct-its-module-only.patch
+bundle-list-the-functions-whose-reflection-failed.patch
 bundle-log-a-refused-reflection-for-each-function-no.patch
 graphics-answer-the-address-any-buffer-s-or-heap-s-m.patch
 bundle-a-gpuAddress-is-where-the-host-made-the-memor.patch
@@ -38,7 +38,6 @@ Leave-out-the-depth-nobody-reads.patch
 Clear-visionOS-s-empty-layer-at-one-sample.patch
 A-surface-its-program-lets-the-system-take-can-be-pu.patch
 A-straight-copy-out-may-take-four-pieces.patch
-A-begin-never-waits-for-room-in-the-caches-own-queue.patch
 Hold-no-command-buffer-for-the-driver-s-compile-of-a.patch
 Run-two-finishes-at-once-at-the-most-where-a-head-is.patch
 Ask-the-runtime-for-unretired-command-buffers-at-eac.patch

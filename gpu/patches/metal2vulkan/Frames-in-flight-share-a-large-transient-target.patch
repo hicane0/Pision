@@ -31,15 +31,15 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  crates/metal2vulkan-runtime/src/pass.rs       |  14 ++
  .../metal2vulkan-runtime/src/tests/labels.rs  |   3 +
  .../src/tests/memoryless.rs                   | 222 +++++++++++++++++-
- crates/metal2vulkan-runtime/src/texture.rs    |  46 +++-
+ crates/metal2vulkan-runtime/src/texture.rs    |  48 +++-
  crates/metal2vulkan-runtime/src/transient.rs  | 180 ++++++++++++--
- 7 files changed, 440 insertions(+), 34 deletions(-)
+ 7 files changed, 441 insertions(+), 35 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/README.md b/crates/metal2vulkan-runtime/README.md
-index e1d48bece5b8fb8eb9e4cb23093fd5d36f93f8ec..4cf8ced13cadfc8a59dbbc754ab10179edbe18a5 100644
+index 4026e88905f07f0bdc4f24f87c5b12f377f2c09e..b72c788273e7bf0db2ff74a9b5bdb786a3f07699 100644
 --- a/crates/metal2vulkan-runtime/README.md
 +++ b/crates/metal2vulkan-runtime/README.md
-@@ -3213,7 +3213,12 @@ that may reach one through a handle (`Metrics::two_plane_contents`,
+@@ -3795,7 +3795,12 @@ same colour with the larger mantissas.
    105.8 MiB, so a pass's set 3 takes only the colours its draws read in place, and a target with
    pages committed is kept, image and memory, once its work retired, for the next one of its form:
    at most 256 MiB of them, but always the newest, freed by the idle rule (`crate::transient`, test
@@ -54,23 +54,23 @@ index e1d48bece5b8fb8eb9e4cb23093fd5d36f93f8ec..4cf8ced13cadfc8a59dbbc754ab10179
    textures with other usages or views, or after a transient allocation fallback, it holds device
    memory, a Private texture's image, where Metal's on an Apple GPU holds none: Metal keeps its
 diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
-index c1ca8b17384990f8a08c03cce5c1eb9d012f04f0..1daa9d5f188a0d92855dd2bf2b6696357a7094e5 100644
+index f1e11f940fdd91784e52b857fd52705851ddfc84..3d93f7f5610855f37bd7a9dec9997036f827caf9 100644
 --- a/crates/metal2vulkan-runtime/src/device.rs
 +++ b/crates/metal2vulkan-runtime/src/device.rs
-@@ -1423,7 +1423,7 @@ impl Device {
+@@ -1599,7 +1599,7 @@ impl Device {
              coherence,
              device_local,
              lazily_allocated,
 -            transients: crate::transient::Targets::default(),
 +            transients: crate::transient::Targets::new(),
              unified_memory,
-             adreno_two_subpasses,
              rebinds_arrays,
+             adreno_drain_compute_bda,
 diff --git a/crates/metal2vulkan-runtime/src/pass.rs b/crates/metal2vulkan-runtime/src/pass.rs
-index 2e565d5c81a0ea3fdfffe23109622bd8911e6a87..ae035d838ed41cd412ab5914857885aabc02d1c7 100644
+index d45be86e63665f014f548ae8a73bf9055d911d36..d4a87453d86d7d43c851d24dcbc171d05de8c811 100644
 --- a/crates/metal2vulkan-runtime/src/pass.rs
 +++ b/crates/metal2vulkan-runtime/src/pass.rs
-@@ -1660,6 +1660,20 @@ impl Pass {
+@@ -1815,6 +1815,20 @@ impl Pass {
                  break;
              }
          }
@@ -92,12 +92,12 @@ index 2e565d5c81a0ea3fdfffe23109622bd8911e6a87..ae035d838ed41cd412ab5914857885aa
          self.input_layouts(device.core().use_inputs(self.samples.as_raw()));
          Ok(())
 diff --git a/crates/metal2vulkan-runtime/src/tests/labels.rs b/crates/metal2vulkan-runtime/src/tests/labels.rs
-index 5713ede982e94aa53617aaaabe199bcd6bef4b57..2649268e28efda05a51426d551ba62f8edc84d6d 100644
+index 118c9a8bcbc9ae09ed32fad31c608f2a232b5e45..411f4e6c3f16a4de5ee2d5689bc63655d6bc46eb 100644
 --- a/crates/metal2vulkan-runtime/src/tests/labels.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
-@@ -806,11 +806,14 @@ labels! {
-     MemorylessMsaaResolve = "memoryless_msaa_resolve",
-     MemorylessRefusals = "memoryless_refusals",
+@@ -979,11 +979,14 @@ labels! {
+     MemorylessResolveResume = "memoryless_resolve_resume",
+     MemorylessResolveStores = "memoryless_resolve_stores",
      MemorylessLayers = "memoryless_layers",
 +    MemorylessShared = "memoryless_shared",
 +    MemorylessSharedWithoutLoop = "memoryless_shared_without_loop",
@@ -111,10 +111,10 @@ index 5713ede982e94aa53617aaaabe199bcd6bef4b57..2649268e28efda05a51426d551ba62f8
      MeshCosts = "mesh_costs",
      MeshDepthRange = "mesh_depth_range",
 diff --git a/crates/metal2vulkan-runtime/src/tests/memoryless.rs b/crates/metal2vulkan-runtime/src/tests/memoryless.rs
-index ca1147f451a558cc274ac1902f8e1d103fad6ee3..ab78ac6daeabf252d1d73881b394907784b67f25 100644
+index 0d0a82ec16123a6d6c0348ab3f3d05fbdcc982ec..517bcf0250cb7ae07845bf347f7fe4e9087bcf27 100644
 --- a/crates/metal2vulkan-runtime/src/tests/memoryless.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/memoryless.rs
-@@ -413,14 +413,15 @@ mod on_device {
+@@ -415,14 +415,15 @@ mod on_device {
      /// texture holds stays within the bound, and goes once a call asks for idle memory.
      #[test]
      fn every_device_keeps_a_lazily_allocated_target_for_the_next_frame() {
@@ -132,7 +132,7 @@ index ca1147f451a558cc274ac1902f8e1d103fad6ee3..ab78ac6daeabf252d1d73881b3949077
          };
          use std::sync::atomic::Ordering;
          use std::time::{Duration, Instant};
-@@ -429,7 +430,7 @@ mod on_device {
+@@ -431,7 +432,7 @@ mod on_device {
          };
          let mut pd = descriptor(&library, "colored_fragment", PixelFormat::RGBA8Unorm);
          pd.raster_sample_count = 4;
@@ -141,7 +141,7 @@ index ca1147f451a558cc274ac1902f8e1d103fad6ee3..ab78ac6daeabf252d1d73881b3949077
              let core = device.core();
              (core.simulate_lazily_allocated).store(true, Ordering::Relaxed);
              // Ordinary memory stands in for the lazily allocated kind, all of it committed.
-@@ -530,11 +531,224 @@ mod on_device {
+@@ -532,11 +533,224 @@ mod on_device {
                  "{name}: the ask is answered"
              );
              assert_eq!(core.transients.counts().0, 0, "{name}: targets left idle");
@@ -368,18 +368,20 @@ index ca1147f451a558cc274ac1902f8e1d103fad6ee3..ab78ac6daeabf252d1d73881b3949077
  
      /// A pass over `Memoryless` samples of an eye's size, its colour resolved and its depth and
 diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
-index 3dfc4d2a68f593f33cbc2baed2526d5083578cfd..18bbdbc677bb46f678d5dc54a43b8b29c4872f29 100644
+index b699d0ca4fb648ae89b5a15d92696a28c5cc8b9c..aaeb2d418d0c0a6f265ee7fe03fe265dfc3f890f 100644
 --- a/crates/metal2vulkan-runtime/src/texture.rs
 +++ b/crates/metal2vulkan-runtime/src/texture.rs
-@@ -1556,6 +1556,7 @@ impl Image {
+@@ -1772,7 +1772,8 @@ impl Image {
          if self.surface() || self.homed.swap(true, Ordering::Relaxed) {
              return None;
          }
+-        // A drawable's image moves home at each acquire: from its present layout after a present.
 +        self.core.transients.moved(self.image);
-         // A drawable's image moves home at each acquire: from the present layout after a present.
++        // A drawable's image moves home at each acquire: from the present layout after a present.
          // The consumer waited for the acquire's fence, so the presentation engine's reads are
          // done and nothing earlier needs waiting for.
-@@ -3136,7 +3137,10 @@ impl Device {
+         let first = match self.drawable.as_ref() {
+@@ -3548,7 +3549,10 @@ impl Device {
              let end = planed_end.unwrap_or(bytes).max(bytes);
              Placement::new(heap, at, at.saturating_add(end), Some(moved))
          });
@@ -391,7 +393,7 @@ index 3dfc4d2a68f593f33cbc2baed2526d5083578cfd..18bbdbc677bb46f678d5dc54a43b8b29
          if let Some(plane) = plane.as_ref().filter(|_| unmoved) {
              plane.homed.store(true, Ordering::Relaxed);
          }
-@@ -7143,11 +7147,12 @@ impl Made {
+@@ -7736,11 +7740,12 @@ impl Made {
          // one (`crate::transient`).
          let form =
              matches!(bind, Bind::Transient).then(|| TargetForm::of(&info, plan.listed_formats()));
@@ -409,7 +411,7 @@ index 3dfc4d2a68f593f33cbc2baed2526d5083578cfd..18bbdbc677bb46f678d5dc54a43b8b29
              (self.image, self.backing) = (Some(image), Some(backing));
              // SAFETY: the image is bound, of the plan's format, and has `info`'s usage.
              let (sampled, storage) = unsafe { self.views(core, image, shape, plan, info.usage) }?;
-@@ -7292,7 +7297,7 @@ impl Made {
+@@ -7886,7 +7891,7 @@ impl Made {
                  .rise_by(Gauge::TextureOwnBytes, requirements.size);
              // A transient target may stay for the next one of its form (`crate::transient`).
              if let Some(form) = form {
@@ -418,7 +420,7 @@ index 3dfc4d2a68f593f33cbc2baed2526d5083578cfd..18bbdbc677bb46f678d5dc54a43b8b29
              }
              (Backing::Own(memory, requirements.size, spilled), memory, 0)
          };
-@@ -7371,7 +7376,10 @@ impl Made {
+@@ -7965,7 +7970,10 @@ impl Made {
                  device.destroy_image_view(view, None);
              }
              if let Some(image) = self.image {
@@ -430,7 +432,7 @@ index 3dfc4d2a68f593f33cbc2baed2526d5083578cfd..18bbdbc677bb46f678d5dc54a43b8b29
                  device.destroy_image(image, None);
              }
              match self.backing {
-@@ -12609,6 +12617,28 @@ impl Texture {
+@@ -13639,6 +13647,28 @@ impl Texture {
          Ok(fallback)
      }
  

@@ -24,8 +24,7 @@ Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
  crates/metal2vulkan/src/lower/stage_io/mod.rs |   3 +-
  .../metal2vulkan/src/lower/stage_io/plan.rs   |  83 +++++++++++-
  docs/API.md                                   |   4 +-
- scripts/regen-air-fixtures/README.md          |   3 +-
- 11 files changed, 459 insertions(+), 9 deletions(-)
+ 10 files changed, 457 insertions(+), 8 deletions(-)
  create mode 100644 crates/metal2vulkan-validation/fixtures/public/bary_guard/TOOLCHAIN
  create mode 100644 crates/metal2vulkan-validation/fixtures/public/bary_guard/bary_guard.air.ll
  create mode 100644 crates/metal2vulkan-validation/fixtures/public/bary_guard/bary_guard.ll
@@ -136,12 +135,12 @@ index 88336c5daa6212c5a5eafa66f60c908487300020..03d96ca3f6d4bacef06f201220a5e0e4
 +    }
  }
 diff --git a/crates/metal2vulkan-runtime/src/tests/labels.rs b/crates/metal2vulkan-runtime/src/tests/labels.rs
-index 557528eb575160afa122019f8ac4e3b378aae70f..f5e66de9625a7d2260cca25518211b1de7bf8a92 100644
+index 3ad7e9258a4ee4de1c6d32e143fa381c2f653df6..87c624270ddc6ff0bd28f30134d101cb08da2f4c 100644
 --- a/crates/metal2vulkan-runtime/src/tests/labels.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
-@@ -387,6 +387,7 @@ labels! {
-     DeepThreadgroupsLiteralSizes = "deep_threadgroups_literal_sizes",
+@@ -444,6 +444,7 @@ labels! {
      DefaultSamplePositions = "default_sample_positions",
+     DepthPlanePairs = "depth_plane_pairs",
      DepthClears = "depth_clears",
 +    BarycentricQuestions = "barycentric_questions",
      DepthPlanes = "depth_planes",
@@ -456,20 +455,20 @@ index 0000000000000000000000000000000000000000..b9f86585020b8159b17dabc9fa9cf0ed
 +    return all(weights < float3(-1.0, 0.5, -1.0)) ? float4(0.0) : bg_color;
 +}
 diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
-index 109d7754f72b0df8abe5eb4eee6abfde921c7bf7..8b4b75d1c68c41b5fdb65688d24085ac4859c13e 100644
+index 4c132cc50820bf43b2e180d834de55bc88252932..98ded373b2d08a5e10deb59cfb966e1e3b554864 100644
 --- a/crates/metal2vulkan/src/cache/mod.rs
 +++ b/crates/metal2vulkan/src/cache/mod.rs
 @@ -60,7 +60,7 @@ mod tests;
  /// unchanged version, and its bless records the version. Independent of the crate's version and of
  /// [`ARTIFACT_FORMAT_VERSION`]. The commit that bumps it says what changed; this comment keeps no
  /// history.
--pub const SEMANTICS_VERSION: u32 = 2518;
-+pub const SEMANTICS_VERSION: u32 = 2519;
+-pub const SEMANTICS_VERSION: u32 = 2541;
++pub const SEMANTICS_VERSION: u32 = 2542;
  
  /// The byte-layout version of encoded artifacts (`CompiledFunction::to_bytes` and the
  /// [`PipelineArtifact`] encodings). Every encoded artifact carries it, and a decode under another
 diff --git a/crates/metal2vulkan/src/lower/stage_io/mod.rs b/crates/metal2vulkan/src/lower/stage_io/mod.rs
-index 68b6feba7207c4f77a22ea53b668c5f217eeac8f..559734b60d805178415bf6e8e8c321c2f4729cdc 100644
+index a07a672f45ed7a3c4b5e61cc1a09cb39fd3ad9f5..7a467bfcf7a536a42e5d3827bf101c772e0080c4 100644
 --- a/crates/metal2vulkan/src/lower/stage_io/mod.rs
 +++ b/crates/metal2vulkan/src/lower/stage_io/mod.rs
 @@ -23,7 +23,8 @@
@@ -481,9 +480,9 @@ index 68b6feba7207c4f77a22ea53b668c5f217eeac8f..559734b60d805178415bf6e8e8c321c2
 +//!   less, which weights that add up to 1 never are: it then reads zeros.
  //! - On a device that enables neither of `PrimitiveId`'s capabilities (`geometryShader`,
  //!   `tessellationShader`), `[[primitive_id]]` reads a flat `uint` varying (`IoRole::PrimitiveId`)
- //!   that the pipeline's vertex function, compiled under `LoweringInputs::primitive_id_varying`,
+ //!   that no plain vertex function writes, so a pipeline of the two is refused
 diff --git a/crates/metal2vulkan/src/lower/stage_io/plan.rs b/crates/metal2vulkan/src/lower/stage_io/plan.rs
-index f393f508af56b2ec927a952d89ae46c6414a09fd..9e4a38e546767f63917b2e5cf6b55c6e288d16a9 100644
+index e6efc4c18675000796f34e817f987073784b3a8d..61987030aea4551e50d2ea42fdd40c85d098b222 100644
 --- a/crates/metal2vulkan/src/lower/stage_io/plan.rs
 +++ b/crates/metal2vulkan/src/lower/stage_io/plan.rs
 @@ -7,8 +7,10 @@ use crate::air::abi::{
@@ -498,10 +497,10 @@ index f393f508af56b2ec927a952d89ae46c6414a09fd..9e4a38e546767f63917b2e5cf6b55c6e
 +};
  use crate::device::requirements::{VkExtension, VkFeature, VkLimit, VkProperty};
  use crate::error::{
-     Attachment, Capability, Error, Feature, ImageblockCause, StageIoCause, TessellationCause,
-@@ -930,8 +932,20 @@ pub fn param(cx: &mut SelectCx<'_>, b: &ParamBinding) -> Result<(), Error> {
+     Attachment, Capability, Error, Feature, ImageblockCause, LowerFamily, StageIoCause,
+@@ -908,8 +910,20 @@ pub fn param(cx: &mut SelectCx<'_>, b: &ParamBinding) -> Result<(), Error> {
          {
-             return draw_base(cx, b, ty, DrawBase::Instance);
+             return zero_index(cx, b, ty, StageBuiltin::ViewportIndex);
          }
 -        // Without `fragmentShaderBarycentric` the weights have no form: the device's builtin is
 -        // the one way to read them.
@@ -522,8 +521,8 @@ index f393f508af56b2ec927a952d89ae46c6414a09fd..9e4a38e546767f63917b2e5cf6b55c6e
          (ParamRole::Builtin(Builtin::BarycentricCoord(_)), Stage::Fragment)
              if !frag.barycentric =>
          {
-@@ -1587,6 +1601,67 @@ pub(super) fn layer(cx: &mut SelectCx<'_>) -> Option<usize> {
-     }))
+@@ -1537,6 +1551,67 @@ fn declarable(cx: &SelectCx<'_>, b: crate::spv::BuiltIn) -> bool {
+         .any(|(_, f)| enabled.contains(f))
  }
  
 +/// Whether the body reads the three barycentric weights `param` only as `all(weights < bound)`,
@@ -591,10 +590,10 @@ index f393f508af56b2ec927a952d89ae46c6414a09fd..9e4a38e546767f63917b2e5cf6b55c6e
  /// (`Source::Absent`) on a profile that cannot declare it, listing it among
  /// `StageIo::zero_indices`.
 diff --git a/docs/API.md b/docs/API.md
-index 260f5e9cfffc1f0d9d2767acc53eb605cbf65618..765f7d0b19e014e5d3238f3871e7ba3708ae4340 100644
+index ab2d0b9830667c90fb861aa0605c355cb9c62770..32ab63912dda0ef08f0f04f9be5448251e101cad 100644
 --- a/docs/API.md
 +++ b/docs/API.md
-@@ -1248,7 +1248,9 @@ Where Metal's rules differ from Vulkan's, the pipeline gives Metal's answer:
+@@ -1385,7 +1385,9 @@ Where Metal's rules differ from Vulkan's, the pipeline gives Metal's answer:
    Vulkan's first-vertex order and Metal's for every primitive type. A `float3` read takes the
    first two weights and computes the third as `1 - (x + y)` in `float`, as Metal does, not the
    device's own third lane. On a device without `fragmentShaderBarycentric` the function is
@@ -604,18 +603,4 @@ index 260f5e9cfffc1f0d9d2767acc53eb605cbf65618..765f7d0b19e014e5d3238f3871e7ba37
 +  zeros.
  - A vertex function stores `Layer` or `ViewportIndex` as it writes the index, on a device with
    `shaderOutputLayer` or `shaderOutputViewportIndex`; on a device without the output it is
-   refused needing it, as `Unsupported(LayeredRendering)`, or as
-diff --git a/scripts/regen-air-fixtures/README.md b/scripts/regen-air-fixtures/README.md
-index edd455feb3edca6005d10cf2638bb7bf7a5c06c9..ba4e76c139b015e2bcf71b789f863f3cb0648676 100644
---- a/scripts/regen-air-fixtures/README.md
-+++ b/scripts/regen-air-fixtures/README.md
-@@ -11,7 +11,8 @@ function that blends beside a mask it reads and clears, `constant_views/` the
- constant-space reads that decide a kernel's uniform views, `rows/` the textures that may be rows
- of their buffers and the uses that keep a texture its image, `tile_pass/` the tile functions a
- render pass dispatches between its draws, `function_tables/` the draw that calls through each
--stage's visible function table, and `debug_info/` one source compiled
-+stage's visible function table, `bary_guard/` the questions a fragment function asks about its
-+barycentric weights, and `debug_info/` one source compiled
- with and without full debug info, which the translator's fixture sweeps do not read.
- 
- | Output | Produced by | Committed |
+   refused needing it, as `Unsupported(LayeredRendering)`. Metal
