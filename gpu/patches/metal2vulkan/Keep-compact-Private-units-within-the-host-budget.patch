@@ -1,0 +1,257 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Cane <13256051+hicane0@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 03:43:43 +0800
+Subject: [PATCH] Keep compact Private units within the host budget
+
+The 64 MiB unit packs large HDR targets on the default profile.
+A host with a tight limit places those images separately. Giving
+every sparse texture block and the reserve 64 MiB there wastes
+the rest. Use the original 16 MiB units throughout that pool,
+including placement, reserve, reuse and replay validation.
+
+Upstream-Status: Pending
+Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
+---
+ crates/metal2vulkan-runtime/src/memory.rs | 60 +++++++++++++++++------
+ crates/metal2vulkan-runtime/src/places.rs | 10 ++--
+ 2 files changed, 52 insertions(+), 18 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/src/memory.rs b/crates/metal2vulkan-runtime/src/memory.rs
+index d9d280924eeeaae129afa62797179b74a80a5a0c..78bf65565d923dcc9b94882f558eee0d8cec91b0 100644
+--- a/crates/metal2vulkan-runtime/src/memory.rs
++++ b/crates/metal2vulkan-runtime/src/memory.rs
+@@ -67,8 +67,8 @@ pub(crate) const ALONE_LEN: u64 = 4 << 20;
+ /// Whether a take of `len` bytes, with `texture` for a compact texture block, gets its own
+ /// length: past the class unit any, and a compact texture block from [`ALONE_LEN`] but for
+ /// one of the unit's own length, which fills a unit.
+-pub(crate) const fn alone(class: MemoryClass, len: u64, texture: bool) -> bool {
+-    len > class.block_len() || (texture && len >= ALONE_LEN && len < class.block_len())
++pub(crate) const fn alone(unit: u64, len: u64, texture: bool) -> bool {
++    len > unit || (texture && len >= ALONE_LEN && len < unit)
+ }
+ 
+ /// A block's length, and its first byte's offset in its allocation, are multiples of this, or of
+@@ -393,7 +393,7 @@ pub enum MemoryClass {
+ impl MemoryClass {
+     const ALL: [MemoryClass; 2] = [MemoryClass::Private, MemoryClass::Shared];
+ 
+-    /// No Metal counterpart: the length of the allocations the device makes for the class ahead
++    /// No Metal counterpart: the default length of the allocations the device makes for the class ahead
+     /// of need: 64 MiB for `Private`, 16 MiB for `Shared`.
+     ///
+     /// A [`Device::take_block`](crate::Device::take_block) is a range of one of the class's
+@@ -409,6 +409,12 @@ impl MemoryClass {
+         }
+     }
+ 
++    /// The compact pool already places large textures separately. Its small
++    /// blocks and free reserve need only the original 16 MiB unit.
++    pub(crate) const fn unit_len(self, compact: bool) -> u64 {
++        if compact { ALLOCATION_LEN } else { self.block_len() }
++    }
++
+     /// The gauge of the bytes of the class's live allocations.
+     fn allocation_gauge(self) -> Gauge {
+         match self {
+@@ -1130,6 +1136,8 @@ struct Opaque {
+ /// One `VkDeviceMemory` of a class, the `VkBuffer` that spans it, and the ranges of it no block
+ /// holds.
+ struct Allocation {
++    /// Unit size chosen at device creation, including for replayed allocations.
++    unit_len: u64,
+     id: AllocationId,
+     class: MemoryClass,
+     memory: vk::DeviceMemory,
+@@ -1182,11 +1190,11 @@ struct Allocation {
+ }
+ 
+ impl Allocation {
+-    /// Whether it is a unit allocation, of its class's [`MemoryClass::block_len`], which any take
++    /// Whether it is a unit allocation, of the pool's chosen unit size, which any take
+     /// that fits shares, where a long one, made for a take longer than the unit, serves only a
+     /// take of its own length.
+     fn unit(&self) -> bool {
+-        self.len == self.class.block_len()
++        self.len == self.unit_len
+     }
+ 
+     /// Whether a take of `len` bytes may land in it: a unit allocation for any take that is not
+@@ -2686,7 +2694,7 @@ impl Pool {
+             if texture
+                 && !state.unmapped
+                 && state.shares[index].idle >= len
+-                && (!alone(class, len, self.compact && texture) || state.wakes != wakes)
++                && (!alone(class.unit_len(self.compact), len, self.compact && texture) || state.wakes != wakes)
+             {
+                 fit = state.fit(class, len, align, (texture, self.compact), need_dmabuf);
+             }
+@@ -2759,7 +2767,7 @@ impl Pool {
+         started: u64,
+         need_dmabuf: bool,
+     ) -> Result<Option<Memory>, Error> {
+-        if alone(class, len, self.compact && matches!(site, Site::TextureBlock)) || on_maker() {
++        if alone(class.unit_len(self.compact), len, self.compact && matches!(site, Site::TextureBlock)) || on_maker() {
+             return Ok(None);
+         }
+         let texture = matches!(site, Site::TextureBlock);
+@@ -2839,11 +2847,12 @@ impl Pool {
+     #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
+     pub(crate) fn stock_for_test(&self, class: MemoryClass, count: u64) {
+         use ash::vk::Handle;
+-        let unit = class.block_len();
++        let unit = class.unit_len(self.compact);
+         let mut state = self.lock();
+         for _ in 0..count {
+             let id = allocation_number(&mut state);
+             state.push(Allocation {
++                unit_len: unit,
+                 id,
+                 class,
+                 memory: vk::DeviceMemory::from_raw(id.0),
+@@ -2886,7 +2895,9 @@ impl Pool {
+         site: Site,
+     ) -> Result<Memory, Error> {
+         let started = make.started;
+-        let length = if alone(class, len, self.compact && matches!(site, Site::TextureBlock)) { len } else { class.block_len() };
++        let unit = class.unit_len(self.compact);
++        let texture = self.compact && matches!(site, Site::TextureBlock);
++        let length = if alone(unit, len, texture) { len } else { unit };
+         let mut allocation =
+             make_allocation(core, class, length, Some(site), make.allocation, None)?;
+         let made = crate::host_time();
+@@ -3250,7 +3261,7 @@ impl Pool {
+         let index = class.index();
+         // The blocks the pool makes: some bytes at a multiple of the granule, inside a unit
+         // allocation, or the whole of a long one ([`own`](Self::own)).
+-        let unit = class.block_len();
++        let unit = class.unit_len(self.compact);
+         let inside = match alloc_len > unit {
+             true => offset == 0 && len == alloc_len,
+             false => {
+@@ -3592,7 +3603,7 @@ impl State {
+         }
+     }
+ 
+-    /// Whether the class holds enough wholly free unit allocations of `class.block_len()` (not
++    /// Whether the class holds enough wholly free unit allocations (not
+     /// retiring, with no live blocks) to meet [`Self::reserve_units`]. The block-maker thread
+     /// replenishes while this is false (except when quiet, replaying, or servicing a
+     /// [`Pass::Short`] memory-pressure reclaim), and [`aging`](Self::aging) preserves those reserve
+@@ -3657,7 +3668,7 @@ impl State {
+         let index = class.index();
+         let (allocation, base) = (self.allocations[index].iter_mut())
+             .filter(|allocation| {
+-                allocation.serves(len, alone(class, len, texture && compact))
++                allocation.serves(len, alone(class.unit_len(compact), len, texture && compact))
+                     && (!need_dmabuf || {
+                         #[cfg(unix)]
+                         {
+@@ -3815,7 +3826,7 @@ impl State {
+         }
+         let idle = (self.allocations[class.index()].iter())
+             .filter(|allocation| allocation.live == 0 && !allocation.retiring && allocation.unit());
+-        if idle.clone().count() as u64 * class.block_len() <= bound {
++        if idle.clone().map(|a| a.len).sum::<u64>() <= bound {
+             return None;
+         }
+         idle.rev().skip(self.reserve_units(class))
+@@ -3947,7 +3958,7 @@ pub(crate) fn buffer_alignment(device: &ash::Device) -> u64 {
+ fn ahead(core: &Core, class: MemoryClass) -> Result<Allocation, Option<u64>> {
+     let started = crate::host_time();
+     let id = allocation_number(&mut core.pool.lock());
+-    let mut allocation = match make_allocation(core, class, class.block_len(), None, id, None) {
++    let mut allocation = match make_allocation(core, class, class.unit_len(core.pool.compact), None, id, None) {
+         Ok(allocation) => allocation,
+         Err(Error::Limit(Limit::HostMemory { held, .. })) => return Err(Some(held)),
+         Err(_) => return Err(None),
+@@ -4979,6 +4990,7 @@ fn make_allocation(
+         }
+     };
+     let mut allocation = Allocation {
++        unit_len: class.unit_len(core.pool.compact),
+         id,
+         class,
+         memory,
+@@ -6095,6 +6107,7 @@ mod dmabuf_fit_tests {
+ 
+     fn dummy_alloc(id: u64, exported_dmabuf: bool, dmabuf: Option<Arc<OwnedFd>>) -> Allocation {
+         Allocation {
++            unit_len: ALLOCATION_LEN,
+             id: AllocationId(id),
+             class: MemoryClass::Shared,
+             memory: vk::DeviceMemory::from_raw(id),
+@@ -6153,6 +6166,24 @@ mod dmabuf_fit_tests {
+         assert!(carve.exported_dmabuf);
+     }
+ 
++    #[test]
++    fn a_tight_pool_can_pack_private_blocks_in_a_shared_sized_unit() {
++        let pool = Pool::new(None, Counters::new(), GRANULE, GRANULE, 64 << 20);
++        let mut state = pool.lock();
++        let mut unit = dummy_alloc(1, false, None);
++        unit.class = MemoryClass::Private;
++        unit.unit_len = unit.class.unit_len(pool.compact);
++        assert!(alone(unit.unit_len, 20 << 20, false));
++        assert!(alone(unit.unit_len, ALONE_LEN, true));
++        assert!(!alone(unit.unit_len, unit.unit_len, true));
++        assert!(unit.unit());
++        state.push(unit);
++        for _ in 0..2 {
++            assert!(state.fit(MemoryClass::Private, ALLOCATION_LEN / 2, GRANULE,
++                              (false, pool.compact), false).is_some());
++        }
++    }
++
+     #[test]
+     fn private_unit_is_64_mib_and_fits_3x_hdr_render_targets() {
+         assert_eq!(MemoryClass::Shared.block_len(), 16 << 20);
+@@ -6172,6 +6203,7 @@ mod dmabuf_fit_tests {
+                 0
+             };
+             Allocation {
++                unit_len: PRIVATE_ALLOCATION_LEN,
+                 id: AllocationId(n),
+                 class: MemoryClass::Private,
+                 memory: vk::DeviceMemory::from_raw(n),
+diff --git a/crates/metal2vulkan-runtime/src/places.rs b/crates/metal2vulkan-runtime/src/places.rs
+index 51b2cd5b649541cbed327ff5fba25e62c2f60a1b..ed522717f2f17da2ae65e8b3441c496b31b6a819 100644
+--- a/crates/metal2vulkan-runtime/src/places.rs
++++ b/crates/metal2vulkan-runtime/src/places.rs
+@@ -27,7 +27,9 @@ use crate::memory::{alone, BlockId, Memory, MemoryClass, GRANULE, SPARSE};
+ use std::sync::Mutex;
+ 
+ /// The length of the blocks a set takes for places no longer than it.
+-const BLOCK_LEN: u64 = MemoryClass::Private.block_len();
++fn block_len(core: &Core) -> u64 {
++    MemoryClass::Private.unit_len(core.pool.compact)
++}
+ 
+ /// One set of blocks.
+ pub(crate) struct Places {
+@@ -103,7 +105,7 @@ fn place_in(
+ ) -> Option<(Place, Memory)> {
+     if apart(core, len) { return None; }
+     (blocks.iter_mut())
+-        .filter(|block| block.memory.len == BLOCK_LEN)
++        .filter(|block| block.memory.len == block_len(core))
+         .find_map(|block| block.take(core, len, align))
+ }
+ 
+@@ -121,7 +123,7 @@ fn count_unit(core: &Core, len: u64, taken: bool) {
+ /// Whether a place of `len` bytes takes a block of its own, as long as itself: whether its bytes,
+ /// rounded up as the pool rounds a take, are a texture block that is [`alone`].
+ fn apart(core: &Core, len: u64) -> bool {
+-    alone(MemoryClass::Private, len.next_multiple_of(GRANULE), core.pool.compact)
++    alone(block_len(core), len.next_multiple_of(GRANULE), core.pool.compact)
+ }
+ 
+ /// A resource's place: `len` bytes at `offset` in a block of a set.
+@@ -165,7 +167,7 @@ impl Places {
+         if let Some(placed) = place_in(&mut lock(&self.blocks), core, len, align) {
+             return Ok(placed);
+         }
+-        let taken = core.take_memory(MemoryClass::Private, if apart(core, len) { len } else { BLOCK_LEN }, Site::TextureBlock);
++        let taken = core.take_memory(MemoryClass::Private, if apart(core, len) { len } else { block_len(core) }, Site::TextureBlock);
+         let memory = match taken {
+             Ok(memory) => memory,
+             // Its spill, which would hold no place, refused by the consumer's host-memory

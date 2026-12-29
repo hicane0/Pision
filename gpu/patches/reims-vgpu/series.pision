@@ -42,3 +42,4 @@ Hold-no-command-buffer-for-the-driver-s-compile-of-a.patch
 Run-two-finishes-at-once-at-the-most-where-a-head-is.patch
 Ask-the-runtime-for-unretired-command-buffers-at-eac.patch
 Tell-the-pass-which-colours-its-tiles-will-copy.patch
+Leave-oversized-uploads-out-of-Shared-pool-headroom.patch
