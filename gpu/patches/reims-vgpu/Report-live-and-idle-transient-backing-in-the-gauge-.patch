@@ -1,18 +1,16 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Cane <13256051+hicane0@users.noreply.github.com>
-Date: Wed, 30 Dec 2026 03:47:57 +0800
-Subject: [PATCH] Account for large uploads and sparse blocks in the gauge log
+Date: Wed, 30 Dec 2026 04:47:24 +0800
+Subject: [PATCH] Report live and idle transient backing in the gauge log
 
-Distinguish space kept for reuse from live bytes and lazy
-attachments without adding driver queries.
+Separate backed images still in use from the idle cache. Keep the allocation breakdown for comparing pool slack.
 
 Upstream-Status: Pending
 Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
 ---
  crates/reims-vgpu-vulkan/src/rt_platform/device.rs    |  6 ++++++
  crates/reims-vgpu-vulkan/src/rt_platform/gauge_log.rs | 11 ++++++++++-
- crates/reims-vgpu/src/pool/takes.rs                   |  8 ++++++++
- 3 files changed, 24 insertions(+), 1 deletion(-)
+ 2 files changed, 16 insertions(+), 1 deletion(-)
 
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
 index b501b328728f6efacf37ea95f6a468bf90d468bb..1f18e6a8ba16b212b6b997a2704e85af5f6fa1c6 100644
@@ -67,29 +65,3 @@ index b6ab9bb41e2ca369be8716209d9be1dfb197a982..2a0741a8ddab0851f41468d7343580c8
                          shared_idle_bytes 0, shared_reserve_bytes 0, shared_placed_bytes 65536, \
                          shared_buffer_bytes 65536, shared_long_reused_bytes 0, \
                          texture_own_bytes 2097152, spilled_bytes 0, managed_spilled_bytes 0, \
-diff --git a/crates/reims-vgpu/src/pool/takes.rs b/crates/reims-vgpu/src/pool/takes.rs
-index a001625125667385e4816f6b941b7453bf2bbf54..37749eec02c8ce97abc088e782c2a142be21d8bf 100644
---- a/crates/reims-vgpu/src/pool/takes.rs
-+++ b/crates/reims-vgpu/src/pool/takes.rs
-@@ -806,6 +806,10 @@ impl State {
-             return;
-         };
-         p.carves = p.carves.saturating_sub(1);
-+        if p.block.len > super::HEADROOM {
-+            log::debug!(target: "reims_vgpu::rt_gauges",
-+                "rt large piece: bytes {}, after return {} carves", p.block.len, p.carves);
-+        }
-         p.zero_pending = true;
-         if p.carves == 0 {
-             self.empty_piece(start, now);
-@@ -910,6 +914,10 @@ impl State {
-         );
-         let p = self.pieces.get_mut(&start)?;
-         p.carves = p.carves.saturating_add(1);
-+        if p.block.len > super::HEADROOM {
-+            log::debug!(target: "reims_vgpu::rt_gauges",
-+                "rt large piece: bytes {}, after take of {len} bytes {} carves", p.block.len, p.carves);
-+        }
-         if p.carves == 1 {
-             self.use_piece(start);
-         }
