@@ -42,13 +42,19 @@ bool thread_ending() { return false; }
 char g_exe_path[1024] = "gpulocktest";
 uint32_t g_log_mask = 0;
 std::atomic<int> gone_lines{0};
+std::mutex wait_lines_lock;
+std::vector<std::string> wait_lines;  // kernel/vision_gpu_waits.inc
 void logf(const char* fmt, ...) {
   if (strstr(fmt, "the GPU's host at")) ++gone_lines;
   va_list ap;
   va_start(ap, fmt);
-  vfprintf(stderr, fmt, ap);
+  char line[512];
+  vsnprintf(line, sizeof line, fmt, ap);
   va_end(ap);
-  fputc(10, stderr);
+  fprintf(stderr, "%s\n", line);
+  if (strncmp(line, "gpu wait: ", 10)) return;
+  std::lock_guard<std::mutex> hold(wait_lines_lock);
+  wait_lines.emplace_back(line);
 }
 [[noreturn]] void fatal(const char* fmt, ...) {
   va_list ap;
@@ -179,6 +185,7 @@ struct MockHost {
   // One second at the most, so that a client that never sends the second call fails the test.
   std::atomic<bool> hold_calls{false}, call_held{false}, event_set{false}, hold_ran_out{false};
   std::atomic<uint32_t> held_selector{0}, held_type{0};
+  std::atomic<int> hold_ms{1000};
   std::thread thread;
   std::vector<std::thread> workers;
 
@@ -192,7 +199,7 @@ struct MockHost {
     }
     if (rq.selector != held_selector || type != held_type) return;
     call_held = true;
-    const auto deadline = now_ms() + 1000;
+    const auto deadline = now_ms() + hold_ms;
     while (!event_set && !stop && now_ms() < deadline) usleep(200);
     if (!event_set) hold_ran_out = true;
   }
@@ -531,9 +538,83 @@ void waiting_calls(MockHost& host, const char* lane) {
   gpu::close(gpu::kBundleClient);
 }
 
+// A call that waits over a second is named while it waits and when it ends; a short one is not.
+void named_waits(MockHost& host, const char* lane, bool one_lane) {
+  struct Wait {
+    const char* name;
+    uint32_t selector;
+    size_t scalars_in, scalars_out;
+    bool on_lane;
+  };
+  const Wait calls[] = {{"Alloc (0x101 0)", 0x101, 2, 1, one_lane}, {"Features (0x3 0)", 3, 0, 3, true}};
+  check(gpu::open(gpu::kBundleClient) == 0, "open for the waits that are named");
+  std::vector<uint64_t> context(5, 0);
+  std::vector<uint8_t> no_bytes;
+  check(gpu::method(gpu::kBundleClient, 0x100, {}, "", 0, context, no_bytes) == 0, "with a context");
+  for (const Wait& w : calls) {
+    {
+      std::lock_guard<std::mutex> hold(wait_lines_lock);
+      wait_lines.clear();
+    }
+    host.held_selector = w.selector;
+    host.held_type = 0;
+    host.call_held = host.event_set = false;
+    host.hold_ms = 1400;
+    host.hold_calls = true;
+    std::thread waiter([&] {
+      const uint64_t in[2] = {};
+      std::vector<uint64_t> out(w.scalars_out);
+      std::vector<uint8_t> bytes;
+      gpu::method(gpu::kBundleClient, w.selector, {in, w.scalars_in}, "", 0, out, bytes);
+    });
+    const int64_t from = now_ms();
+    while (!host.call_held && now_ms() - from < 2000) usleep(200);
+    // One short call meanwhile: it gets through, or stands before the lane.
+    std::thread behind([] {
+      std::vector<uint64_t> none;
+      std::vector<uint8_t> bytes;
+      gpu::method(gpu::kBundleClient, 0x10b, {}, "", 16, none, bytes);
+    });
+    waiter.join();
+    behind.join();
+    host.hold_calls = false;
+    host.hold_ms = 1000;
+    std::vector<std::string> lines;
+    {
+      std::lock_guard<std::mutex> hold(wait_lines_lock);
+      lines = wait_lines;
+    }
+    int waiting = 0, ended = 0, held_up = 0;
+    bool right = true;
+    for (const std::string& line : lines) {
+      auto has = [&](const char* what) { return line.find(what) != std::string::npos; };
+      if (has("DeviceInfo")) {
+        held_up += has(" ended after ") && has(" s of it before the lane");
+        continue;
+      }
+      right &= has(w.name) && has(w.on_lane ? ", on the lane;" : ", own connection;") &&
+               has("0.13.0 had it on the lane;");
+      if (has(" waits 1.")) {
+        ++waiting;
+        right &= has(" for its answer") &&
+                 has(w.on_lane ? "answered 0, 1 wait for it now" : "answered 1, 0 wait for it now");
+      }
+      ended += has(" ended after 1.");
+    }
+    char what[160];
+    snprintf(what, sizeof what, "%s: a wait of %s is named while it lasts and when it ends", lane, w.name);
+    check(right && waiting == 1 && ended == 1, what);
+    snprintf(what, sizeof what, "%s: the call behind it is%s named", lane, w.on_lane ? "" : " not");
+    check(held_up == (w.on_lane ? 1 : 0) && lines.size() == (w.on_lane ? 3u : 2u), what);
+  }
+  gpu::close(gpu::kBundleClient);
+}
+
 }  // namespace
 
-int main() {
+int main(int argc, char**) {
+  const bool one_lane = argc > 1;  // any argument: TEMPORARY, with --gpu-one-lane's behaviour
+  if (one_lane) gpu::one_lane();
   MockHost host;
   host.region_fd = memfd_create("gpulocktest-region", MFD_CLOEXEC);
   if (host.region_fd < 0 || ftruncate(host.region_fd, 4ull << 20) != 0) return 1;
@@ -898,9 +979,11 @@ int main() {
   gpu::close(gpu::kBundleClient);
 
   waiting_calls(host, "shm RPC");
+  named_waits(host, "shm RPC", one_lane);
   host.advertise_shm_rpc.store(false, std::memory_order_release);
   host.advertise_shm_rpc_watch.store(false, std::memory_order_release);
   waiting_calls(host, "socket");
+  named_waits(host, "socket", one_lane);
   host.advertise_shm_rpc.store(true, std::memory_order_release);
   host.advertise_shm_rpc_watch.store(true, std::memory_order_release);
 

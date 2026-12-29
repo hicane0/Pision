@@ -182,6 +182,8 @@ ShmUpgrade attach_shm_rpc(int, bool, bool, gpulink::ShmRpc**, gpulink::ShmRpcWat
   return ShmUpgrade::kFallback;
 }
 void pool_watch_set_rpc_locked(gpulink::ShmRpcWatch*) {}
+// Pision, TEMPORARY: kernel/vision_gpu_waits.inc
+namespace waits { inline bool readable(int) { return true; } inline void reset() {} }
 ''' + "\n" + pool_watch_host_step + "\n" + pool_watch_drain_inflight + "\n" + pool_watch_unprotect + "\n" + pool_watch_reset + "\n" + close_pending_locked + "\n" + close_pending + "\n" + send_only + "\n" + exchange + "\n" + take_connection + "\n" + take_ordered + "\n" + before_fork + "\n" + after_fork + "\n" + reset_after_fork + r'''
 }  // namespace gpu
 }  // namespace idroid

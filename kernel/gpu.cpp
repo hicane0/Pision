@@ -945,6 +945,8 @@ bool send_only(int fd, const gpulink::Request& rq, const void* struct_in, int fl
   return n == static_cast<ssize_t>(sizeof rq + rq.struct_in_size);
 }
 
+#include "vision_gpu_waits.inc"  // Pision, TEMPORARY: names the calls that wait over a second
+
 // One request and its reply. The reply's bytes past its header land in `bytes`, a file it
 // carries in *passed. When track_pool_fd is true (caller holds no locks), the reply's recvmsg
 // and descriptor registration into g_pending_pool_fds are serialized with fork under g_lock so
@@ -1014,6 +1016,7 @@ bool exchange(int fd, const gpulink::Request& rq, const void* struct_in, gpulink
     }
     return ok;
   };
+  if (!waits::readable(fd)) return false;  // Pision, TEMPORARY
   if (track_pool_fd) {
     for (;;) {
       pollfd pfd{fd, POLLIN, 0};
@@ -1337,8 +1340,7 @@ void forget_queue_locked(uint64_t obj_id) { std::erase(g_queues, obj_id); }
 // TEMPORARY (Pision), out again before the merge into dev: --gpu-one-lane, and the calls that
 // were on the lane in iDroid 0.13.0.
 bool g_one_lane = false;
-bool on_the_one_lane(uint32_t selector, const std::string& struct_in) {
-  if (!g_one_lane) return false;
+bool once_on_the_lane(uint32_t selector, const std::string& struct_in) {
   if (selector == kRgfxSelSurfaceBlockRelease || selector == kRgfxSelSharedTextureExport ||
       selector == kRgfxSelSharedTextureImport || selector == kRgfxSelAlloc || selector == kRgfxSelFree)
     return true;
@@ -1349,6 +1351,9 @@ bool on_the_one_lane(uint32_t selector, const std::string& struct_in) {
          type == kRgfxCmdTextureFromIOSurface || type == kRgfxCmdFunctionHandleCreate ||
          type == kRgfxCmdRenderFunctionHandleCreate || type == kRgfxCmdFunctionTableCreate ||
          type == kRgfxCmdIcbWrite || type == kRgfxCmdIcbSlots || type == kRgfxCmdIcbSlotsInPages;
+}
+bool on_the_one_lane(uint32_t selector, const std::string& struct_in) {
+  return g_one_lane && once_on_the_lane(selector, struct_in);
 }
 
 // The calls whose answer can wait for the GPU, for another process or for a compile: each takes a
@@ -1466,7 +1471,7 @@ bool drain_ordered(bool require_open) {
   rq.scalars_out = 3;
   gpulink::Reply rp{};
   std::vector<uint8_t> none;
-  const bool ok = rpc ? gpulink::shm_rpc_exchange(rpc, rq, nullptr, rp, none, nullptr, thread_ending, fd)
+  const bool ok = rpc ? gpulink::shm_rpc_exchange(rpc, rq, nullptr, rp, none, nullptr, waits::stopping, fd)
                       : exchange(fd, rq, nullptr, rp, none);
   if (ok) g_ordered_dirty.store(false, std::memory_order_release);
   give_ordered(fd, rpc, generation, ok);
@@ -1681,9 +1686,11 @@ int32_t host_method(uint32_t selector, std::span<const uint64_t> in, const std::
   int recv_fd = -1;
   bool submitted = false;
   bool answered = false;
+  waits::Call wait(op, selector, struct_in, pooled, once_on_the_lane(selector, struct_in));  // Pision, TEMPORARY
 
   if (!pooled) {
     std::lock_guard<std::mutex> order(g_ordered_lock);
+    wait.has_lane();  // Pision, TEMPORARY
     bool one_way = false;
     bool have_give_target = false;
     uint32_t give_gen = 0;
@@ -1736,7 +1743,7 @@ int32_t host_method(uint32_t selector, std::span<const uint64_t> in, const std::
       return sent ? 0 : kIOReturnAborted;
     }
     answered = rpc ? gpulink::shm_rpc_exchange(rpc, rq, struct_in.data(), rp, struct_out, &submitted,
-                                               thread_ending, fd)
+                                               waits::stopping, fd)
                    : exchange(fd, rq, struct_in.data(), rp, struct_out, nullptr, &submitted);
     if (answered) g_ordered_dirty.store(false, std::memory_order_release);
     if (unconfirmed && submitted && (!answered || rp.result == kIOReturnAborted))
@@ -1752,9 +1759,11 @@ int32_t host_method(uint32_t selector, std::span<const uint64_t> in, const std::
       std::lock_guard<std::mutex> hold(g_lock);
       return (require_open && g_opens == 0) ? kIOReturnNotOpen : kIOReturnAborted;
     }
+    wait.waits_for("a connection");  // Pision, TEMPORARY
     const int fd = take_connection(&generation, &owner, require_open);
     if (fd == -2) return kIOReturnNotOpen;
     if (fd < 0) return kIOReturnNotReady;
+    wait.waits_for("its answer");  // Pision, TEMPORARY
     answered = exchange(fd, rq, struct_in.data(), rp, struct_out,
                         selector == kRgfxSelPoolTake ? &recv_fd : nullptr, &submitted,
                         selector == kRgfxSelPoolTake);
@@ -2157,6 +2166,7 @@ void reset_after_fork() {
   }
   new (&g_calls_lock) std::mutex();
   g_calls = {};
+  waits::reset();  // Pision, TEMPORARY
   new (&g_color_lock) std::mutex();
   g_color_unsupported = false;
   g_color_sent = false;

@@ -6058,6 +6058,9 @@ static bool parse_wait_ms(const char* text, int* out) {
 
 int main(int argc, char** argv) {
   exit_on_sigterm();
+#ifndef PISION_RELEASE
+  setenv("REIMS_VGPU_LOG", "warn", 0);  // Pision, TEMPORARY, for test packages: what the library warns of; --env has the last word
+#endif
   int arg = 1;
   const char* relay = nullptr;
   const char* driver = nullptr;

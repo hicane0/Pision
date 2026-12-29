@@ -317,7 +317,7 @@ build_host() {
     cp "$DIST/bin/reims-vgpu-compile" "$H/bin/"
     cp "$DIST/LICENSES.txt" "$H/LICENSES.txt"
     "$CXX_aarch64_linux_android" -std=c++17 -O2 -g -Wall -Wextra -Werror -Wno-unused-parameter \
-        -I "$wire_inc" -I "$DIST/include" -I "$kext_inc" \
+        -I "$wire_inc" -I "$DIST/include" -I "$kext_inc" ${PISION_RELEASE:+-DPISION_RELEASE} \
         -I "$REPO/kernel" "$REPO/gpu/host/gpu-host.cpp" "$REPO/kernel/counter.cpp" -o "$H/bin/gpu-host" \
         -L "$DIST/lib" -lreims_vgpu -lmediandk -lnativewindow -landroid -static-libstdc++ \
         -Wl,-rpath,'$ORIGIN/../lib:$ORIGIN'
