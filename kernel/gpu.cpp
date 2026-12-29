@@ -77,10 +77,14 @@ constexpr uint32_t kRgfxSelDoorbell = 0;
 constexpr uint32_t kRgfxSelFeatures = 3;
 constexpr uint32_t kRgfxSelSubmitBatch = 5;
 constexpr uint32_t kRgfxSelTakeAnswers = 7;
+constexpr uint32_t kRgfxSelSurfaceBlockRelease = 8;
 constexpr uint32_t kRgfxSelSurfaceRetire = 9;
 constexpr uint32_t kRgfxSelPoolTake = 16;
 constexpr uint32_t kRgfxSelPoolGive = 17;
+constexpr uint32_t kRgfxSelSharedTextureExport = 23;  // Pision, with the next
+constexpr uint32_t kRgfxSelSharedTextureImport = 24;
 constexpr uint32_t kRgfxSelOpenContext = 0x100;
+constexpr uint32_t kRgfxSelAlloc = 0x101;
 constexpr uint32_t kRgfxSelFree = 0x102;
 constexpr uint32_t kRgfxSelQueueCreate = 0x103;
 constexpr uint32_t kRgfxSelQueueDestroy = 0x104;
@@ -93,15 +97,24 @@ constexpr uint32_t kRgfxControlRingId = 0;
 constexpr uint32_t kRgfxCmdObjectDestroy = 513;
 constexpr uint32_t kRgfxCmdBufferAtOffset = 518;
 constexpr uint32_t kRgfxCmdTextureFromBuffer = 520;
+constexpr uint32_t kRgfxCmdTextureFromIOSurface = 521;
 constexpr uint32_t kRgfxCmdLibraryCreate = 524;
 constexpr uint32_t kRgfxCmdRenderPipelineCreate = 525;
 constexpr uint32_t kRgfxCmdComputePipelineCreate = 526;
 constexpr uint32_t kRgfxCmdLibraryFromRegion = 530;
 constexpr uint32_t kRgfxCmdLibraryLookup = 531;
+constexpr uint32_t kRgfxCmdArgumentLayout = 537;
 constexpr uint32_t kRgfxCmdLinearTextureFromBuffer = 539;
+constexpr uint32_t kRgfxCmdIcbWrite = 553;
+constexpr uint32_t kRgfxCmdIcbSlots = 556;
 constexpr uint32_t kRgfxCmdMeshRenderPipelineCreate = 558;
+constexpr uint32_t kRgfxCmdFunctionHandleCreate = 566;
+constexpr uint32_t kRgfxCmdFunctionTableCreate = 567;
 constexpr uint32_t kRgfxCmdDynamicLibraryCreate = 569;
+constexpr uint32_t kRgfxCmdIcbSlotsInPages = 570;
 constexpr uint32_t kRgfxCmdHeapOverPool = 572;
+constexpr uint32_t kRgfxCmdTileRenderPipelineCreate = 579;
+constexpr uint32_t kRgfxCmdRenderFunctionHandleCreate = 581;
 constexpr uint32_t kRgfxMsgHeaderSize = 16;
 constexpr uint32_t kRgfxObjectDestroySize = 24;
 constexpr uint32_t kRgfxBufferAtOffsetSize = 56;
@@ -1321,11 +1334,26 @@ bool is_tracked_queue_locked(uint64_t obj_id) {
 
 void forget_queue_locked(uint64_t obj_id) { std::erase(g_queues, obj_id); }
 
+// The calls whose answer can wait for the GPU, for another process or for a compile: each takes a
+// connection of its own. On the ordered lane one of them would hold up every other thread's
+// calls, among them the one its answer waits for: a block's release is answered once the command
+// buffers committed before it are complete, and one of those may wait for a shared event that
+// another thread is about to set.
 bool is_long_blocking_call(gpulink::Op op, uint32_t selector, const std::string& struct_in) {
   if (op == gpulink::kEventExport || op == gpulink::kEventImport) return true;
-  if (selector == kRgfxSelTakeAnswers || selector == kRgfxSelSurfaceBlock ||
-      selector == kRgfxSelPoolTake)
-    return true;
+  switch (selector) {
+    case kRgfxSelTakeAnswers:
+    case kRgfxSelSurfaceBlock:
+    case kRgfxSelSurfaceBlockRelease:  // a CPU lock's copy of the surface
+    case kRgfxSelPoolTake:
+    case kRgfxSelSharedTextureExport:
+    case kRgfxSelSharedTextureImport:
+    case kRgfxSelAlloc:  // the releases ahead of it, where the region has no room
+    case kRgfxSelFree:
+      return true;
+    default:
+      break;
+  }
   if (selector == kRgfxSelSubmit && struct_in.size() >= sizeof(uint32_t)) {
     uint32_t type = 0;
     memcpy(&type, struct_in.data(), sizeof type);
@@ -1336,7 +1364,17 @@ bool is_long_blocking_call(gpulink::Op op, uint32_t selector, const std::string&
       case kRgfxCmdLibraryFromRegion:
       case kRgfxCmdLibraryLookup:
       case kRgfxCmdMeshRenderPipelineCreate:
+      case kRgfxCmdTileRenderPipelineCreate:
       case kRgfxCmdDynamicLibraryCreate:
+      case kRgfxCmdArgumentLayout:  // specialises the function it names
+      case kRgfxCmdTextureFromIOSurface:  // other processes' writes of the surface
+      // These wait for the pipelines they name, which may still be compiling.
+      case kRgfxCmdFunctionHandleCreate:
+      case kRgfxCmdRenderFunctionHandleCreate:
+      case kRgfxCmdFunctionTableCreate:
+      case kRgfxCmdIcbWrite:
+      case kRgfxCmdIcbSlots:
+      case kRgfxCmdIcbSlotsInPages:
         return true;
       default:
         return false;

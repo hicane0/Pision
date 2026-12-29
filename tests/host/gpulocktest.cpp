@@ -4,7 +4,8 @@
 // call that has to make a connection waits for the host's reply, and the client's close
 // must not wait behind it, nor leave that connection unseen: the close is what shuts it
 // down. Against an in-process AF_UNIX SOCK_SEQPACKET mock gpu-host whose open reply is
-// held, a close from another thread returns at once and the waiting call ends.
+// held, a close from another thread returns at once and the waiting call ends. A call whose
+// answer waits for what another thread is about to do must not hold up that thread's calls.
 //   scripts/test-host.sh
 #include <errno.h>
 #include <fcntl.h>
@@ -77,7 +78,7 @@ bool pages_for_gpu(uint32_t id, uint64_t, uint64_t, uint64_t* at, uint64_t* byte
 void registration_done(uint32_t id, uint64_t client) {
   if (id == 11) unconfirmed = client;
 }
-bool held_here(uint32_t) { return false; }  // no shared texture's token is looked up here
+bool held_here(uint32_t) { return true; }  // a shared texture's token
 bool token_for_export(uint32_t) { return true; }
 void unhold(uint32_t) {}
 }  // namespace iosurface
@@ -172,8 +173,29 @@ struct MockHost {
   std::atomic<int> surface_hold_count{1};
   std::mutex log_lock;
   std::vector<std::pair<uint32_t, uint32_t>> seen;  // (op, selector)
+  // The device's part of the calls that wait: while `hold_calls`, the answer to a call of
+  // `held_selector` (a Submit: of `held_type`) comes once a shared event is set or a doorbell rung,
+  // as a block's release is answered once the command buffers waiting for that event are complete.
+  // One second at the most, so that a client that never sends the second call fails the test.
+  std::atomic<bool> hold_calls{false}, call_held{false}, event_set{false}, hold_ran_out{false};
+  std::atomic<uint32_t> held_selector{0}, held_type{0};
   std::thread thread;
   std::vector<std::thread> workers;
+
+  void maybe_hold(const gpulink::Request& rq, const uint8_t* struct_in) {
+    if (!hold_calls) return;
+    uint32_t type = 0;
+    if (rq.selector == 0x105 && rq.struct_in_size >= sizeof type) memcpy(&type, struct_in, sizeof type);
+    if (rq.selector == 0 || type == 538 /* SHARED_EVENT_SET_VALUE */) {
+      event_set = true;
+      return;
+    }
+    if (rq.selector != held_selector || type != held_type) return;
+    call_held = true;
+    const auto deadline = now_ms() + 1000;
+    while (!event_set && !stop && now_ms() < deadline) usleep(200);
+    if (!event_set) hold_ran_out = true;
+  }
 
   void serve() {
     while (!stop.load()) {
@@ -232,6 +254,7 @@ struct MockHost {
             std::lock_guard<std::mutex> hold(log_lock);
             seen.push_back({rq.op, rq.selector});
           }
+          maybe_hold(rq, buf.data() + sizeof rq);
           if (rq.selector == 0x100 && rq.scalars_out >= 5) {
             rp.scalars_out = rq.scalars_out;
             rp.out[0] = 7;  // context 7
@@ -266,6 +289,7 @@ struct MockHost {
             std::lock_guard<std::mutex> hold(log_lock);
             seen.push_back({rq.op, rq.selector});
           }
+          maybe_hold(rq, buf.data() + sizeof rq);
           continue;
         case gpulink::kSurfaceClientGone:
           rp.scalars_out = 1;
@@ -396,6 +420,7 @@ struct MockHost {
                 std::lock_guard<std::mutex> hold(log_lock);
                 seen.push_back({srq.op, srq.selector});
               }
+              maybe_hold(srq, sin.data());
               if (srq.op == gpulink::kMethod && head.seq != 0) {
                 gpulink::Reply srp{};
                 srp.scalars_out = srq.scalars_out;
@@ -433,6 +458,78 @@ struct MockHost {
   std::atomic<bool> release_open{false};
   std::atomic<bool> wait_given_up{false};
 };
+
+// One thread makes a call whose answer waits for a shared event, a second thread sets the event
+// (a Submit, or a command buffer's doorbell): the second must get through while the first waits.
+void waiting_calls(MockHost& host, const char* lane) {
+  struct Call {
+    const char* name;
+    uint32_t selector, type;
+    size_t scalars_in, scalars_out;
+  };
+  static constexpr Call calls[] = {
+      {"Free", 0x102, 0, 1, 0},
+      {"Alloc", 0x101, 0, 2, 1},
+      {"SurfaceBlockRelease", 8, 0, 1, 0},
+      {"SharedTextureExport", 23, 0, 3, 1},
+      {"SharedTextureImport", 24, 0, 4, 1},
+      {"TEXTURE_FROM_IOSURFACE", 0x105, 521, 0, 1},
+      {"RENDER_PIPELINE_CREATE", 0x105, 525, 0, 1},
+      {"ARGUMENT_LAYOUT", 0x105, 537, 0, 1},
+      {"ICB_WRITE", 0x105, 553, 0, 1},
+      {"ICB_SLOTS", 0x105, 556, 0, 1},
+      {"FUNCTION_HANDLE_CREATE", 0x105, 566, 0, 1},
+      {"FUNCTION_TABLE_CREATE", 0x105, 567, 0, 1},
+      {"ICB_SLOTS_IN_PAGES", 0x105, 570, 0, 1},
+      {"TILE_RENDER_PIPELINE_CREATE", 0x105, 579, 0, 1},
+      {"RENDER_FUNCTION_HANDLE_CREATE", 0x105, 581, 0, 1},
+  };
+  auto message = [](uint32_t type) {
+    std::string s(40, '\0');
+    const uint32_t words[2] = {type, 40};
+    memcpy(s.data(), words, sizeof words);
+    return s;
+  };
+  check(gpu::open(gpu::kBundleClient) == 0, "open for the calls that wait");
+  std::vector<uint64_t> context(5, 0);
+  std::vector<uint8_t> no_bytes;
+  check(gpu::method(gpu::kBundleClient, 0x100, {}, "", 0, context, no_bytes) == 0, "with a context");
+  for (const Call& c : calls) {
+    for (const bool by_doorbell : {false, true}) {
+      host.held_selector = c.selector;
+      host.held_type = c.type;
+      host.call_held = host.event_set = host.hold_ran_out = false;
+      host.hold_calls = true;
+      std::thread waits([&] {
+        const uint64_t in[4] = {};
+        std::vector<uint64_t> out(c.scalars_out);
+        std::vector<uint8_t> bytes;
+        gpu::method(gpu::kBundleClient, c.selector, {in, c.scalars_in}, c.type ? message(c.type) : "", 0,
+                    out, bytes);
+      });
+      const int64_t from = now_ms();
+      while (!host.call_held && now_ms() - from < 2000) usleep(200);
+      const bool held = host.call_held;
+      const uint64_t queue[] = {1};
+      std::vector<uint64_t> out(by_doorbell ? 0 : 1);
+      std::vector<uint8_t> bytes;
+      const int32_t set = by_doorbell
+                              ? gpu::method(gpu::kBundleClient, 0, queue, "", 0, out, bytes)
+                              : gpu::method(gpu::kBundleClient, 0x105, {}, message(538), 0, out, bytes);
+      waits.join();
+      const bool in_time = !host.hold_ran_out;
+      // A short call behind it: a doorbell still on its way would ring for the next round.
+      std::vector<uint64_t> features(3);
+      gpu::method(gpu::kBundleClient, 3, {}, "", 0, features, bytes);
+      host.hold_calls = false;
+      char what[160];
+      snprintf(what, sizeof what, "%s: %s gets through while %s waits for it", lane,
+               by_doorbell ? "a doorbell" : "an event's value", c.name);
+      check(held && set == 0 && in_time, what);
+    }
+  }
+  gpu::close(gpu::kBundleClient);
+}
 
 }  // namespace
 
@@ -692,6 +789,7 @@ int main() {
         {gpulink::kMethod, 0x103},
         {gpulink::kMethodNoReply, 0},
         {gpulink::kMethodNoReply, 9},
+        {gpulink::kMethod, 3},  // drain_ordered barrier: SurfaceBlockRelease is pooled
         {gpulink::kMethod, 8},
         {gpulink::kMethod, 8},
         {gpulink::kMethod, 0x105},
@@ -798,6 +896,13 @@ int main() {
     check(host.seen == want_drain, "shm RPC FIFO order preserved across pooled TakeAnswers drain");
   }
   gpu::close(gpu::kBundleClient);
+
+  waiting_calls(host, "shm RPC");
+  host.advertise_shm_rpc.store(false, std::memory_order_release);
+  host.advertise_shm_rpc_watch.store(false, std::memory_order_release);
+  waiting_calls(host, "socket");
+  host.advertise_shm_rpc.store(true, std::memory_order_release);
+  host.advertise_shm_rpc_watch.store(true, std::memory_order_release);
 
   // Verify abrupt gpu-host crash after ShmRpc attach (companion socket closes without setting
   // rpc->closed) aborts ordered sync calls promptly instead of hanging forever.

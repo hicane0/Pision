@@ -10,9 +10,7 @@ namespace {
 constexpr int32_t kIOReturnTimeout = static_cast<int32_t>(0xE00002D6);
 
 // Shared textures' Export (ctx, id, token) and Import (ctx, id, resource id, token): the token
-// an IOSurfaceID the caller must hold.
-constexpr uint32_t kRgfxSelSharedTextureExport = 23;
-constexpr uint32_t kRgfxSelSharedTextureImport = 24;
+// an IOSurfaceID the caller must hold (kRgfxSelSharedTextureExport and …Import, gpu.cpp).
 
 // The token of a shared texture's export, held until the host answered.
 struct ExportToken {

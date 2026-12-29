@@ -16,6 +16,10 @@ from code, **[I]** inferred.
 | `gpu-host` | an Android process that takes the guests' command buffers and speaks Vulkan. `gpu/host/` is ours, over `reims-vgpu` and `metal2vulkan` with our patches |
 | Docker | has no GPU: `--gpu-record` answers what a driver asks before it opens a context and nothing after. `backboardd` ends there, everything else runs |
 
+A process sends its short calls to `gpu-host` in their order, over one connection. A call whose answer can wait for the GPU, for
+another process or for a compile takes a connection of its own (`is_long_blocking_call` in `kernel/gpu.cpp`): behind it the call
+it waits for would never leave the process.
+
 A pipeline or texture that cannot be made is refused, with its name and the reason in `gpu-host.log`. That is Metal's own answer
 to an app, but QuartzCore ends its process when a pipeline of its own is refused. So look for `pipeline refused` first.
 
