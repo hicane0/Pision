@@ -24,10 +24,10 @@ Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
  create mode 100644 crates/metal2vulkan-runtime/src/make_trace.rs
 
 diff --git a/crates/metal2vulkan-runtime/src/lib.rs b/crates/metal2vulkan-runtime/src/lib.rs
-index aa5389b3900fb354fa586cdc6bd22c589d995359..a6b748ad66987161120e4bd3885baada4ae22870 100644
+index 02e17a4ec242dcf56deeedc49b8f000b9e48594e..d85673764b6ad2a58fac72e531195f4675733d69 100644
 --- a/crates/metal2vulkan-runtime/src/lib.rs
 +++ b/crates/metal2vulkan-runtime/src/lib.rs
-@@ -48,6 +48,7 @@ mod indirect;
+@@ -54,6 +54,7 @@ mod indirect;
  mod instance;
  mod kept;
  mod kernel_map;
@@ -85,10 +85,10 @@ index 0000000000000000000000000000000000000000..bb8d19621a3b37a21ffc43f750d7dcc1
 +    made
 +}
 diff --git a/crates/metal2vulkan-runtime/src/pipeline.rs b/crates/metal2vulkan-runtime/src/pipeline.rs
-index f1f91d8d3988447a67cac16249f46323a6656f84..f91d8abdf1ae7c2853bfc64e5e1c68c1e1304098 100644
+index 33f8edb384977d608a1de13f8832d639ee7ad1ce..25b28a7ec9c2258e300b13c8898c3f6c7561b810 100644
 --- a/crates/metal2vulkan-runtime/src/pipeline.rs
 +++ b/crates/metal2vulkan-runtime/src/pipeline.rs
-@@ -68,6 +68,7 @@ use crate::encoder::{
+@@ -66,6 +66,7 @@ use crate::encoder::{
  use crate::error::{Error, Gap, IndirectCommandsKind, KernelInputKind, Refusal};
  use crate::hazard::Access;
  use crate::kernel_map::{Aliases, Chroma, KernelKey, Memo};
@@ -96,7 +96,7 @@ index f1f91d8d3988447a67cac16249f46323a6656f84..f91d8abdf1ae7c2853bfc64e5e1c68c1
  use crate::reaper::{Free, Job};
  use crate::ring::CHUNK;
  use crate::sampler::{canonical, constexpr_notes, hold_constexpr, release_constexpr};
-@@ -3593,10 +3594,13 @@ impl Kernel {
+@@ -3855,10 +3856,13 @@ impl Kernel {
                  // fixed, for the features device creation enabled.
                  let module = unsafe { core.device.create_shader_module(&info, None) }
                      .map_err(Error::vulkan("vkCreateShaderModule"))?;
@@ -113,18 +113,18 @@ index f1f91d8d3988447a67cac16249f46323a6656f84..f91d8abdf1ae7c2853bfc64e5e1c68c1
                  // module may be destroyed while pipelines made of it are in use.
                  unsafe { core.device.destroy_shader_module(module, None) };
 diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
-index 8057cb326d151bd45c0c0dbdf8814abc156344fc..91803bb370ca6226268093d2ce883222c72be251 100644
+index 80858fc721feeae778b370259e0b933d053ebc53..cba53c0ee2b64a1fb2c8f9bb9ba9c3ab9134d9bf 100644
 --- a/crates/metal2vulkan-runtime/src/render.rs
 +++ b/crates/metal2vulkan-runtime/src/render.rs
-@@ -110,6 +110,7 @@ use crate::error::{
+@@ -112,6 +112,7 @@ use crate::error::{
  };
  use crate::hazard::Access;
- use crate::kernel_map::{Aliases, Amplified, Chroma, KernelKey, Memo};
+ use crate::kernel_map::{Aliases, Amplified, Chroma, KernelKey, Kinds, Memo};
 +use crate::make_trace;
  use crate::pass::Pass;
  use crate::pipeline::{
-     access, created_through_cache, loaded, lower, made_through_cache, number_samplers,
-@@ -1472,6 +1473,8 @@ pub(crate) struct Module {
+     access, created_through_cache, extended_slot, loaded, lower, made_through_cache, need_budget,
+@@ -1665,6 +1666,8 @@ pub(crate) struct Module {
      /// Metal's 32, on a device that lists the stage in `requiredSubgroupSizeStages`), which its
      /// SIMD-group operations are lowered for; `None` where it pins none.
      pub(crate) subgroup_size: Option<u32>,
@@ -133,7 +133,7 @@ index 8057cb326d151bd45c0c0dbdf8814abc156344fc..91803bb370ca6226268093d2ce883222
  }
  
  /// Each of `stages`' required subgroup size as Vulkan chains it
-@@ -4155,6 +4158,7 @@ impl RenderCompiled {
+@@ -4579,6 +4582,7 @@ impl RenderCompiled {
          let fixed = &self.fixed;
          // A stage at the subgroup size the translator pins, as a kernel's is: one it pins none for
          // runs at the device's own size.
@@ -141,7 +141,7 @@ index 8057cb326d151bd45c0c0dbdf8814abc156344fc..91803bb370ca6226268093d2ce883222
          let mut subgroups = subgroup_sizes(stages);
          // A library takes the stages of its subset alone.
          let stages: Vec<_> = (stage_infos(stages, &mut subgroups).into_iter())
-@@ -4375,16 +4379,31 @@ impl RenderCompiled {
+@@ -4798,16 +4802,31 @@ impl RenderCompiled {
          if kept {
              eprintln!("metal2vulkan: pipeline: {}", described());
          }
@@ -183,7 +183,7 @@ index 8057cb326d151bd45c0c0dbdf8814abc156344fc..91803bb370ca6226268093d2ce883222
              let mut library = vk::GraphicsPipelineLibraryCreateInfoEXT::default().flags(subset);
              let info = (info.flags(vk::PipelineCreateFlags::LIBRARY_KHR)).push_next(&mut library);
              created_through_cache(core, "vkCreateGraphicsPipelines", |cache, feedback| {
-@@ -4393,7 +4412,7 @@ impl RenderCompiled {
+@@ -4816,7 +4835,7 @@ impl RenderCompiled {
                  // libraries (`Core::pipeline_libraries`), whose subset this is.
                  unsafe { core.device.create_graphics_pipelines(cache, &[info], None) }
              })
@@ -192,7 +192,7 @@ index 8057cb326d151bd45c0c0dbdf8814abc156344fc..91803bb370ca6226268093d2ce883222
          if made.is_err() {
              eprintln!("metal2vulkan: pipeline not made: {}", described());
          }
-@@ -4470,6 +4489,7 @@ fn stage_module(
+@@ -4893,6 +4912,7 @@ fn stage_module(
          stage: kind,
          flags,
          subgroup_size: stage.required_subgroup_size,

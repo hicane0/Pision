@@ -25,46 +25,29 @@ Upstream-Status: Pending
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
 ---
- .../src/render_encoder.rs                     | 12 ++-
+ .../src/render_encoder.rs                     |  2 +
  .../metal2vulkan-runtime/src/tests/labels.rs  |  1 +
  .../src/tests/vertex_waits.rs                 | 80 +++++++++++++++++++
- 3 files changed, 90 insertions(+), 3 deletions(-)
+ 3 files changed, 83 insertions(+)
 
 diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
-index 2b436a0cec722690e6a4f3d5355ae54411278c3f..a54ae5d8e272bc8110751d7bea37106d023ea9a2 100644
+index 0fca70bdb4a6d2579f64a4db4ce0f73c50839efc..a7772efeaf5ef6e13381b6bf3d2f347267730f2f 100644
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
-@@ -20,7 +20,8 @@
- //! layout renders in it. It pays the barrier an earlier encoder owed, and the hazard sets start
- //! again. Where no image moves and the earlier commands wrote textures alone, it reaches the pass's
- //! fragments alone, so its vertex work runs while theirs does, and a draw whose vertex stages read
--//! one of those textures records one that reaches them (`crate::unseen`). A pass that opens its
-+//! one of those textures records one that reaches them (`crate::unseen`), but in a pass that resolves
-+//! out of samples no memory holds: ending its rendering would store them all. A pass that opens its
- //! segment's command buffer with no attachment to move records none: every earlier command is in a
- //! command buffer whose end barrier orders it before every later command (`record::end`). Its
- //! second, after `vkCmdEndRendering`, moves those attachments home and makes the pass's writes
-@@ -1784,8 +1785,13 @@ fn begin(
-     // Its first barrier may reach its fragments alone (`crate::unseen`), but where it moves an
-     // image or a load of its own draws before them, or where it counts visibility results: a draw
-     // whose vertex stages read what such a barrier left out ends the rendering, which no query
--    // crosses.
--    let narrow = away.is_empty() && !planes_in && visibility.is_none();
-+    // crosses. Nor where it resolves out of `Memoryless` samples it may leave out of memory
-+    // (`crate::pass::discardable`): such a draw would have every sample stored and loaded again, which
-+    // costs more than the vertex stages' wait.
-+    let narrow = away.is_empty()
-+        && !planes_in
-+        && visibility.is_none()
-+        && (!pass.resolving || pass.discard.is_empty());
-     let (command, reach) = building.pass_command(narrow)?;
-     // Set 2, which the load reads, bound before anything is marked or moved: nothing after fails.
-     if planes_in {
+@@ -2234,6 +2234,8 @@ fn begin(
+         && !wider_clear
+         && !pass.stands_in
+         && visibility.is_none()
++        // A later vertex read would split rendering and spill the memoryless samples.
++        && (!pass.resolving || pass.discard.is_empty())
+         && matches!(building.unseen().pass(owed), Reach::Fragments)
+         && !pass.targets().any(|t| t.moves())
+         && !resolves().any(|r| r.moves());
 diff --git a/crates/metal2vulkan-runtime/src/tests/labels.rs b/crates/metal2vulkan-runtime/src/tests/labels.rs
-index 46627aaeaf4248267e3917df7471af5575846047..d169a53b697efee59e338653605064aa5d440089 100644
+index ac0e9e9d00a5d1c8b44812cc1370b5b3deeff6b8..aa387778a1946b5d4f1618bc59a19cd1f564e83e 100644
 --- a/crates/metal2vulkan-runtime/src/tests/labels.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
-@@ -1219,6 +1219,7 @@ labels! {
+@@ -1555,6 +1555,7 @@ labels! {
      VertexWaitsHeap = "vertex_waits_heap",
      VertexWaitsPlanes = "vertex_waits_planes",
      VertexWaitsResolve = "vertex_waits_resolve",

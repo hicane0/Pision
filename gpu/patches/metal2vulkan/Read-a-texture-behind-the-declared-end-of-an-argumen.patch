@@ -26,8 +26,7 @@ Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
  .../undeclared_members.metal                  |  34 +++++
  crates/metal2vulkan/src/error/mod.rs          |   6 +-
  crates/metal2vulkan/src/memory/handles.rs     |  42 +++++-
- scripts/regen-air-fixtures/README.md          |   3 +-
- 9 files changed, 425 insertions(+), 10 deletions(-)
+ 8 files changed, 423 insertions(+), 9 deletions(-)
  create mode 100644 crates/metal2vulkan-validation/fixtures/public/undeclared_members/TOOLCHAIN
  create mode 100644 crates/metal2vulkan-validation/fixtures/public/undeclared_members/undeclared_members.air.ll
  create mode 100644 crates/metal2vulkan-validation/fixtures/public/undeclared_members/undeclared_members.ll
@@ -123,17 +122,17 @@ index c5cc1fa209420fd24c268f7bcaa5590c3d694f24..f7b7721c5088fa81899fc3a9fa23fd9f
      const THREADS: u32 = 64;
  
 diff --git a/crates/metal2vulkan-runtime/src/tests/labels.rs b/crates/metal2vulkan-runtime/src/tests/labels.rs
-index 9c040b36e5491e3b7b29b9fb2285a56b87f6a1b4..8ffefc54fe6a69ef410e50b7f0f9945b224061de 100644
+index b1e43d19e45e2cc81bc7b909a77e528c6906b2c4..20036fdadb7e4373fea8702aaba37adcc3dce1d4 100644
 --- a/crates/metal2vulkan-runtime/src/tests/labels.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
-@@ -146,6 +146,7 @@ labels! {
+@@ -183,6 +183,7 @@ labels! {
      ArgumentTierSlotAddress = "argument_tier_slot_address",
      ArgumentTierStoredAddress = "argument_tier_stored_address",
      ArgumentTierUnreachedRelease = "argument_tier_unreached_release",
 +    ArgumentTierUndeclared = "argument_tier_undeclared",
      ArgumentTierUnsubmitted = "argument_tier_unsubmitted",
      ArgumentTierWritable = "argument_tier_writable",
-     AttachmentClear = "attachment_clear",
+     AttachedDepthReads = "attached_depth_reads",
 diff --git a/crates/metal2vulkan-validation/fixtures/public/undeclared_members/TOOLCHAIN b/crates/metal2vulkan-validation/fixtures/public/undeclared_members/TOOLCHAIN
 new file mode 100644
 index 0000000000000000000000000000000000000000..92dacc4da8f2322717ac0eab77f4f2ac80ae652e
@@ -479,10 +478,10 @@ index 0000000000000000000000000000000000000000..e5510b2eaacca683bf748c61c19db72e
 +    out[i] = answer(s, i);
 +}
 diff --git a/crates/metal2vulkan/src/error/mod.rs b/crates/metal2vulkan/src/error/mod.rs
-index efbc919fa517b76cde2c7a317d08e450e859aeaf..b3747a11916df4f5745aa2452194828df6fd203b 100644
+index 2609ece74087e77df6c953d46fc9a950994d26e3..9a4ce92a9a3d3716f2fae55b7c13b9bcfd15d06b 100644
 --- a/crates/metal2vulkan/src/error/mod.rs
 +++ b/crates/metal2vulkan/src/error/mod.rs
-@@ -1204,9 +1204,9 @@ pub enum ArgumentBufferCause {
+@@ -1198,9 +1198,9 @@ pub enum ArgumentBufferCause {
      /// atomic load.
      MemoryLoadForm,
      /// The offsets a handle load may read name no one member: unknown, negative, outside every
@@ -496,10 +495,10 @@ index efbc919fa517b76cde2c7a317d08e450e859aeaf..b3747a11916df4f5745aa2452194828d
      MemberOffset,
      /// The pointer a handle is loaded through is no buffer pointer whose roots are entry
 diff --git a/crates/metal2vulkan/src/memory/handles.rs b/crates/metal2vulkan/src/memory/handles.rs
-index b82eb6246df9d2908641a71df937cfabb93b22f3..21ffab3e584a5e0e959959ee5334df0d967f6f9b 100644
+index 056a77ef120c634f5a42cdd11ff7ccf417c738b8..a1605b28538f4e4941dcc7d0a71f254032151235 100644
 --- a/crates/metal2vulkan/src/memory/handles.rs
 +++ b/crates/metal2vulkan/src/memory/handles.rs
-@@ -533,8 +533,8 @@ enum LoadKey {
+@@ -501,8 +501,8 @@ enum LoadKey {
      /// (`(layout, index)` in `Entry::structs`, so loads of one member, or of elements of one member
      /// array, compare equal).
      Member(u32, (usize, usize)),
@@ -510,7 +509,7 @@ index b82eb6246df9d2908641a71df937cfabb93b22f3..21ffab3e584a5e0e959959ee5334df0d
      Bytes(u32, u64),
  }
  
-@@ -558,7 +558,8 @@ enum MemberHandle {
+@@ -526,7 +526,8 @@ enum MemberHandle {
  /// addresses merges (every member of one handle kind), or in one nested in an argument buffer
  /// (`within`). A handle loaded from a plain buffer (a buffer argument that binds no argument
  /// buffer) at constant offsets is the bytes there ([`plain_keys`]), whose access the operations on
@@ -520,7 +519,7 @@ index b82eb6246df9d2908641a71df937cfabb93b22f3..21ffab3e584a5e0e959959ee5334df0d
  /// `Lowering(Access)`; one from a buffer whose member is not known (a pointer loaded from memory
  /// that no nested-argument-buffer member holds, a nested argument buffer's address merged by a
  /// `phi` or `select`, members of two handle kinds, or offsets spanning other members) is not
-@@ -633,6 +634,13 @@ fn loaded_member(
+@@ -601,6 +602,13 @@ fn loaded_member(
              write_only: false,
          });
      }
@@ -534,7 +533,7 @@ index b82eb6246df9d2908641a71df937cfabb93b22f3..21ffab3e584a5e0e959959ee5334df0d
      let candidates = located(e, mp, body, ptr, align, 0)?;
      let mut access = None;
      let mut write_only = false;
-@@ -724,6 +732,34 @@ fn plain_keys(
+@@ -692,6 +700,34 @@ fn plain_keys(
      ))
  }
  
@@ -569,17 +568,3 @@ index b82eb6246df9d2908641a71df937cfabb93b22f3..21ffab3e584a5e0e959959ee5334df0d
  /// The byte offsets from its buffer argument that address `ptr` may hold: `ptr` is the argument
  /// displaced by `getelementptr`s of constant indices, through pointer casts, `freeze`, `select`s,
  /// `phi`s and `extractvalue`s (each pointer inserted along the member's path, as provenance
-diff --git a/scripts/regen-air-fixtures/README.md b/scripts/regen-air-fixtures/README.md
-index ba4e76c139b015e2bcf71b789f863f3cb0648676..35c313787e3cefb3a2218a3325dd85a83177d8c9 100644
---- a/scripts/regen-air-fixtures/README.md
-+++ b/scripts/regen-air-fixtures/README.md
-@@ -12,7 +12,8 @@ constant-space reads that decide a kernel's uniform views, `rows/` the textures
- of their buffers and the uses that keep a texture its image, `tile_pass/` the tile functions a
- render pass dispatches between its draws, `function_tables/` the draw that calls through each
- stage's visible function table, `bary_guard/` the questions a fragment function asks about its
--barycentric weights, and `debug_info/` one source compiled
-+barycentric weights, `undeclared_members/` a kernel that reads behind the end its argument buffer's
-+struct declares, and `debug_info/` one source compiled
- with and without full debug info, which the translator's fixture sweeps do not read.
- 
- | Output | Produced by | Committed |

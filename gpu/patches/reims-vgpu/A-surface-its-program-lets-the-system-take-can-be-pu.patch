@@ -32,10 +32,10 @@ Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
  create mode 100644 crates/reims-vgpu/src/graphics/decode/surface_cache/purged.rs
 
 diff --git a/crates/reims-vgpu-c/include/reims_vgpu.h b/crates/reims-vgpu-c/include/reims_vgpu.h
-index 04cb4a653dc246308992f047dbd0ff6af2d756b1..46e407632ade1f032de46e112f3db2d969bb889a 100644
+index 44d8d9c14f1bb6f0a26f9f666d3e735455bad1cc..334cfb21b53c7a783c923a73061dadabd8be7725 100644
 --- a/crates/reims-vgpu-c/include/reims_vgpu.h
 +++ b/crates/reims-vgpu-c/include/reims_vgpu.h
-@@ -1591,6 +1591,24 @@ RvgStatus rvg_graphics_device_heap_texture_size(const RvgGraphicsDevice *device,
+@@ -1748,6 +1748,24 @@ RvgStatus rvg_graphics_device_heap_texture_size(const RvgGraphicsDevice *device,
                                                  uint8_t *answer_out,
                                                  size_t answer_cap);
  
@@ -61,10 +61,10 @@ index 04cb4a653dc246308992f047dbd0ff6af2d756b1..46e407632ade1f032de46e112f3db2d9
  // table is the library's: a struct_size refusal runs no destroy, and a later refusal runs it.
  // Refusals: RVG_ERR_INVALID_ARGUMENT (no config or out-pointer, no dma_read or dma_write, a
 diff --git a/crates/reims-vgpu-c/src/graphics.rs b/crates/reims-vgpu-c/src/graphics.rs
-index 1924767ec669c3fb784576c7b1523b4a9fa978c9..bb38faf2582e24feabd9a99e9d672d720f228f1b 100644
+index d08373e638ac1b465a7f6f72965b6740f5966ebc..563fc3472adc4e018f2dbf2c7bec624065f42d34 100644
 --- a/crates/reims-vgpu-c/src/graphics.rs
 +++ b/crates/reims-vgpu-c/src/graphics.rs
-@@ -1738,5 +1738,68 @@ pub unsafe extern "C" fn rvg_graphics_device_heap_texture_size(
+@@ -1995,5 +1995,68 @@ pub unsafe extern "C" fn rvg_graphics_device_heap_texture_size(
      })
  }
  
@@ -134,10 +134,10 @@ index 1924767ec669c3fb784576c7b1523b4a9fa978c9..bb38faf2582e24feabd9a99e9d672d72
  #[cfg(test)]
  mod tests;
 diff --git a/crates/reims-vgpu-c/src/graphics/tests.rs b/crates/reims-vgpu-c/src/graphics/tests.rs
-index 0e9ae8d4eabc602e2f4a9d0d6578033d90d2c679..363c1f876f9c742d3de90a7c8a17213c9db14901 100644
+index 292a48d3d0edef4816c5b99e3de56299e09402e4..c8cd8987f65d874d57308d88951b2e84117b5b5f 100644
 --- a/crates/reims-vgpu-c/src/graphics/tests.rs
 +++ b/crates/reims-vgpu-c/src/graphics/tests.rs
-@@ -1291,3 +1291,27 @@ fn heap_texture_size_answers_directly_without_ring_0() {
+@@ -1384,3 +1384,27 @@ fn heap_texture_size_answers_directly_without_ring_0() {
          rvg_graphics_device_release(device);
      }
  }
@@ -166,11 +166,11 @@ index 0e9ae8d4eabc602e2f4a9d0d6578033d90d2c679..363c1f876f9c742d3de90a7c8a17213c
 +    }
 +}
 diff --git a/crates/reims-vgpu/src/graphics.rs b/crates/reims-vgpu/src/graphics.rs
-index 3d4d0d889342aea38ddb599ebc6509705546b8dc..7582a262508164a66f51b81219b96b6c739274a6 100644
+index 0cfcb1412761e363f4618948a701aaa943ea5969..dc11832a213da17cc8f7e003d486c707dbba684c 100644
 --- a/crates/reims-vgpu/src/graphics.rs
 +++ b/crates/reims-vgpu/src/graphics.rs
-@@ -1823,6 +1823,21 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
-         })
+@@ -1943,6 +1943,21 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
+         }
      }
  
 +    /// Throws away what the device holds of the contents of the IOSurface whose cached block is at
@@ -188,14 +188,14 @@ index 3d4d0d889342aea38ddb599ebc6509705546b8dc..7582a262508164a66f51b81219b96b6c
 +        })
 +    }
 +
-     /// Asks for at least `length` more bytes of the guest's Shared pool now, as the guest's own
-     /// ask does: the pool's taker takes a block, and the pool's thread asks the host to map it
-     /// ([`GraphicsCallbacks::pool_add`]). Waits for nothing and calls back never.
+     /// Asks the guest to shut down (the wire's `STOP_REQUEST`): true where the guest's driver took
+     /// the bit since the last reset, and the device posts the request at display 0's next refresh
+     /// after the driver's start, once; false, with nothing posted, where it did not. A reset
 diff --git a/crates/reims-vgpu/src/graphics/decode/mod.rs b/crates/reims-vgpu/src/graphics/decode/mod.rs
-index 66c86a399bb3a9f7872a78ae8f30159ee1c0b3c6..a1d4c20ff2711bd29b744c94eb9d5e5f6cc5f878 100644
+index 84b892d2d1b73aaa53c28f8fa3b6a6bcc2b6829c..e11ec694d8c049128b372655002fdc4a0f6bbc29 100644
 --- a/crates/reims-vgpu/src/graphics/decode/mod.rs
 +++ b/crates/reims-vgpu/src/graphics/decode/mod.rs
-@@ -4546,6 +4546,15 @@ impl<P: Platform> GraphicsDecoder<P> {
+@@ -4807,6 +4807,15 @@ impl<P: Platform> GraphicsDecoder<P> {
          ids
      }
  
@@ -212,20 +212,20 @@ index 66c86a399bb3a9f7872a78ae8f30159ee1c0b3c6..a1d4c20ff2711bd29b744c94eb9d5e5f
      #[cfg(test)]
      pub(crate) fn caches(&self) -> surface_cache::Locked<'_, P> {
 diff --git a/crates/reims-vgpu/src/graphics/decode/surface_cache.rs b/crates/reims-vgpu/src/graphics/decode/surface_cache.rs
-index ac3c31555c3f33aafdbb60f99e2fdcae82fab01f..f3ff9f22aef996de68de18e41e4da24a728c29db 100644
+index a4a52c25daca1f3f6e4c102927f0248d41bd7684..502e448cb136974f83057a1d64d92f26252aebfe 100644
 --- a/crates/reims-vgpu/src/graphics/decode/surface_cache.rs
 +++ b/crates/reims-vgpu/src/graphics/decode/surface_cache.rs
-@@ -669,6 +669,7 @@ use crate::device_writes::{self, Watcher};
- use crate::platform::InPlaceRefused;
+@@ -687,6 +687,7 @@ use crate::platform::InPlaceRefused;
  
  mod exported;
+ pub(crate) mod saved;
 +pub(crate) mod purged;
  pub(crate) mod shapes;
  #[cfg(any(windows, test))]
  mod spares;
 diff --git a/crates/reims-vgpu/src/graphics/decode/surface_cache/purged.rs b/crates/reims-vgpu/src/graphics/decode/surface_cache/purged.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..514620d5aac59f448c1a8aa87a20f2f44282494d
+index 0000000000000000000000000000000000000000..e5a5cef3afc6838348c4bc14b22646fc28a468f0
 --- /dev/null
 +++ b/crates/reims-vgpu/src/graphics/decode/surface_cache/purged.rs
 @@ -0,0 +1,86 @@
@@ -264,7 +264,7 @@ index 0000000000000000000000000000000000000000..514620d5aac59f448c1a8aa87a20f2f4
 +        self.pending(block, false) > 0
 +            || self.deferring(block)
 +            || self.answering.contains(&block)
-+            || self.making.contains(&block)
++            || self.making.contains_key(&block)
 +            || self.out_copy(block).is_some()
 +            || !self.owed_reads.of(block).is_empty()
 +    }
@@ -316,10 +316,10 @@ index 0000000000000000000000000000000000000000..514620d5aac59f448c1a8aa87a20f2f4
 +    }
 +}
 diff --git a/crates/reims-vgpu/src/graphics/decode/surface_cache/shapes.rs b/crates/reims-vgpu/src/graphics/decode/surface_cache/shapes.rs
-index ea8a9fcb0cdd339fb9d76354f83fb4201d1e8320..ef37db85fc78258c075d479f27ef7b1ea421851a 100644
+index b5bdb04fc55247ad2fdd1f9ff30268b00f259153..d2aac91b75378cafe5e6c0ddd9530cd0da99babc 100644
 --- a/crates/reims-vgpu/src/graphics/decode/surface_cache/shapes.rs
 +++ b/crates/reims-vgpu/src/graphics/decode/surface_cache/shapes.rs
-@@ -1840,6 +1840,11 @@ impl<T> ShapeTable<T> {
+@@ -1891,6 +1891,11 @@ impl<T> ShapeTable<T> {
          gone
      }
  
@@ -332,10 +332,10 @@ index ea8a9fcb0cdd339fb9d76354f83fb4201d1e8320..ef37db85fc78258c075d479f27ef7b1e
      /// held: the next the budget trims ([`Self::take_id`]).
      pub(crate) fn oldest_unreferenced(&self) -> Option<(u64, u64)> {
 diff --git a/crates/reims-vgpu/src/graphics/decode/surface_shapes.rs b/crates/reims-vgpu/src/graphics/decode/surface_shapes.rs
-index 772755ee140cb375b411e6e86e7a06191a40362d..d4cc0ecaac105b42026e5a2469c05186a6f2ad5f 100644
+index f18a2cbe2ee6803183cbc5716c76bdbf1de4b04b..b8b2d6f0afbe7f21792aac3c2a6c32499f0a4541 100644
 --- a/crates/reims-vgpu/src/graphics/decode/surface_shapes.rs
 +++ b/crates/reims-vgpu/src/graphics/decode/surface_shapes.rs
-@@ -5684,6 +5684,67 @@ mod tests {
+@@ -5989,6 +5989,67 @@ mod tests {
          assert_eq!((shapes.written_back, shapes.downloaded), (0, 1));
      }
  

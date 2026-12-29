@@ -12,23 +12,25 @@ written to DIR with a line each in rN.txt. A step of a frame that goes
 wrong is then found by looking, not by reading the shaders. Off without
 the variable: one load of a static for an encoder.
 
+Retain the texture_copy_plan helper from the earlier iDroid series.
+
 Upstream-Status: Pending
 Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
 ---
  crates/reims-vgpu-vulkan/src/rt_platform.rs   |   1 +
  .../src/rt_platform/command.rs                |  23 +-
  .../src/rt_platform/compute.rs                |  60 ++++
- .../src/rt_platform/device.rs                 |  16 +-
+ .../src/rt_platform/device.rs                 |  85 +++++
  .../reims-vgpu-vulkan/src/rt_platform/dump.rs | 305 ++++++++++++++++++
- .../src/rt_platform/render.rs                 | 114 +++++++
- 6 files changed, 506 insertions(+), 13 deletions(-)
+ .../src/rt_platform/render.rs                 | 112 +++++++
+ 6 files changed, 581 insertions(+), 5 deletions(-)
  create mode 100644 crates/reims-vgpu-vulkan/src/rt_platform/dump.rs
 
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform.rs b/crates/reims-vgpu-vulkan/src/rt_platform.rs
-index 73c3fe45f443ba24edff091d066dad9148f04a7f..f06fb04c2106bf2ea8ef43052d67a60c5438cf76 100644
+index 6e17bb2e52d172c16e7c73ea82d33e3b96737168..32d578e27c2c807acdf9ede4c00ee2e84cd136f0 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform.rs
-@@ -51,6 +51,7 @@ pub mod d3d11_surface;
+@@ -54,6 +54,7 @@ pub mod d3d11_surface;
  pub mod descriptor;
  pub mod device;
  pub mod diag;
@@ -37,10 +39,10 @@ index 73c3fe45f443ba24edff091d066dad9148f04a7f..f06fb04c2106bf2ea8ef43052d67a60c
  pub mod export;
  pub mod fault;
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/command.rs b/crates/reims-vgpu-vulkan/src/rt_platform/command.rs
-index 496c0b2baaf203270bd71e45a3e91d273d89446f..ffb499cebc3f9f9babc3b08965c1e838955d0f03 100644
+index c3a592b7a2b662275218b3331bde715b4f46e27a..93156e20303ffd61639e751ca809e19493a48fb4 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/command.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/command.rs
-@@ -997,9 +997,10 @@ impl RtCommandBuffer {
+@@ -1065,9 +1065,10 @@ impl RtCommandBuffer {
                  let concurrent = dispatch_type == rt::DispatchType::Concurrent;
                  let (mark, kept) = (self.opened(), self.kept.clone());
                  let fills = Arc::clone(self.device.stage_fills());
@@ -53,8 +55,8 @@ index 496c0b2baaf203270bd71e45a3e91d273d89446f..ffb499cebc3f9f9babc3b08965c1e838
 +                ))
              }
              Err(error) => {
-                 rt_refused_create(sel, &error);
-@@ -1743,14 +1744,26 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
+                 self.kept.refused(&error);
+@@ -1860,14 +1861,26 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
                          }
                          let operands = self.names_operands();
                          let default_samples = pass.default_raster_sample_count;
@@ -82,20 +84,20 @@ index 496c0b2baaf203270bd71e45a3e91d273d89446f..ffb499cebc3f9f9babc3b08965c1e838
 +                        Some(RtObj::new(made.dumping(dump)))
                      }
                      Err(error) => {
-                         let what = render_pass_descriptor.detail(&pass);
+                         self.kept.refused(&error);
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/compute.rs b/crates/reims-vgpu-vulkan/src/rt_platform/compute.rs
-index d7ea2e747f58a0bd3c83aca56226f61de31cf677..a772e504e672cdd9153199b6af460004fcb3de79 100644
+index d82c9551d0ffcd97e8a0a00e75a2d381e078f548..2874c74a54f3891f4d672f7ca5acd267752f4212 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/compute.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/compute.rs
-@@ -91,6 +91,7 @@ use super::blit::{NIL, Stop, report};
+@@ -90,6 +90,7 @@ use super::blit::{NIL, Stop, report};
  use super::command::{Kept, OpenMark};
  use super::copied::Used;
  use super::diag::{FunctionName, Use};
 +use super::dump::Dump;
  use super::fault::{EncoderKind, EncoderNames, Naming};
  use super::stage::{StageKey, skipped, unfilled_at_dispatch};
- use super::unbuilt::{Unbuilt, naming_functions, refuse};
-@@ -152,6 +153,8 @@ struct Open {
+ use super::unbuilt::{Unbuilt, naming_functions};
+@@ -151,6 +152,8 @@ struct Open {
      /// What its commands name, for a lost device's lines (`super::fault`'s docs, "The command
      /// buffers in flight"), which join its command buffer's as it ends or goes.
      naming: Naming,
@@ -104,7 +106,7 @@ index d7ea2e747f58a0bd3c83aca56226f61de31cf677..a772e504e672cdd9153199b6af460004
  }
  
  impl RtComputeEncoder {
-@@ -171,6 +174,7 @@ impl RtComputeEncoder {
+@@ -170,6 +173,7 @@ impl RtComputeEncoder {
                  pipeline: None,
                  kernel: None,
                  naming: Naming::new(kept.encoded(), names),
@@ -112,7 +114,7 @@ index d7ea2e747f58a0bd3c83aca56226f61de31cf677..a772e504e672cdd9153199b6af460004
              }),
              mark,
              kept,
-@@ -179,6 +183,12 @@ impl RtComputeEncoder {
+@@ -178,6 +182,12 @@ impl RtComputeEncoder {
          }
      }
  
@@ -125,7 +127,7 @@ index d7ea2e747f58a0bd3c83aca56226f61de31cf677..a772e504e672cdd9153199b6af460004
      /// A dispatch at `sel` that [`held`] did not make, `refused`: skipped where its stage's fill
      /// failed or breached ([`skipped`]), its command buffer failing with `Internal` (1)
      /// ([`Kept::fail_internal`]); otherwise rt's refusal.
-@@ -550,6 +560,42 @@ fn note_names(names: &mut EncoderNames, cmd: &ComputeCmd<'_, RtPlatform>) {
+@@ -549,6 +559,42 @@ fn note_names(names: &mut EncoderNames, cmd: &ComputeCmd<'_, RtPlatform>) {
      }
  }
  
@@ -168,7 +170,7 @@ index d7ea2e747f58a0bd3c83aca56226f61de31cf677..a772e504e672cdd9153199b6af460004
  /// Notes in `names` the resources a `useResources:` call declares, by their names (an indirect
  /// command buffer, which rt builds none of, as none).
  pub(super) fn note_declared(
-@@ -578,6 +624,17 @@ impl RtObj<RtComputeEncoder> {
+@@ -577,6 +623,17 @@ impl RtObj<RtComputeEncoder> {
          if let Some(names) = open.naming.names() {
              note_names(names, &cmd);
          }
@@ -186,7 +188,7 @@ index d7ea2e747f58a0bd3c83aca56226f61de31cf677..a772e504e672cdd9153199b6af460004
          let stopped = self.command(&mut open, cmd).err();
          let functions = match (&stopped, &open.kernel) {
              (Some(Stop::Rt(_) | Stop::Unbuilt(_)), Some(kernel)) if dispatch => {
-@@ -587,6 +644,9 @@ impl RtObj<RtComputeEncoder> {
+@@ -586,6 +643,9 @@ impl RtObj<RtComputeEncoder> {
          };
          if ending && let Some(e) = open.rt.take() {
              e.end_encoding();
@@ -197,20 +199,14 @@ index d7ea2e747f58a0bd3c83aca56226f61de31cf677..a772e504e672cdd9153199b6af460004
              open.naming.end();
          }
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
-index 95807c3782c1a32eaa5a701b2981516cdd993cb1..4d4cfe87180263c1cf96ec53906081088e6a4972 100644
+index a6c7ae9dcf6a3f82831436f028ca7669378d2daf..018a0f9304c7bcf7f3615451b60c4706c4333714 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
-@@ -4567,16 +4567,16 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
+@@ -6369,3 +6369,88 @@ mod tests {
+         assert_eq!(bgra8.name.as_deref(), Some("MTLPixelFormatBGRA8Unorm"));
      }
  }
- 
--struct TextureCopyStep {
--    slice: u32,
--    level: u32,
--    size: [u32; 3],
--    offset: u64,
--    bytes_per_row: u64,
--    bytes_per_image: u64,
++
 +pub(super) struct TextureCopyStep {
 +    pub(super) slice: u32,
 +    pub(super) level: u32,
@@ -218,13 +214,83 @@ index 95807c3782c1a32eaa5a701b2981516cdd993cb1..4d4cfe87180263c1cf96ec5390608108
 +    pub(super) offset: u64,
 +    pub(super) bytes_per_row: u64,
 +    pub(super) bytes_per_image: u64,
- }
- 
--fn texture_copy_plan(
++}
++
 +pub(super) fn texture_copy_plan(
-     rt: &rt::Device,
-     desc: &rt::TextureDescriptor,
- ) -> Option<(Vec<TextureCopyStep>, u64)> {
++    rt: &rt::Device,
++    desc: &rt::TextureDescriptor,
++) -> Option<(Vec<TextureCopyStep>, u64)> {
++    if desc.sample_count > 1 || desc.storage_mode == rt::StorageMode::Memoryless {
++        return None;
++    }
++    // Depth and stencil formats, which a standalone texture's read and write leave out.
++    if matches!(
++        desc.pixel_format,
++        rt::PixelFormat::Depth16Unorm
++            | rt::PixelFormat::Depth32Float
++            | rt::PixelFormat::Stencil8
++            | rt::PixelFormat::Depth24UnormStencil8
++            | rt::PixelFormat::Depth32FloatStencil8
++            | rt::PixelFormat::X32Stencil8
++            | rt::PixelFormat::X24Stencil8
++    ) {
++        return None;
++    }
++    let info = rt.pixel_format_info(u64::from(desc.pixel_format.as_raw()));
++    let block_bytes = info.words[0];
++    if block_bytes == 0 {
++        return None;
++    }
++    let (block_w, block_h, block_d) = if info.flags & 0x400 != 0 {
++        (
++            info.words[1].max(1),
++            info.words[2].max(1),
++            info.words[3].max(1),
++        )
++    } else {
++        (1, 1, 1)
++    };
++    let slices = match desc.texture_type {
++        rt::TextureType::Cube | rt::TextureType::CubeArray => desc.array_length.checked_mul(6)?,
++        rt::TextureType::Type3D => 1,
++        _ => desc.array_length.max(1),
++    };
++    let levels = desc.mipmap_level_count.max(1);
++    let mut plan = Vec::with_capacity((slices as usize).saturating_mul(levels as usize));
++    let mut offset: u64 = 0;
++    for slice in 0..slices {
++        for level in 0..levels {
++            let w = (desc.width >> level).max(1);
++            let h = match desc.texture_type {
++                rt::TextureType::Type1D | rt::TextureType::Type1DArray => 1,
++                _ => (desc.height >> level).max(1),
++            };
++            let d = match desc.texture_type {
++                rt::TextureType::Type3D => (desc.depth >> level).max(1),
++                _ => 1,
++            };
++            let bx = u64::from(w).div_ceil(block_w);
++            let by = u64::from(h).div_ceil(block_h);
++            let bz = u64::from(d).div_ceil(block_d);
++            let raw_bpr = bx.checked_mul(block_bytes)?;
++            let bpr = (raw_bpr + 15) & !15;
++            let bpi = bpr.checked_mul(by)?;
++            let step_bytes = bpi.checked_mul(bz)?;
++            offset = (offset + 15) & !15;
++            plan.push(TextureCopyStep {
++                slice,
++                level,
++                size: [w, h, d],
++                offset,
++                bytes_per_row: bpr,
++                bytes_per_image: bpi,
++            });
++            offset = offset.checked_add(step_bytes)?;
++        }
++    }
++    Some((plan, offset))
++}
++
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/dump.rs b/crates/reims-vgpu-vulkan/src/rt_platform/dump.rs
 new file mode 100644
 index 0000000000000000000000000000000000000000..86d47343be7569a76d8fad4a14f8d2536e3a3924
@@ -537,27 +603,27 @@ index 0000000000000000000000000000000000000000..86d47343be7569a76d8fad4a14f8d253
 +    }
 +}
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/render.rs b/crates/reims-vgpu-vulkan/src/rt_platform/render.rs
-index d540c7a199506b367699e434967ff7eceb5302d1..6a89aa782fbe891eb7fa67b1a2f0cbc070b3e4a1 100644
+index 0e15d227907d2409684042661cdb8b7739c8c142..151f2d93defe47f882073e9825141991286d499c 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/render.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/render.rs
-@@ -155,6 +155,7 @@ use super::command::{Kept, OpenMark};
- use super::compute::{declared, resource_usage, slots, small};
+@@ -173,6 +173,7 @@ use super::command::{Kept, OpenMark};
+ use super::compute::{declared, resource_usage, size, slots, small};
  use super::copied::Used;
  use super::diag::{self, Bound, Point, Target, Use};
 +use super::dump::Dump;
  use super::fault::{EncoderKind, EncoderNames, Naming};
  use super::pipeline::dimensions;
- use super::render_pipeline::{Formats, Raster, RtRenderPipeline};
-@@ -200,6 +201,8 @@ struct Open {
-     /// Currently bound copied buffers per stage (`0..31`) and the active pipeline's writable
-     /// buffer slot masks, so read-only shader buffers avoid unnecessary `merge_back` syncs.
+ use super::render_pipeline::{Formats, Raster, RtRenderPipeline, StageMasks};
+@@ -217,6 +218,8 @@ struct Open {
+     naming: Naming,
+     /// The buffers over copies, by stage, that a later draw can write.
      copied_buffers: CopiedBuffers,
 +    /// What it copies out as it ends (`super::dump`), off by default.
 +    dump: Option<Box<Dump>>,
  }
  
- /// Tracks copied buffers bound to vertex/fragment buffer slots (`0..31`) so draws only mark
-@@ -293,6 +296,7 @@ impl RtRenderEncoder {
+ #[derive(Default)]
+@@ -317,6 +320,7 @@ impl RtRenderEncoder {
                  seen: Seen::default(),
                  naming: Naming::new(kept.encoded(), names),
                  copied_buffers: CopiedBuffers::default(),
@@ -565,7 +631,7 @@ index d540c7a199506b367699e434967ff7eceb5302d1..6a89aa782fbe891eb7fa67b1a2f0cbc0
              })),
              mark,
              kept,
-@@ -301,6 +305,12 @@ impl RtRenderEncoder {
+@@ -325,6 +329,12 @@ impl RtRenderEncoder {
          }
      }
  
@@ -578,7 +644,7 @@ index d540c7a199506b367699e434967ff7eceb5302d1..6a89aa782fbe891eb7fa67b1a2f0cbc0
      /// What a draw of the state `seen` set asked of the pass's attachments, for the first line of
      /// rt's refusal of it as a state of other formats ([`FormatsDetail`]).
      fn formats(&self, seen: &Seen) -> FormatsDetail {
-@@ -1506,6 +1516,95 @@ fn note_names(names: &mut EncoderNames, cmd: &RenderCmd<'_, RtPlatform>) {
+@@ -1647,6 +1657,95 @@ fn note_names(names: &mut EncoderNames, cmd: &RenderCmd<'_, RtPlatform>) {
      }
  }
  
@@ -672,21 +738,19 @@ index d540c7a199506b367699e434967ff7eceb5302d1..6a89aa782fbe891eb7fa67b1a2f0cbc0
 +}
 +
  impl RtObj<RtRenderEncoder> {
-     /// `draws` under one hold of the encoder, each draw's bind and draw rt's call in order, as
-     /// the commands one at a time would make them ([`RenderEncoder::encode_draws`]): each bound
-@@ -1536,7 +1635,11 @@ impl RtObj<RtRenderEncoder> {
+     /// `run` under one hold of the encoder, each command rt's call in order, as the commands one at
+     /// a time would make them ([`RenderEncoder::encode_run`]): each bound buffer named for the
+@@ -1672,7 +1771,9 @@ impl RtObj<RtRenderEncoder> {
              seen,
              naming,
              copied_buffers,
 +            dump,
          } = &mut *open;
-+        if dump.is_some() {
-+            return None;
-+        }
-         let (Some(encoder), Some(_), Some(names)) = (rt, pipeline, naming.names()) else {
++        if dump.is_some() { return None; }
+         let (Some(encoder), Some(names)) = (rt, naming.names()) else {
              return None;
          };
-@@ -1610,10 +1713,21 @@ impl RenderEncoder<RtPlatform> for RtObj<RtRenderEncoder> {
+@@ -1887,10 +1988,21 @@ impl RenderEncoder<RtPlatform> for RtObj<RtRenderEncoder> {
              if let Some(names) = open.naming.names() {
                  note_names(names, &cmd);
              }
@@ -706,5 +770,5 @@ index d540c7a199506b367699e434967ff7eceb5302d1..6a89aa782fbe891eb7fa67b1a2f0cbc0
 +                    dump.end();
 +                }
                  self.mark.end();
+                 open.copied_buffers = CopiedBuffers::default();
                  open.naming.end();
-             }

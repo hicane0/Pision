@@ -33,14 +33,14 @@ Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
  crates/metal2vulkan-runtime/src/device.rs     |  22 ++
  .../metal2vulkan-runtime/src/driver_bugs.rs   |  18 ++
  crates/metal2vulkan-runtime/src/floor.rs      |   6 +
- crates/metal2vulkan-runtime/src/pass.rs       |  68 +++++-
- .../src/render_encoder.rs                     |  20 +-
+ crates/metal2vulkan-runtime/src/pass.rs       |  53 ++++-
+ .../src/render_encoder.rs                     |  12 +-
  .../src/tests/depth_clears.rs                 | 208 ++++++++++++++++++
- .../src/tests/driver_bugs.rs                  |  38 +++-
+ .../src/tests/driver_bugs.rs                  |  31 +++
  .../metal2vulkan-runtime/src/tests/labels.rs  |   1 +
  crates/metal2vulkan-runtime/src/tests/mod.rs  |   2 +
  crates/metal2vulkan/tests/api_signatures.tsv  |   1 +
- 12 files changed, 534 insertions(+), 13 deletions(-)
+ 12 files changed, 511 insertions(+), 6 deletions(-)
  create mode 100644 crates/metal2vulkan-devtools/repros/drawless_depth_clear/main.c
  create mode 100644 crates/metal2vulkan-runtime/src/tests/depth_clears.rs
 
@@ -201,12 +201,12 @@ index 0000000000000000000000000000000000000000..3e811d30058a6012520d21797b25c0d6
 +    printf("%-24s %5d rounds, %d slow, longest %.1f ms\n", form, rounds, slow, longest * 1e3); fflush(stdout); _Exit(0);
 +}
 diff --git a/crates/metal2vulkan-runtime/README.md b/crates/metal2vulkan-runtime/README.md
-index 5b2c21704f2a9d3d3341fc38b97a755f63eb75f9..d80eb7cb1614f6e4f196338b05cf425885f71af2 100644
+index 5b0f87cbad25a6a4a869b70e6eb428fdede30936..b6570144fa52cb82f1ec99571e124cabea3e4582 100644
 --- a/crates/metal2vulkan-runtime/README.md
 +++ b/crates/metal2vulkan-runtime/README.md
-@@ -9631,6 +9631,19 @@ where the device reports it:
- |---|---|---|
- | `colorWriteEnable` | `VkPhysicalDeviceColorWriteEnableFeaturesEXT` | the colour writes of a content that states of a full and of an empty write mask share, set at each draw where they change |
+@@ -11057,6 +11057,19 @@ enables neither for them, and an indirect command buffer is refused
+ | `multiDrawIndirect` | `VkPhysicalDeviceFeatures` | an execution's commands as the draws of one `vkCmdDrawIndirect` over their records |
+ | `drawIndirectCount` | `VkPhysicalDeviceVulkan12Features` | the same over a range a buffer holds, each part's count the count kernel's (`vkCmdDrawIndirectCount`) |
  
 +### Passes that only clear a depth
 +
@@ -225,10 +225,10 @@ index 5b2c21704f2a9d3d3341fc38b97a755f63eb75f9..d80eb7cb1614f6e4f196338b05cf4258
  
  A fragment function that stores to memory and draws nothing else runs for every fragment, as Metal
 diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
-index 0039731f5bc29ffddc59273a1640e82ca86c4545..8819667a89dd5d17a20997b24b2288d449789e96 100644
+index 79c1fa369ceed5bbe25e36a327acad92e2102b67..fcd02747147001e9b22ef8db7f6a060af0607180 100644
 --- a/crates/metal2vulkan-runtime/src/device.rs
 +++ b/crates/metal2vulkan-runtime/src/device.rs
-@@ -385,6 +385,12 @@ pub(crate) struct Core {
+@@ -407,6 +407,12 @@ pub(crate) struct Core {
      /// are all it does writes zero to a colour, its colour writes off at the draw
      /// (`crate::render`, `stores_kept_by`).
      pub(crate) drops_lone_stores: bool,
@@ -241,7 +241,7 @@ index 0039731f5bc29ffddc59273a1640e82ca86c4545..8819667a89dd5d17a20997b24b2288d4
      /// `DriverBug::DeclaredSharedHeapCoherence` applies to this device's driver: keep full cache
      /// maintenance for runtime-allocated Shared heaps declared via `use_heap`.
      pub(crate) keep_declared_shared_heap_coherence: bool,
-@@ -1446,6 +1452,11 @@ impl Device {
+@@ -1629,6 +1635,11 @@ impl Device {
              drops_lone_stores: capabilities
                  .driver_bugs
                  .contains(&floor::DriverBug::DroppedStores),
@@ -253,7 +253,7 @@ index 0039731f5bc29ffddc59273a1640e82ca86c4545..8819667a89dd5d17a20997b24b2288d4
              keep_declared_shared_heap_coherence: capabilities
                  .driver_bugs
                  .contains(&floor::DriverBug::DeclaredSharedHeapCoherence),
-@@ -2508,6 +2519,17 @@ impl Core {
+@@ -2861,6 +2872,17 @@ impl Core {
          self.tile_image_color_read && (samples == 1 || !self.avoid_multisample_tile_read)
      }
  
@@ -272,10 +272,10 @@ index 0039731f5bc29ffddc59273a1640e82ca86c4545..8819667a89dd5d17a20997b24b2288d4
      /// blends that cannot be expressed by fixed-function blending.
      pub(crate) fn use_inputs(&self, samples: u32) -> bool {
 diff --git a/crates/metal2vulkan-runtime/src/driver_bugs.rs b/crates/metal2vulkan-runtime/src/driver_bugs.rs
-index c3d7762b8d5f1c0440245a5c7fc41e6a1f1c66a2..f4f76f404720fe8a42b25c0d4cf80f6b090cdac7 100644
+index 740d236511f451ebebe8df71aa98df3bf497dfdc..618766d187347b8996269a979107082619dc0a51 100644
 --- a/crates/metal2vulkan-runtime/src/driver_bugs.rs
 +++ b/crates/metal2vulkan-runtime/src/driver_bugs.rs
-@@ -227,6 +227,24 @@ const ROWS: &[Row] = rows! {
+@@ -396,6 +396,24 @@ const ROWS: &[Row] = rows! {
          versions: 0x8035_7000..,
          repro: "crates/metal2vulkan-devtools/repros/dropped_stores/main.c",
      },
@@ -301,10 +301,10 @@ index c3d7762b8d5f1c0440245a5c7fc41e6a1f1c66a2..f4f76f404720fe8a42b25c0d4cf80f6b
  
  /// The bugs of the rows that apply to a driver of ID `driver` at version `version` and
 diff --git a/crates/metal2vulkan-runtime/src/floor.rs b/crates/metal2vulkan-runtime/src/floor.rs
-index 0b31ca9e9f4692bcbad28391405538e7690e7b09..6f1bc824051126e0b9877a033c74585f1e536a82 100644
+index 7b92972a7231e2ed34ebab4dc514817690f73b1e..809c5ba549ef64c2aef057ec784f0464e1f48298 100644
 --- a/crates/metal2vulkan-runtime/src/floor.rs
 +++ b/crates/metal2vulkan-runtime/src/floor.rs
-@@ -1392,6 +1392,12 @@ pub enum DriverBug {
+@@ -1499,6 +1499,12 @@ pub enum DriverBug {
      /// nothing else. RealityKit's occlusion queries mark what they see so. Such a function writes
      /// zero to a colour of its pass, and the draw turns the colour writes off.
      DroppedStores,
@@ -318,11 +318,11 @@ index 0b31ca9e9f4692bcbad28391405538e7690e7b09..6f1bc824051126e0b9877a033c74585f
      /// maintenance during rapid compositing/scrolling; direct host-pointer imports keep
      /// declaration tracking unchanged.
 diff --git a/crates/metal2vulkan-runtime/src/pass.rs b/crates/metal2vulkan-runtime/src/pass.rs
-index b26c71c30edac85aabe4d4fd63f03b7dc8efadc8..2e565d5c81a0ea3fdfffe23109622bd8911e6a87 100644
+index 7c13fce68e1f37e4ecbecdd96363f26314e40fad..d45be86e63665f014f548ae8a73bf9055d911d36 100644
 --- a/crates/metal2vulkan-runtime/src/pass.rs
 +++ b/crates/metal2vulkan-runtime/src/pass.rs
-@@ -1269,6 +1269,11 @@ impl Pass {
-         (self.each_target()).any(|t| t.load == vk::AttachmentLoadOp::CLEAR)
+@@ -1412,6 +1412,11 @@ impl Pass {
+             .fold(0, |mask, (color, _)| mask | 1 << color)
      }
  
 +    /// Whether its rendering's load clears a depth or a stencil attachment beside no colour.
@@ -333,9 +333,9 @@ index b26c71c30edac85aabe4d4fd63f03b7dc8efadc8..2e565d5c81a0ea3fdfffe23109622bd8
      /// Whether its rendering's load writes an attachment: one it clears or does not care for.
      pub(crate) fn loads_write(&self) -> bool {
          (self.each_target()).any(|t| t.load != vk::AttachmentLoadOp::LOAD)
-@@ -1336,13 +1341,13 @@ impl Pass {
+@@ -1558,13 +1563,13 @@ impl Pass {
          }
-         // SAFETY: as the caller states.
+         // SAFETY: as the caller states, recording inline.
          unsafe {
 -            self.begin_dynamic(
 +            let _area = self.begin_dynamic(
@@ -349,33 +349,14 @@ index b26c71c30edac85aabe4d4fd63f03b7dc8efadc8..2e565d5c81a0ea3fdfffe23109622bd8
          };
      }
  
-@@ -1384,17 +1389,64 @@ impl Pass {
+@@ -1605,6 +1610,47 @@ impl Pass {
          }
-         // SAFETY: as the caller states.
-         unsafe {
--            self.begin_dynamic(
-+            let _area = self.begin_dynamic(
-                 device,
-                 command,
-                 false,
-                 vk::RenderingFlags::empty(),
-                 self.discard,
--            )
-+            );
-         };
-         self.discard
      }
  
-+    /// Begins a final drawless rendering that clears a depth or a stencil attachment beside no
-+    /// colour ([`clears_depth_alone`](Self::clears_depth_alone)), without the load that faults on
-+    /// some drivers (`floor::DriverBug::DrawlessDepthClear`): each aspect the load would clear is
-+    /// not cared for, and cleared by a command over the whole render area. Always a dynamic
-+    /// rendering, which the pass ends as such from now. The attachments of `discard` are not
-+    /// stored.
++    /// Clear inside a drawless depth-only rendering on affected Qualcomm drivers.
 +    ///
 +    /// # Safety
-+    ///
-+    /// As [`begin`](Self::begin). The rendering must end without interruption.
++    /// As [`Self::begin`], on the primary before the final store.
 +    pub(crate) unsafe fn begin_clearing_inside(
 +        &mut self,
 +        device: &ash::Device,
@@ -413,43 +394,19 @@ index b26c71c30edac85aabe4d4fd63f03b7dc8efadc8..2e565d5c81a0ea3fdfffe23109622bd8
 +        unsafe { device.cmd_clear_attachments(command, &clears, &whole) };
 +    }
 +
-     /// Begins the pass's first rendering in `command` to execute a deferred secondary command
-     /// buffer, applying `VK_ATTACHMENT_STORE_OP_DONT_CARE` to discardable attachments only when
-     /// `final_store` is true. Returns the omitted store mask.
-@@ -1419,13 +1471,13 @@ impl Pass {
-         };
-         // SAFETY: as the caller states.
-         unsafe {
--            self.begin_dynamic(
-+            let _area = self.begin_dynamic(
-                 device,
-                 command,
-                 false,
-                 vk::RenderingFlags::CONTENTS_SECONDARY_COMMAND_BUFFERS,
-                 mask,
--            )
-+            );
-         };
-         mask
-     }
-@@ -1447,6 +1499,7 @@ impl Pass {
-         }
-     }
- 
-+    /// Begins the pass's rendering as a dynamic one, and says which render area it has.
-     unsafe fn begin_dynamic(
-         &self,
-         device: &ash::Device,
-@@ -1454,7 +1507,7 @@ impl Pass {
+     /// Begin dynamic rendering. Only the final store of an uninterrupted pass
+     /// recorded in a secondary can omit memoryless stores.
+     ///
+@@ -1618,7 +1664,7 @@ impl Pass {
          resumed: bool,
          flags: vk::RenderingFlags,
          discard: DiscardMask,
 -    ) {
 +    ) -> vk::Rect2D {
-         let color_info = |(i, c): (usize, &Option<Target>)| {
-             c.as_ref().map_or_else(Default::default, |t| {
-                 let info = t.info(resumed);
-@@ -1524,6 +1577,7 @@ impl Pass {
+         let info = |t: &Target, skip: bool| {
+             let info = t.info(resumed);
+             if skip && info.store_op == vk::AttachmentStoreOp::STORE {
+@@ -1683,6 +1729,7 @@ impl Pass {
          // `maxFramebufferLayers` (`Pass::check`), and a depth and a stencil attachment both set are
          // one view.
          unsafe { device.cmd_begin_rendering(command, &info) };
@@ -458,37 +415,42 @@ index b26c71c30edac85aabe4d4fd63f03b7dc8efadc8..2e565d5c81a0ea3fdfffe23109622bd8
  
      /// Ends the pass's rendering in `command`: `vkCmdEndRendering`, or `vkCmdEndRenderPass2` of a
 diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
-index eacdacd659bef15ce042538d8bb636c48a4845da..9c4200b632016f622f76d47a67ae98478fb150c8 100644
+index a62a669d758e12765f866cd000c446389bb63f99..9cc5d5b785e1c0a9c60feed8b469b84d4e0f807c 100644
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
-@@ -7305,9 +7305,25 @@ impl RenderCommandEncoder {
-         if self.begun {
-             return Ok(());
-         }
--        self.ensure_pass_objects()?;
-+        let inside = self.core.clears_depth_inside() && self.pass.clears_depth_alone();
-+        if !inside {
-+            self.ensure_pass_objects()?;
-+        }
+@@ -8794,7 +8794,13 @@ impl RenderCommandEncoder {
+         self.flush_away();
          self.begun = true;
--        if self.discard_allowed && !self.pass.discard.is_empty() {
-+        if inside {
-+            let mask = match self.discard_allowed {
-+                true => self.pass.discard,
-+                false => crate::pass::DiscardMask::EMPTY,
-+            };
-+            // SAFETY: the primary is outside any rendering and ends immediately after this.
-+            unsafe {
-+                self.pass
-+                    .begin_clearing_inside(&self.core.device, self.command, mask)
-+            };
-+            if let Some(trace) = (self.building.as_mut()).and_then(|b| b.pass_trace()) {
-+                trace.discard(mask);
-+            }
-+        } else if self.discard_allowed && !self.pass.discard.is_empty() {
-             // SAFETY: the primary is outside any rendering and ends immediately after this.
-             let mask = unsafe {
-                 self.pass
+         // A secondary inherits the rendering. Its primary begins it in execute_secondary.
+-        if final_store && !self.discard.is_empty() {
++        if final_store && self.core.clears_depth_inside() && self.pass.clears_depth_alone() {
++            self.count_rendering();
++            let mask = self.discard;
++            // SAFETY: final inline rendering after the first barrier, with no draw to follow.
++            unsafe { self.pass.begin_clearing_inside(&self.core.device, self.command, mask) };
++            if let Some(trace) = self.building().pass_trace() { trace.discard(mask); }
++        } else if final_store && !self.discard.is_empty() {
+             self.count_rendering();
+             let device = &self.core.device;
+             // SAFETY: the primary records inline outside rendering, the load layouts
+@@ -8803,7 +8809,7 @@ impl RenderCommandEncoder {
+                 if let Some(objects) = &self.pass.objects {
+                     objects.execute(device, self.command, &self.pass, None, self.discard)
+                 } else {
+-                    self.pass.begin_dynamic(
++                    let _ = self.pass.begin_dynamic(
+                         device,
+                         self.command,
+                         false,
+@@ -8909,7 +8915,7 @@ impl RenderCommandEncoder {
+                 // SAFETY: the primary is outside rendering. The ended secondary inherits the
+                 // dynamic pass's attachment formats, view mask and sample count.
+                 unsafe {
+-                    self.pass.begin_dynamic(
++                    let _ = self.pass.begin_dynamic(
+                         device,
+                         primary,
+                         false,
 diff --git a/crates/metal2vulkan-runtime/src/tests/depth_clears.rs b/crates/metal2vulkan-runtime/src/tests/depth_clears.rs
 new file mode 100644
 index 0000000000000000000000000000000000000000..d35d2243868216b8e8d02053643fb66360ee3360
@@ -704,7 +666,7 @@ index 0000000000000000000000000000000000000000..d35d2243868216b8e8d02053643fb663
 +    }
 +}
 diff --git a/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs b/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs
-index 173e26e777523edf0913d8b0ff33350867aadb15..e55847d0d9e512d7b2ef29d701bd91b54faa9401 100644
+index ea32326826846c61d0c187dd3f2a0b3eb9df26d2..0079d40cff1c7212b9baf9563af7a9f90bd82872 100644
 --- a/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs
 @@ -67,6 +67,21 @@ fn the_dropped_stores_row_applies_to_qualcomm_alone() {
@@ -729,20 +691,27 @@ index 173e26e777523edf0913d8b0ff33350867aadb15..e55847d0d9e512d7b2ef29d701bd91b5
  /// Verified-clean ARM Mali r49p1 DDK `driverInfo` builds captured on MediaTek MT6991
  /// (Mali-G925 MC11) and MediaTek MT6899 (Mali-G720 MC7).
  const MALI_R49P1_03BET0_VERIFIED: &[&[u8]] = &[
-@@ -83,9 +98,18 @@ const AMDVLK_2025_Q2_1: u32 = (2 << 22) | 349;
- /// `VK_MAKE_VERSION(26, 3, 2)`.
- const MESA_26_3_2: u32 = vk::make_api_version(0, 26, 3, 2);
- 
--/// The open-ended rows that apply to `driver` at every version.
--fn rows_of(driver: vk::DriverId) -> &'static [DriverBug] {
+@@ -110,6 +125,11 @@ const MESA_KOSMICKRISP: vk::DriverId = vk::DriverId::from_raw(28);
+ /// raster-order writes, input attachment reads, and capture-replay rows on Qualcomm's and the
+ /// indirect patch instances row on KosmicKrisp, each at every version, and the drawless resolve
+ /// row on Qualcomm's from [`QUALCOMM_512_842_3`].
 +/// The driver version Qualcomm's rows were measured at, an Adreno 840's.
 +const ADRENO_840: u32 = 0x8035_7000;
 +
 +/// The open-ended rows that apply to `driver` at `version`: Qualcomm's from the version they were
 +/// measured at, the others' at every version.
-+fn rows_of(driver: vk::DriverId, version: u32) -> &'static [DriverBug] {
+ fn rows_of(driver: vk::DriverId, version: u32) -> &'static [DriverBug] {
      match driver {
+         vk::DriverId::NVIDIA_PROPRIETARY => &[DriverBug::CaptureReplay],
+@@ -119,6 +139,15 @@ fn rows_of(driver: vk::DriverId, version: u32) -> &'static [DriverBug] {
+         vk::DriverId::INTEL_PROPRIETARY_WINDOWS => {
+             &[DriverBug::CaptureReplay, DriverBug::MultisampleStencilCopy]
+         }
 +        vk::DriverId::QUALCOMM_PROPRIETARY if version >= ADRENO_840 => &[
++            DriverBug::RasterOrderWrites,
++            DriverBug::InputAttachmentReads,
++            DriverBug::DrawlessResolve,
++            DriverBug::CaptureReplay,
 +            DriverBug::ListedViewChannels,
 +            DriverBug::DroppedStores,
 +            DriverBug::DrawlessDepthClear,
@@ -750,54 +719,32 @@ index 173e26e777523edf0913d8b0ff33350867aadb15..e55847d0d9e512d7b2ef29d701bd91b5
          vk::DriverId::MESA_LLVMPIPE => &[DriverBug::BlockingSyncFdExport],
          vk::DriverId::AMD_OPEN_SOURCE | vk::DriverId::AMD_PROPRIETARY => {
              &[DriverBug::PipelineLibraries]
-@@ -116,6 +140,8 @@ fn each_row_applies_to_its_own_driver_alone() {
-         MESA_26_3_2,
-         MESA_26_3_2 + 1,
-         vk::make_api_version(0, 27, 0, 0),
+@@ -192,6 +221,8 @@ fn each_row_applies_to_its_own_driver_alone() {
+         QUALCOMM_512_842_3 - 1,
+         QUALCOMM_512_842_3,
+         QUALCOMM_512_842_3 + 1,
 +        ADRENO_840 - 1,
 +        ADRENO_840,
          u32::MAX,
      ];
      let named = [
-@@ -132,7 +158,11 @@ fn each_row_applies_to_its_own_driver_alone() {
-         {
-             let bugs = applying_to(driver, version, b"");
-             let id = driver.as_raw();
--            assert_eq!(bugs, rows_of(driver), "driver ID {id} at {version:#x}");
-+            assert_eq!(
-+                bugs,
-+                rows_of(driver, version),
-+                "driver ID {id} at {version:#x}"
-+            );
-         }
-     }
- }
-@@ -373,7 +403,7 @@ fn every_device_of_the_cfgs_kind_holds_its_drivers_rows() {
-                 DriverBug::SecondaryInDynamicRendering,
-             ]
-         } else {
--            rows_of(driver.driver_id)
-+            rows_of(driver.driver_id, version)
-         };
-         assert_eq!(
-             capabilities.driver_bugs,
 diff --git a/crates/metal2vulkan-runtime/src/tests/labels.rs b/crates/metal2vulkan-runtime/src/tests/labels.rs
-index 1b0d45ccad148b6f73e69e385c7be24c81e47479..557528eb575160afa122019f8ac4e3b378aae70f 100644
+index 93cad70984dd189626ff54266223fe1b60959647..3ad7e9258a4ee4de1c6d32e143fa381c2f653df6 100644
 --- a/crates/metal2vulkan-runtime/src/tests/labels.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
-@@ -386,6 +386,7 @@ labels! {
-     DeepThreadgroupsGridWords = "deep_threadgroups_grid_words",
+@@ -443,6 +443,7 @@ labels! {
      DeepThreadgroupsLiteralSizes = "deep_threadgroups_literal_sizes",
      DefaultSamplePositions = "default_sample_positions",
+     DepthPlanePairs = "depth_plane_pairs",
 +    DepthClears = "depth_clears",
      DepthPlanes = "depth_planes",
      DepthStencilCopy = "depth_stencil_copy",
      DepthStencilRoute = "depth_stencil_route",
 diff --git a/crates/metal2vulkan-runtime/src/tests/mod.rs b/crates/metal2vulkan-runtime/src/tests/mod.rs
-index a09b3e7b173435ec6ef9b7fa9ffc6fae8d80954b..0fdf53835869c10a50365acb2949191a13a6479c 100644
+index feba6a8c698176ae18b228e4c50a5c2ba89fc239..7a71bfcdf6cc954502ba06d6d348f569f10d63d6 100644
 --- a/crates/metal2vulkan-runtime/src/tests/mod.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/mod.rs
-@@ -51,6 +51,8 @@ mod d3d11;
+@@ -53,6 +53,8 @@ mod d3d11;
  mod d3d11_reads;
  mod deep_threadgroups;
  #[cfg(any(m2v_gpu, m2v_cpu_icd))]
@@ -807,14 +754,14 @@ index a09b3e7b173435ec6ef9b7fa9ffc6fae8d80954b..0fdf53835869c10a50365acb2949191a
  #[cfg(any(m2v_gpu, m2v_cpu_icd))]
  mod depth_stencil_copy;
 diff --git a/crates/metal2vulkan/tests/api_signatures.tsv b/crates/metal2vulkan/tests/api_signatures.tsv
-index ac1f77f4860ebb41589fc6f7202b77dee2a7efd4..a40835973ddd34ee3829b5c254fe7e5c1c8a2b93 100644
+index ae8a08e29b9a4cd822c5d2f0181a5974a2b1c79f..6acde96f5e1cab478be7a847f74a2f93370bc19c 100644
 --- a/crates/metal2vulkan/tests/api_signatures.tsv
 +++ b/crates/metal2vulkan/tests/api_signatures.tsv
-@@ -9447,6 +9447,7 @@ variant	metal2vulkan-runtime::YCbCrRange::Video	Video
- variant	metal2vulkan-runtime::floor::DriverBug::BlockingSyncFdExport	BlockingSyncFdExport
- variant	metal2vulkan-runtime::floor::DriverBug::DeclaredSharedHeapCoherence	DeclaredSharedHeapCoherence
+@@ -9553,6 +9553,7 @@ variant	metal2vulkan-runtime::floor::DriverBug::DrawlessResolve	DrawlessResolve
+ variant	metal2vulkan-runtime::floor::DriverBug::IndirectPatchInstances	IndirectPatchInstances
+ variant	metal2vulkan-runtime::floor::DriverBug::InputAttachmentReads	InputAttachmentReads
  variant	metal2vulkan-runtime::floor::DriverBug::LinearPlanePitch	LinearPlanePitch
 +variant	metal2vulkan-runtime::floor::DriverBug::DrawlessDepthClear	DrawlessDepthClear
  variant	metal2vulkan-runtime::floor::DriverBug::DroppedStores	DroppedStores
  variant	metal2vulkan-runtime::floor::DriverBug::ListedViewChannels	ListedViewChannels
- variant	metal2vulkan-runtime::floor::DriverBug::MultisampleTileRead	MultisampleTileRead
+ variant	metal2vulkan-runtime::floor::DriverBug::MultisampleStencilCopy	MultisampleStencilCopy

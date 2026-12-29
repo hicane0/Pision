@@ -32,10 +32,10 @@ index ef12f7179791f61a3416c4e809c6250d338bea09..ad707e50317bdf67103aedd93ec737f7
  	}
  	if (error)
 diff --git a/guest/bundle/src/RgfxMetalDevice.mm b/guest/bundle/src/RgfxMetalDevice.mm
-index 3bdd4e948d8af5262e134b62de67fa3cb2f4f7f3..baaa108e94cda96c9612d6ee0d520179eb94933e 100644
+index 3aa802da15ba3db569b9fb55cfefa507676ef58c..bd335cc6ea6b786f265326fb3a762b05051acc89 100644
 --- a/guest/bundle/src/RgfxMetalDevice.mm
 +++ b/guest/bundle/src/RgfxMetalDevice.mm
-@@ -64,6 +64,9 @@ namespace {
+@@ -67,6 +67,9 @@ namespace {
  // The largest object-lifecycle message the kext takes (ReimsGraphics::kLifecycleMessageMax):
  // half the control ring.
  constexpr uint32_t kLifecycleMessageMax = RGFX_CONTROL_RING_DATA_SIZE / 2;
@@ -45,7 +45,7 @@ index 3bdd4e948d8af5262e134b62de67fa3cb2f4f7f3..baaa108e94cda96c9612d6ee0d520179
  
  // What the lifecycle's forward reaches: the user client, and the reader its replies go to. A
  // pipeline create posted without waiting (rgfxKextSubmitDeferred) has its answer kept by the
-@@ -1425,6 +1428,7 @@ RGFX_LOG_UNRECOGNIZED
+@@ -1434,6 +1437,7 @@ RGFX_LOG_UNRECOGNIZED
  	_replyReader = new RgfxReplyReader();
  	_link.reader = _replyReader;
  	_controlRing = std::make_unique<RgfxRingWriter>(&rgfxKextSubmit, &_link, kLifecycleMessageMax);
@@ -95,10 +95,10 @@ index 645d793488c896eb9aa207f35bd1b85ad7a21bfb..5fc8a97e3cb492b62d6c7cdffd0272b7
  	}
  	if (error)
 diff --git a/guest/bundle/src/RgfxRingWriter.cpp b/guest/bundle/src/RgfxRingWriter.cpp
-index d9e0222c038f3483041850703939d8b82fbd8038..98df2d0cbecfe7b498b95039cbc754552f5a5ca9 100644
+index 2f5a109cc34ba776942acff85d096250a9e1652f..36293ed9ef8128302fc03b5c1fb5790853513200 100644
 --- a/guest/bundle/src/RgfxRingWriter.cpp
 +++ b/guest/bundle/src/RgfxRingWriter.cpp
-@@ -207,7 +207,7 @@ RgfxRingLaterArms::~RgfxRingLaterArms()
+@@ -208,7 +208,7 @@ RgfxRingLaterArms::~RgfxRingLaterArms()
  RgfxRingWriter::RgfxRingWriter(volatile uint8_t *ring_base, uint32_t data_size, uint32_t ring_id,
                                 RgfxDoorbell doorbell, void *doorbell_context)
      : m_header(ring_base), m_data(ring_base + RGFX_RING_HEADER_SIZE), m_dataSize(data_size),
@@ -107,7 +107,7 @@ index d9e0222c038f3483041850703939d8b82fbd8038..98df2d0cbecfe7b498b95039cbc75455
        m_doorbellContext(doorbell_context), m_forward(nullptr), m_forwardContext(nullptr),
        m_produced(0), m_nextSeqno(1)
  {
-@@ -218,8 +218,8 @@ RgfxRingWriter::RgfxRingWriter(volatile uint8_t *ring_base, uint32_t data_size,
+@@ -219,8 +219,8 @@ RgfxRingWriter::RgfxRingWriter(volatile uint8_t *ring_base, uint32_t data_size,
  }
  
  RgfxRingWriter::RgfxRingWriter(RgfxForward forward, void *forward_context, uint32_t max_size)
@@ -118,7 +118,7 @@ index d9e0222c038f3483041850703939d8b82fbd8038..98df2d0cbecfe7b498b95039cbc75455
        m_forwardContext(forward_context), m_produced(0), m_nextSeqno(1)
  {
  }
-@@ -371,12 +371,21 @@ bool RgfxRingWriter::forwardPost(RgfxForward forward, uint32_t type, const void
+@@ -372,12 +372,21 @@ bool RgfxRingWriter::forwardPost(RgfxForward forward, uint32_t type, const void
  	return true;
  }
  
@@ -141,7 +141,7 @@ index d9e0222c038f3483041850703939d8b82fbd8038..98df2d0cbecfe7b498b95039cbc75455
  		return false;
  	if (out_status)
  		*out_status = kRgfxNoAnswer;
-@@ -389,7 +398,7 @@ bool RgfxRingWriter::tryPostKnown(uint32_t type, const void *message, uint32_t s
+@@ -390,7 +399,7 @@ bool RgfxRingWriter::tryPostKnown(uint32_t type, const void *message, uint32_t s
  	*out_deferred = false;
  	if (!defers())
  		return tryPost(type, message, size, out_seqno);
@@ -150,7 +150,7 @@ index d9e0222c038f3483041850703939d8b82fbd8038..98df2d0cbecfe7b498b95039cbc75455
  		return false;
  	// What postLater() holds goes first.
  	if (!flushLater())
-@@ -414,7 +423,7 @@ bool RgfxRingWriter::tryPostShared(uint32_t type, const void *message, uint32_t
+@@ -415,7 +424,7 @@ bool RgfxRingWriter::tryPostShared(uint32_t type, const void *message, uint32_t
  	*out_deferred = false;
  	if (!shares())
  		return tryPost(type, message, size, out_seqno);
@@ -159,7 +159,7 @@ index d9e0222c038f3483041850703939d8b82fbd8038..98df2d0cbecfe7b498b95039cbc75455
  		return false;
  	if (!flushLater())
  		return false;
-@@ -524,7 +533,7 @@ bool RgfxRingWriter::tryPost(uint32_t type, const void *message, uint32_t size,
+@@ -525,7 +534,7 @@ bool RgfxRingWriter::tryPost(uint32_t type, const void *message, uint32_t size,
                               const std::function<void(uint64_t)> &beforePublish, bool answered,
                               uint32_t stampAt, RgfxPublishVia *via)
  {
@@ -169,7 +169,7 @@ index d9e0222c038f3483041850703939d8b82fbd8038..98df2d0cbecfe7b498b95039cbc75455
  	if (out_status)
  		*out_status = kRgfxNoAnswer;
 diff --git a/guest/bundle/src/RgfxRingWriter.hpp b/guest/bundle/src/RgfxRingWriter.hpp
-index 7dafad680ede4a7a2f703f50508b0f2615e5f2df..dbb0fc116a29ae0a17e745a797de8f9f07b40f03 100644
+index eb4752d42f40c728d828813ece2d9ad0fbd5778b..55d68741754e477ad7d875011b16f9488d324965 100644
 --- a/guest/bundle/src/RgfxRingWriter.hpp
 +++ b/guest/bundle/src/RgfxRingWriter.hpp
 @@ -332,6 +332,17 @@ public:
@@ -209,10 +209,10 @@ index 7dafad680ede4a7a2f703f50508b0f2615e5f2df..dbb0fc116a29ae0a17e745a797de8f9f
  	// postLater() holds first, then the message, stamped.
  	bool forwardPost(RgfxForward forward, uint32_t type, const void *message, uint32_t size,
 diff --git a/guest/bundle/src/RgfxSerializer.cpp b/guest/bundle/src/RgfxSerializer.cpp
-index df7c5d560b7f781b89355dedf08ff818449a8c93..7903daffda4567eb67b339478bbeea89900350a5 100644
+index ba7659e447323489b6b49f49c157bdb323d3e482..be55b0a9f86700387c6b3bf0c990343d6af77556 100644
 --- a/guest/bundle/src/RgfxSerializer.cpp
 +++ b/guest/bundle/src/RgfxSerializer.cpp
-@@ -1722,7 +1722,8 @@ RgfxCreated RgfxSerializer::createRenderPipeline(const RgfxRenderPipelineParams
+@@ -1755,7 +1755,8 @@ RgfxCreated RgfxSerializer::createRenderPipeline(const RgfxRenderPipelineParams
  	msg.max_fragment_call_stack_depth = p.max_fragment_call_stack_depth;
  
  	uint64_t total = roundUp8(head + tail.size());
@@ -222,7 +222,7 @@ index df7c5d560b7f781b89355dedf08ff818449a8c93..7903daffda4567eb67b339478bbeea89
  		out.posted = false;
  		return out;
  	}
-@@ -1809,7 +1810,8 @@ RgfxCreated RgfxSerializer::createMeshRenderPipeline(const RgfxMeshRenderPipelin
+@@ -1835,7 +1836,8 @@ RgfxCreated RgfxSerializer::createMeshRenderPipeline(const RgfxMeshRenderPipelin
  	}
  
  	uint64_t total = roundUp8(head + tail.size());
@@ -232,7 +232,7 @@ index df7c5d560b7f781b89355dedf08ff818449a8c93..7903daffda4567eb67b339478bbeea89
  		out.posted = false;
  		return out;
  	}
-@@ -1881,7 +1883,8 @@ RgfxCreated RgfxSerializer::createComputePipeline(const RgfxComputePipelineParam
+@@ -1900,7 +1902,8 @@ RgfxCreated RgfxSerializer::createComputePipeline(const RgfxComputePipelineParam
  	}
  
  	uint64_t total = roundUp8(head + tail.size());
@@ -243,10 +243,10 @@ index df7c5d560b7f781b89355dedf08ff818449a8c93..7903daffda4567eb67b339478bbeea89
  		return out;
  	}
 diff --git a/guest/bundle/src/RgfxSerializer.hpp b/guest/bundle/src/RgfxSerializer.hpp
-index 40d5a4acfaad4b75bd60593382e1ae2e9cace225..069235b898ed7f6ccd718ef2b2fab76d3ba7a77e 100644
+index 695b43ec2017c4f46fcefc55d4489e08d51a3d48..464b9ebe5c647765b17cbd0abdadf6d1aedf0011 100644
 --- a/guest/bundle/src/RgfxSerializer.hpp
 +++ b/guest/bundle/src/RgfxSerializer.hpp
-@@ -291,6 +291,8 @@ struct RgfxCreated {
+@@ -285,6 +285,8 @@ struct RgfxCreated {
  	bool sharesAddress = false;
  	/// A queue's (createQueue): the RGFX_QUEUE_* flags the kext granted it, 0 for none.
  	uint32_t queueFlags = 0;
@@ -256,10 +256,10 @@ index 40d5a4acfaad4b75bd60593382e1ae2e9cace225..069235b898ed7f6ccd718ef2b2fab76d
  
  /// A rasterization rate map's descriptor (MTLRasterizationRateMapDescriptor) as RATE_MAP_CREATE
 diff --git a/guest/bundle/tests/serializer_tests.cpp b/guest/bundle/tests/serializer_tests.cpp
-index 4701387d05b7d66f8bab6bd63b7b031836d76691..f9420ff7b38d6a910192ddfa94bc2d26dceed76e 100644
+index b8cda9e35c86f49f842a0710abae7362560c2518..d6e02cdf2b5c9a06da89f196e51fd5599f6af1f8 100644
 --- a/guest/bundle/tests/serializer_tests.cpp
 +++ b/guest/bundle/tests/serializer_tests.cpp
-@@ -3293,6 +3293,33 @@ void test_forwarded_lifecycle()
+@@ -3849,6 +3849,33 @@ void test_forwarded_lifecycle()
  	// Too large for the forward: refused before it is handed over.
  	std::vector<uint8_t> big(8192, 0);
  	CHECK(!writer.tryPost(RGFX_CMD_LIBRARY_CREATE, big.data(), 8192, nullptr));

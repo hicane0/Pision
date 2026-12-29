@@ -32,7 +32,7 @@ Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
  .../src/core/platform/device.rs               |   7 +
  .../src/core/testkit/impls/device.rs          |   5 +
  .../src/rt_platform/device.rs                 |   5 +
- crates/reims-vgpu/src/graphics.rs             |  29 +--
+ crates/reims-vgpu/src/graphics.rs             |  11 +-
  crates/reims-vgpu/src/graphics/tests.rs       |   1 +
  guest/bundle/src/RgfxCaps.hpp                 |   7 +
  guest/bundle/src/RgfxMetalDevice.h            |   4 +
@@ -41,13 +41,13 @@ Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
  guest/bundle/src/RgfxSeparateDepthStencil.mm  | 129 ++++++++++--
  guest/bundle/tests/serializer_tests.cpp       |   5 +
  guest/bundle/tests/shell_tests.mm             | 192 ++++++++++++++++++
- 15 files changed, 395 insertions(+), 31 deletions(-)
+ 15 files changed, 386 insertions(+), 22 deletions(-)
 
 diff --git a/crates/reims-vgpu-graphics/include/reims_graphics_wire.h b/crates/reims-vgpu-graphics/include/reims_graphics_wire.h
-index faef10cc062c78316c58434b401f51baa1050e8f..3748a4a612537eb6316ff23a5b12e004be37d850 100644
+index f0ae549b0138868412d00125f710480abc62defc..16902c3cd1ee2f65efa833606e9881eeb88588f8 100644
 --- a/crates/reims-vgpu-graphics/include/reims_graphics_wire.h
 +++ b/crates/reims-vgpu-graphics/include/reims_graphics_wire.h
-@@ -3827,6 +3827,12 @@
+@@ -3949,6 +3949,12 @@
  // the ring fails in the guest, with its size.
  #define RGFX_DEVICE_INFO_LARGE_CREATES (1 << 2)
  
@@ -60,7 +60,7 @@ index faef10cc062c78316c58434b401f51baa1050e8f..3748a4a612537eb6316ff23a5b12e004
  // The most bytes of a device name [`RgfxDeviceInfo`] carries: Vulkan's
  // `VK_MAX_PHYSICAL_DEVICE_NAME_SIZE`, so no host GPU's name is cut short.
  #define RGFX_DEVICE_NAME_LEN 256
-@@ -5594,13 +5600,14 @@ typedef struct {
+@@ -5716,13 +5722,14 @@ typedef struct {
    // the sampler's [`RgfxSamplerCreateExt`]; 0 from every other host, which wrote it as zero.
    // No host writes it yet.
    uint8_t sampler_reduction_support;
@@ -78,10 +78,10 @@ index faef10cc062c78316c58434b401f51baa1050e8f..3748a4a612537eb6316ff23a5b12e004
    // The bytes the host's GPU aligns the offset and rows of a linear BGRA8 image to, to make
    // one over a surface's bytes in place there, where the host offers the surfaces' pages
 diff --git a/crates/reims-vgpu-graphics/src/wire.rs b/crates/reims-vgpu-graphics/src/wire.rs
-index 365c3ffcce5dc6399add7b7bceb9b2548dca3a67..4700d7409d89a07556d6b962a8a6c54d3d03aff9 100644
+index a960d54e3993021bd3fd9607c1559cc29ee0921e..588bc831d9f9cdaf84dc338b9bae069ca342f262 100644
 --- a/crates/reims-vgpu-graphics/src/wire.rs
 +++ b/crates/reims-vgpu-graphics/src/wire.rs
-@@ -5503,6 +5503,11 @@ pub const RGFX_DEVICE_INFO_TILE_PIPELINES: u8 = 1 << 1;
+@@ -5680,6 +5680,11 @@ pub const RGFX_DEVICE_INFO_TILE_PIPELINES: u8 = 1 << 1;
  /// there in parts ([`RGFX_CMD_PIPELINE_CREATE_PART`]). Where it is clear, a create that does not fit
  /// the ring fails in the guest, with its size.
  pub const RGFX_DEVICE_INFO_LARGE_CREATES: u8 = 1 << 2;
@@ -93,7 +93,7 @@ index 365c3ffcce5dc6399add7b7bceb9b2548dca3a67..4700d7409d89a07556d6b962a8a6c54d
  
  /// The most bytes of a device name [`RgfxDeviceInfo`] carries: Vulkan's
  /// `VK_MAX_PHYSICAL_DEVICE_NAME_SIZE`, so no host GPU's name is cut short.
-@@ -5639,13 +5644,14 @@ pub struct RgfxDeviceInfo {
+@@ -5816,13 +5821,14 @@ pub struct RgfxDeviceInfo {
      /// the sampler's [`RgfxSamplerCreateExt`]; 0 from every other host, which wrote it as zero.
      /// No host writes it yet.
      pub sampler_reduction_support: u8,
@@ -111,10 +111,10 @@ index 365c3ffcce5dc6399add7b7bceb9b2548dca3a67..4700d7409d89a07556d6b962a8a6c54d
      /// The bytes the host's GPU aligns the offset and rows of a linear BGRA8 image to, to make
      /// one over a surface's bytes in place there, where the host offers the surfaces' pages
 diff --git a/crates/reims-vgpu-graphics/tests/header.rs b/crates/reims-vgpu-graphics/tests/header.rs
-index 4d9b0c38cad48e0d844d70beed281d2075fdcf86..dbd7e6674b67c881a273b649f9db11412ca5fd52 100644
+index 26b97f8bb2cf20e7912da429fefb0f518980981a..06bdf4e96baaaf29df0b378ef816bb7ac8086afd 100644
 --- a/crates/reims-vgpu-graphics/tests/header.rs
 +++ b/crates/reims-vgpu-graphics/tests/header.rs
-@@ -297,6 +297,7 @@ CHECK(offsetof(RgfxTileRenderPipelineCreate, color_pixel_formats) == 96);
+@@ -307,6 +307,7 @@ CHECK(offsetof(RgfxTileRenderPipelineCreate, color_pixel_formats) == 96);
  CHECK(RGFX_PIPELINE_KIND_TILE == 3);
  CHECK(RGFX_DEVICE_INFO_TILE_PIPELINES == (1 << 1));
  CHECK(RGFX_DEVICE_INFO_LARGE_CREATES == (1 << 2));
@@ -123,10 +123,10 @@ index 4d9b0c38cad48e0d844d70beed281d2075fdcf86..dbd7e6674b67c881a273b649f9db1141
  CHECK(RGFX_PIPELINE_CREATE_MAX == 0x10000);
  CHECK(sizeof(RgfxPipelineCreatePart) == 32);
 diff --git a/crates/reims-vgpu-vulkan/src/core/platform/device.rs b/crates/reims-vgpu-vulkan/src/core/platform/device.rs
-index 91aeb49b09702fbd60f02128412bfefbc4152cd2..96f68539eaae03e5976a059295ca397de9d9f73d 100644
+index 62c751a83abe119dabf3eccd950155264d4a12c1..792546c2b9c64b074410145ad1511d9138344668 100644
 --- a/crates/reims-vgpu-vulkan/src/core/platform/device.rs
 +++ b/crates/reims-vgpu-vulkan/src/core/platform/device.rs
-@@ -448,6 +448,13 @@ pub trait GpuDevice<P: Platform>: Handle {
+@@ -446,6 +446,13 @@ pub trait GpuDevice<P: Platform>: Handle {
      fn is_integrated(&self) -> bool {
          false
      }
@@ -141,10 +141,10 @@ index 91aeb49b09702fbd60f02128412bfefbc4152cd2..96f68539eaae03e5976a059295ca397d
      /// `rows` rows of `row_bytes` bytes of texels each, as the platform answers, where it lays
      /// them alike for every format a buffer backs whose texel size divides `row_bytes`: a texture
 diff --git a/crates/reims-vgpu-vulkan/src/core/testkit/impls/device.rs b/crates/reims-vgpu-vulkan/src/core/testkit/impls/device.rs
-index e6fce55098350993b471ea59f5f8649fd388a5fc..6b398c2b760734aec30d75de56a6273dbce78eaa 100644
+index 0b170a6554bb259142733575d2edb9bb5d9a2122..377ffa7e34c04298cecd5795448533858ea9c71d 100644
 --- a/crates/reims-vgpu-vulkan/src/core/testkit/impls/device.rs
 +++ b/crates/reims-vgpu-vulkan/src/core/testkit/impls/device.rs
-@@ -824,6 +824,11 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
+@@ -830,6 +830,11 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
          self.with_model(|m: &DeviceModel| m.integrated)
      }
  
@@ -157,10 +157,10 @@ index e6fce55098350993b471ea59f5f8649fd388a5fc..6b398c2b760734aec30d75de56a6273d
      /// ([`World::lay_linear_rows`](super::super::objects::World::lay_linear_rows)), else `None`;
      /// unlogged.
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
-index 936541ea869f784a5457502d2c1073d29f9d3ed0..95807c3782c1a32eaa5a701b2981516cdd993cb1 100644
+index f84d2f32049e6b5f792edaaf9b27eb2ee57cade2..a6c7ae9dcf6a3f82831436f028ca7669378d2daf 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
-@@ -4058,6 +4058,11 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
+@@ -4223,6 +4223,11 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
          integrated(properties.device_type)
      }
  
@@ -173,37 +173,19 @@ index 936541ea869f784a5457502d2c1073d29f9d3ed0..95807c3782c1a32eaa5a701b2981516c
      fn makes_opencl_mode_pipelines(&self) -> bool {
          true
 diff --git a/crates/reims-vgpu/src/graphics.rs b/crates/reims-vgpu/src/graphics.rs
-index 04e6371c710a09de8dcde5c3ce442df17994c8c4..bc50af45430620eb8a4df4be02ac66d2681d70fe 100644
+index 9022ac9e038498c6264aae15dbff07d16621e1a1..48567b89d277debcd49f5ba8199d5d1e5c5eb12b 100644
 --- a/crates/reims-vgpu/src/graphics.rs
 +++ b/crates/reims-vgpu/src/graphics.rs
-@@ -86,16 +86,16 @@ use reims_vgpu_graphics::wire::{
-     RGFX_CMD_SHARED_EVENT_NAME, RGFX_CMD_SHARED_EVENT_UNNAME, RGFX_CMD_SHARED_TEXTURE_IMPORT,
-     RGFX_CMD_SHARED_TEXTURE_NAME, RGFX_CMD_SHARED_TEXTURE_UNNAME, RGFX_CMD_TEXTURE_FROM_BUFFER,
-     RGFX_CMD_TILE_RENDER_PIPELINE_CREATE, RGFX_CONTEXT_OBJ_ID_SHIFT,
--    RGFX_DEVICE_INFO_LARGE_CREATES, RGFX_DEVICE_INFO_MAX_BUFFER_LENGTH, RGFX_DEVICE_INFO_OFFSET,
--    RGFX_DEVICE_INFO_TILE_PIPELINES, RGFX_DISPLAYS_MAX, RGFX_EVT_COMPLETE,
--    RGFX_EVT_FUNCTION_POINTER_STATE, RGFX_EVT_ICB_STATE, RGFX_EVT_RATE_MAP_ANSWER,
--    RGFX_EVT_RATE_MAP_STATE, RGFX_EVT_SAMPLER_STATE, RGFX_EVT_SHARED_TEXTURE,
--    RGFX_FEATURE_BUFFER_ESCAPED, RGFX_FEATURE_CB_SUBMITTED, RGFX_FEATURE_COMMIT_ORDER,
--    RGFX_FEATURE_CURSOR_COLOR, RGFX_FEATURE_DISPLAY_COLOR, RGFX_FEATURE_DISPLAY_POWER,
--    RGFX_FEATURE_DISPLAY_SCALE, RGFX_FEATURE_DOORBELL_ASKS, RGFX_FEATURE_DOORBELL_PAGES,
--    RGFX_FEATURE_DYNAMIC_LIBRARIES, RGFX_FEATURE_EXT_DISPLAY_RATE, RGFX_FEATURE_EXT_QUEUE_COUNT,
--    RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES, RGFX_FEATURE_EXT_STOP_REQUEST,
--    RGFX_FEATURE_EXT_SURFACE_HOLD, RGFX_FEATURE_EXT_TEXTURE_CREATOR,
-+    RGFX_DEVICE_INFO_DEPTH_RESOLVES, RGFX_DEVICE_INFO_LARGE_CREATES,
-+    RGFX_DEVICE_INFO_MAX_BUFFER_LENGTH, RGFX_DEVICE_INFO_OFFSET, RGFX_DEVICE_INFO_TILE_PIPELINES,
-+    RGFX_DISPLAYS_MAX, RGFX_EVT_COMPLETE, RGFX_EVT_FUNCTION_POINTER_STATE, RGFX_EVT_ICB_STATE,
-+    RGFX_EVT_RATE_MAP_ANSWER, RGFX_EVT_RATE_MAP_STATE, RGFX_EVT_SAMPLER_STATE,
-+    RGFX_EVT_SHARED_TEXTURE, RGFX_FEATURE_BUFFER_ESCAPED, RGFX_FEATURE_CB_SUBMITTED,
-+    RGFX_FEATURE_COMMIT_ORDER, RGFX_FEATURE_CURSOR_COLOR, RGFX_FEATURE_DISPLAY_COLOR,
-+    RGFX_FEATURE_DISPLAY_POWER, RGFX_FEATURE_DISPLAY_SCALE, RGFX_FEATURE_DOORBELL_ASKS,
-+    RGFX_FEATURE_DOORBELL_PAGES, RGFX_FEATURE_DYNAMIC_LIBRARIES, RGFX_FEATURE_EXT_DISPLAY_RATE,
-+    RGFX_FEATURE_EXT_QUEUE_COUNT, RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES,
-+    RGFX_FEATURE_EXT_STOP_REQUEST, RGFX_FEATURE_EXT_SURFACE_HOLD, RGFX_FEATURE_EXT_TEXTURE_CREATOR,
-     RGFX_FEATURE_FUNCTION_POINTERS, RGFX_FEATURE_GUEST_TIMES, RGFX_FEATURE_HEAP_OVER_PAGES,
-     RGFX_FEATURE_HOST_TIME, RGFX_FEATURE_ICB_SLOTS, RGFX_FEATURE_ICB_SLOTS_IN_PAGES,
-     RGFX_FEATURE_IMPORT_ADDRESSES, RGFX_FEATURE_IMPORT_ADDRESSES_LATER,
-@@ -1421,10 +1421,15 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
+@@ -87,7 +87,7 @@ use reims_vgpu_graphics::wire::{
+     RGFX_CMD_SAMPLER_CREATE, RGFX_CMD_SHARED_EVENT_IMPORT, RGFX_CMD_SHARED_EVENT_NAME,
+     RGFX_CMD_SHARED_EVENT_UNNAME, RGFX_CMD_SHARED_TEXTURE_IMPORT, RGFX_CMD_SHARED_TEXTURE_NAME,
+     RGFX_CMD_SHARED_TEXTURE_UNNAME, RGFX_CMD_TEXTURE_FROM_BUFFER, RGFX_CONTEXT_OBJ_ID_SHIFT,
+-    RGFX_DEVICE_INFO_MAX_BUFFER_LENGTH, RGFX_DEVICE_INFO_LARGE_CREATES, RGFX_DEVICE_INFO_TILE_PIPELINES, RGFX_DEVICE_INFO_OFFSET, RGFX_DISPLAYS_MAX,
++    RGFX_DEVICE_INFO_DEPTH_RESOLVES, RGFX_DEVICE_INFO_MAX_BUFFER_LENGTH, RGFX_DEVICE_INFO_LARGE_CREATES, RGFX_DEVICE_INFO_TILE_PIPELINES, RGFX_DEVICE_INFO_OFFSET, RGFX_DISPLAYS_MAX,
+     RGFX_EVT_COMPLETE, RGFX_EVT_FUNCTION_POINTER_STATE, RGFX_EVT_ICB_STATE,
+     RGFX_EVT_RATE_MAP_ANSWER, RGFX_EVT_RATE_MAP_STATE, RGFX_EVT_SAMPLER_STATE,
+     RGFX_EVT_SHARED_TEXTURE, RGFX_FEATURE_BUFFER_ESCAPED, RGFX_FEATURE_CB_SUBMITTED,
+@@ -1520,10 +1520,15 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
              // Whether the host's GPU is an integrated one. Nothing in the guest reads it: the
              // bundle's `rgfxMetalNameOf` gives every type the same prefix.
              // Beside it, that ring 0 carries a tile render pipeline's create, and a create larger
@@ -222,10 +204,10 @@ index 04e6371c710a09de8dcde5c3ce442df17994c8c4..bc50af45430620eb8a4df4be02ac66d2
              // The host's hardware video, whose codecs the video caps after the device info list
              // for the guest's video driver, and whose decoders and encoders VideoToolbox's
 diff --git a/crates/reims-vgpu/src/graphics/tests.rs b/crates/reims-vgpu/src/graphics/tests.rs
-index 271c728f80d2c83e9713d4779f79f7b5c9655bc3..0abcda0663c2a62275d0ca06cbb4c8855120f4db 100644
+index a224b8d2ef3d5ce3b5874d9307e4d96f7bf56acb..7b3c452ffb8011c27bd3fd18673bd858053a1acb 100644
 --- a/crates/reims-vgpu/src/graphics/tests.rs
 +++ b/crates/reims-vgpu/src/graphics/tests.rs
-@@ -1090,6 +1090,7 @@ fn the_blob_carries_whether_the_host_s_gpu_is_integrated() {
+@@ -1115,6 +1115,7 @@ fn the_blob_carries_whether_the_host_s_gpu_is_integrated() {
      for guest in [GuestArch::X86_64, GuestArch::Arm64] {
          let every = reims_vgpu_graphics::wire::RGFX_DEVICE_INFO_TILE_PIPELINES
              | reims_vgpu_graphics::wire::RGFX_DEVICE_INFO_LARGE_CREATES;
@@ -234,10 +216,10 @@ index 271c728f80d2c83e9713d4779f79f7b5c9655bc3..0abcda0663c2a62275d0ca06cbb4c885
          assert_eq!(blob(guest, false), every, "{guest:?}");
      }
 diff --git a/guest/bundle/src/RgfxCaps.hpp b/guest/bundle/src/RgfxCaps.hpp
-index 14ddb18f3699c5ad19aad783c7915044b99ab370..025d6b9904d9f2d1216987d90c89b13c68ee860a 100644
+index d5b21bbebe8b44d9250e4047504107948c5e9381..4e432d1cba7b2fe2264caedf7ab9b00b1c5ad836 100644
 --- a/guest/bundle/src/RgfxCaps.hpp
 +++ b/guest/bundle/src/RgfxCaps.hpp
-@@ -348,6 +348,13 @@ public:
+@@ -358,6 +358,13 @@ public:
  	{
  		return m_valid && (m_info.integrated & RGFX_DEVICE_INFO_LARGE_CREATES) != 0;
  	}
@@ -252,10 +234,10 @@ index 14ddb18f3699c5ad19aad783c7915044b99ab370..025d6b9904d9f2d1216987d90c89b13c
  	/// 0 for success, and the `count` words it gave: the device's feature word, the kext's own and
  	/// the kext's selector map. True where it gave all three and the map is this bundle's
 diff --git a/guest/bundle/src/RgfxMetalDevice.h b/guest/bundle/src/RgfxMetalDevice.h
-index 3589734e7a0d0640b75668d164d4c6067a675d8d..3fe23aa56bd9aa04f57b5fc4b5240726a4d77129 100644
+index 18b2dedb3ee397a058a7c5ef967f897ae1437947..8eb46e5643e837e1f665f24d9651bdf76b828394 100644
 --- a/guest/bundle/src/RgfxMetalDevice.h
 +++ b/guest/bundle/src/RgfxMetalDevice.h
-@@ -114,6 +114,10 @@ NS_ASSUME_NONNULL_BEGIN
+@@ -120,6 +120,10 @@ NS_ASSUME_NONNULL_BEGIN
  /// (RgfxCaps::hostMakesTilePipelines).
  - (BOOL)rgfxMakesTilePipelines;
  
@@ -267,10 +249,10 @@ index 3589734e7a0d0640b75668d164d4c6067a675d8d..3fe23aa56bd9aa04f57b5fc4b5240726
  /// hold RGFX_FEATURE_QUEUE_BARRIER (RgfxQueueBarrierDevice, which the queues ask as they are made).
  - (BOOL)rgfxTakesQueueBarriers;
 diff --git a/guest/bundle/src/RgfxMetalDevice.mm b/guest/bundle/src/RgfxMetalDevice.mm
-index 52788e5f364ebdd1623c450c78312efdd6f70a2d..a19752675a95a8f9c5eee4ab9da3a69ccafb4830 100644
+index 4f8213c57aad4e4735f1c728ebc5c43293105adf..d1a18f9548b61df831e5577264988a2b85b8fc00 100644
 --- a/guest/bundle/src/RgfxMetalDevice.mm
 +++ b/guest/bundle/src/RgfxMetalDevice.mm
-@@ -2463,6 +2463,11 @@ static NSString *rgfxHostNameOf(const RgfxCaps &caps)
+@@ -2499,6 +2499,11 @@ NSString *rgfxDeviceNameFor(const RgfxCaps &caps, const void *caller, int darwin
  	return _caps.hostMakesTilePipelines();
  }
  
@@ -582,10 +564,10 @@ index fe9ffc0f7e4c21dd252498e14d27882655c5b171..43c0c4de9e12fd603f362a520b0be2f9
  	return ok;
  }
 diff --git a/guest/bundle/tests/serializer_tests.cpp b/guest/bundle/tests/serializer_tests.cpp
-index 3eaadc7292fdc53dd7f2af47e1c4e499882c446b..5ec3142f9f8d3f41d65b3e2488420800c609f958 100644
+index 11e31ef2e7003ce0c1db4e58b10968f8e777a3e5..ca809bc4011ddaafb02a6270e096ce8c7c47cc40 100644
 --- a/guest/bundle/tests/serializer_tests.cpp
 +++ b/guest/bundle/tests/serializer_tests.cpp
-@@ -1140,6 +1140,11 @@ void test_metal_names()
+@@ -1148,6 +1148,11 @@ void test_metal_names()
  	info.integrated = RGFX_DEVICE_INFO_LARGE_CREATES;
  	RgfxCaps large;
  	CHECK(large.load(info) && large.hostTakesLargeCreates() && !large.hostMakesTilePipelines());
@@ -598,10 +580,10 @@ index 3eaadc7292fdc53dd7f2af47e1c4e499882c446b..5ec3142f9f8d3f41d65b3e2488420800
  	RgfxCaps refused;
  	CHECK(!refused.load(info) && !refused.hostIntegrated() && !refused.hostMakesTilePipelines());
 diff --git a/guest/bundle/tests/shell_tests.mm b/guest/bundle/tests/shell_tests.mm
-index c1e4f8ecc67afd59c0eec910c15067d112273396..cef03bbde646456dd47b04236c88dd5e6cbd6123 100644
+index 2ec2f16840bee395b5ff29c46de7ddec56e35c52..0f6fcf2bf1504e2d839ab697db5a04274e2bbddd 100644
 --- a/guest/bundle/tests/shell_tests.mm
 +++ b/guest/bundle/tests/shell_tests.mm
-@@ -510,6 +510,7 @@ int rgfxPoolLessDies(const char *name);
+@@ -528,6 +528,7 @@ int rgfxPoolLessDies(const char *name);
  @property(nonatomic, assign) BOOL refuseCombined;
  @property(nonatomic, assign) BOOL refuseBuffers;
  @property(nonatomic, assign) BOOL refusePipelines;
@@ -609,7 +591,7 @@ index c1e4f8ecc67afd59c0eec910c15067d112273396..cef03bbde646456dd47b04236c88dd5e
  @property(nonatomic, assign) NSUInteger refusedCreates;
  - (BOOL)supportsFamily:(MTLGPUFamily)family;
  - (BOOL)supportsTextureSampleCount:(NSUInteger)sampleCount;
-@@ -27132,6 +27133,196 @@ void test_separate_depth_stencil_transfers()
+@@ -28646,6 +28647,196 @@ void test_separate_depth_stencil_transfers()
  	}
  }
  
@@ -806,7 +788,7 @@ index c1e4f8ecc67afd59c0eec910c15067d112273396..cef03bbde646456dd47b04236c88dd5e
  // Required scratch work fails encoder creation, rather than submitting the original separate
  // views against a combined pipeline. These failures reach the real command-buffer entry points.
  void test_separate_depth_stencil_failures()
-@@ -27616,6 +27807,7 @@ int main(int argc, char **argv)
+@@ -29147,6 +29338,7 @@ int main(int argc, char **argv)
  		test_binds_note_shadow_writes();
  		test_block_call();
  		test_separate_depth_stencil_transfers();

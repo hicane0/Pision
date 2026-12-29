@@ -15,7 +15,7 @@ Measured on an Adreno 840, driverVersion 0x80357000, with the repro in
 metal2vulkan-devtools. lavapipe answers the same with and without the
 list, so the new test catches the fault only on such a driver.
 
-RUNTIME_VERSION 2642 -> 2643.
+RUNTIME_VERSION 2719 -> 2720.
 
 Upstream-Status: Pending
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
@@ -32,11 +32,12 @@ Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
  crates/metal2vulkan-runtime/src/floor.rs      |   6 +
  .../src/tests/driver_bugs.rs                  |  15 +
  .../src/tests/extended_range_srgb.rs          | 192 ++++++++-
- .../metal2vulkan-runtime/src/tests/labels.rs  |   3 +-
- crates/metal2vulkan-runtime/src/texture.rs    |  44 +-
+ .../metal2vulkan-runtime/src/tests/labels.rs  |   4 +-
+ crates/metal2vulkan-runtime/src/texture.rs    |  42 +-
+ .../src/texture/contents.rs                   |   1 +
  crates/metal2vulkan/src/cache/mod.rs          |   2 +-
  crates/metal2vulkan/tests/api_signatures.tsv  |   1 +
- 15 files changed, 672 insertions(+), 17 deletions(-)
+ 16 files changed, 673 insertions(+), 16 deletions(-)
  create mode 100644 crates/metal2vulkan-devtools/repros/listed_view_channels/main.c
  create mode 100644 crates/metal2vulkan-devtools/repros/listed_view_channels/rf.comp
  create mode 100644 crates/metal2vulkan-devtools/repros/listed_view_channels/ru.comp
@@ -476,10 +477,10 @@ index 0000000000000000000000000000000000000000..9eae5ff10f05b0c9f784c48bd20f0a53
 +layout(push_constant) uniform P { vec4 f; uint u; } p;
 +void main(){ if(all(lessThan(ivec2(gl_GlobalInvocationID.xy),imageSize(dst)))) imageStore(dst,ivec2(gl_GlobalInvocationID.xy),uvec4(p.u)); }
 diff --git a/crates/metal2vulkan-runtime/README.md b/crates/metal2vulkan-runtime/README.md
-index 16d2c292c74a3c1386c6a5812beeb0577335d89a..3a75f66ebe86ca900145b4fc552c31c783f793c6 100644
+index 87bda7da2f0eed9528a864a737990e26849c8345..435b1dc59a708bbdd3467e8e24c1ce4e8fffeab9 100644
 --- a/crates/metal2vulkan-runtime/README.md
 +++ b/crates/metal2vulkan-runtime/README.md
-@@ -2542,6 +2542,11 @@ that may reach one through a handle (`Metrics::two_plane_contents`,
+@@ -2918,6 +2918,11 @@ that may reach one through a handle (`Metrics::two_plane_contents`,
    has none (`StorageElementCase::Unextended`), the one query that leaves a view so. A texture
    written through its storage alias (Known gaps of textures) is extended for the alias in the same
    way, and its own resource ID's storage element stays null.
@@ -492,10 +493,10 @@ index 16d2c292c74a3c1386c6a5812beeb0577335d89a..3a75f66ebe86ca900145b4fc552c31c7
    descriptor's swizzle composed over it; a depth or stencil format's view takes its depth, else
    its stencil. The storage element is written where the usage has shader write and the device
 diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
-index 5b0bf96415df9f3d97f3c761776510e90288a19b..d089e32e6923ab12727b261b47b6f336650d6a0e 100644
+index 915bfbc9795b0eb15e0ac984d9deff1acaaf339d..b9532d76c9edae5a2f61c873831325a8b8feb077 100644
 --- a/crates/metal2vulkan-runtime/src/device.rs
 +++ b/crates/metal2vulkan-runtime/src/device.rs
-@@ -371,6 +371,10 @@ pub(crate) struct Core {
+@@ -393,6 +393,10 @@ pub(crate) struct Core {
      /// allowing `VK_IMAGE_COMPRESSION_DISABLED_EXT` without adding `MUTABLE_FORMAT | STORAGE`
      /// (which would also disable Mali Transaction Elimination / CRC on PanVK).
      pub(crate) avoid_optimal_color_afbc_via_ext: bool,
@@ -506,8 +507,8 @@ index 5b0bf96415df9f3d97f3c761776510e90288a19b..d089e32e6923ab12727b261b47b6f336
      /// `DriverBug::DeclaredSharedHeapCoherence` applies to this device's driver: keep full cache
      /// maintenance for runtime-allocated Shared heaps declared via `use_heap`.
      pub(crate) keep_declared_shared_heap_coherence: bool,
-@@ -1404,6 +1408,9 @@ impl Device {
-                 .contains(&crate::floor::DriverBug::LinearPlanePitch),
+@@ -1589,6 +1593,9 @@ impl Device {
+                 .contains(&DriverBug::MultisampleStencilCopy),
              avoid_optimal_color_afbc,
              avoid_optimal_color_afbc_via_ext,
 +            unlists_bgr10: capabilities
@@ -517,12 +518,12 @@ index 5b0bf96415df9f3d97f3c761776510e90288a19b..d089e32e6923ab12727b261b47b6f336
                  .driver_bugs
                  .contains(&floor::DriverBug::DeclaredSharedHeapCoherence),
 diff --git a/crates/metal2vulkan-runtime/src/driver_bugs.rs b/crates/metal2vulkan-runtime/src/driver_bugs.rs
-index 04da9702e8dddc51aa5a3e30c8faff33a1ea324c..11d9fdec665deb2dc01f0b2ba8a29b1ceb2a2159 100644
+index 20fe17a140f65e0a558e73d778a66ca1b221d03f..1881f8054149b33d290cec3d286eebd013040454 100644
 --- a/crates/metal2vulkan-runtime/src/driver_bugs.rs
 +++ b/crates/metal2vulkan-runtime/src/driver_bugs.rs
-@@ -199,6 +199,18 @@ const ROWS: &[Row] = rows! {
-         repro: "https://github.com/tiann/iDroid/pull/2258",
-         dies: "mali_declared_shared_heap_coherence_bug_range",
+@@ -368,6 +368,18 @@ const ROWS: &[Row] = rows! {
+         repro: "https://github.com/tiann/iDroid/pull/5014",
+         dies: "mali_r49p1_tile_image_color_read_bug_range",
      },
 +    // Qualcomm's driver (measured on an Adreno 840, driverVersion 0x80357000, a PICO Space Pro): an
 +    // optimal A2R10G10B10_UNORM_PACK32 image whose format list names another format holds
@@ -540,10 +541,10 @@ index 04da9702e8dddc51aa5a3e30c8faff33a1ea324c..11d9fdec665deb2dc01f0b2ba8a29b1c
  
  /// The bugs of the rows that apply to a driver of ID `driver` at version `version` and
 diff --git a/crates/metal2vulkan-runtime/src/floor.rs b/crates/metal2vulkan-runtime/src/floor.rs
-index ed86afb5297540d1280045376b0d6de979d6a4f1..f88b858ecbdbf9d807d274474a02ba8737ea5ebc 100644
+index 8b608a39c88e46cc23401591eabdac7c0467d8a2..902ecdbdf341f27263f90ac533cbdc202d0df3ca 100644
 --- a/crates/metal2vulkan-runtime/src/floor.rs
 +++ b/crates/metal2vulkan-runtime/src/floor.rs
-@@ -1361,6 +1361,12 @@ pub enum DriverBug {
+@@ -1468,6 +1468,12 @@ pub enum DriverBug {
      /// EXTENDED_USAGE | STORAGE` via `ImageQuery` for formats that natively support
      /// `STORAGE_IMAGE` to keep those images uncompressed without violating view usage rules.
      OptimalColorAfbc,
@@ -557,7 +558,7 @@ index ed86afb5297540d1280045376b0d6de979d6a4f1..f88b858ecbdbf9d807d274474a02ba87
      /// maintenance during rapid compositing/scrolling; direct host-pointer imports keep
      /// declaration tracking unchanged.
 diff --git a/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs b/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs
-index 4ef4bb5ca0e7ad9b23b5b2682f8da9bf408e8d5c..f043f6a3f79ffd3e442d68a7aa3f45a4485d3180 100644
+index 3f8c1f4608a85c5c76f6bdf84eede03b9bab0139..d539712609c7c7cfabd5287ddd62089b179d6c77 100644
 --- a/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs
 @@ -38,6 +38,21 @@ fn multisample_tile_read_bug_range() {
@@ -583,10 +584,10 @@ index 4ef4bb5ca0e7ad9b23b5b2682f8da9bf408e8d5c..f043f6a3f79ffd3e442d68a7aa3f45a4
  /// (Mali-G925 MC11) and MediaTek MT6899 (Mali-G720 MC7).
  const MALI_R49P1_03BET0_VERIFIED: &[&[u8]] = &[
 diff --git a/crates/metal2vulkan-runtime/src/tests/extended_range_srgb.rs b/crates/metal2vulkan-runtime/src/tests/extended_range_srgb.rs
-index fd6773b1c4640ad45e98be896cfbfd6f81803eb7..e2cbb9d2e57cb2ac4aa2990a62a42bade57d144a 100644
+index 17a8e164d7692cf93dfa511cd7342de61eeadee7..a220c4c3a10c0d9be003d4b152fc21765fc089a9 100644
 --- a/crates/metal2vulkan-runtime/src/tests/extended_range_srgb.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/extended_range_srgb.rs
-@@ -17,7 +17,9 @@
+@@ -16,7 +16,9 @@
  //! - a multisample resolve is refused, as `Gap::RenderPass` of `RenderPassKind::Resolve`;
  //! - a mipmap chain of each of the four formats is within a code of the linear filter of the
  //!   format's values, in every slice of an array, in Shared and Private storage, and leaves the
@@ -597,7 +598,7 @@ index fd6773b1c4640ad45e98be896cfbfd6f81803eb7..e2cbb9d2e57cb2ac4aa2990a62a42bad
  
  use crate::tests::command::on_device::each_device;
  use crate::tests::draw::on_device::{run as finish, Buffers};
-@@ -25,12 +27,14 @@ use crate::tests::extended_range::on_device::{
+@@ -24,12 +26,14 @@ use crate::tests::extended_range::on_device::{
      half_bits, half_value, library, library_at, point, run, state, stored, texel_at,
  };
  use crate::tests::labels::Label;
@@ -798,25 +799,34 @@ index fd6773b1c4640ad45e98be896cfbfd6f81803eb7..e2cbb9d2e57cb2ac4aa2990a62a42bad
 +    });
 +}
 diff --git a/crates/metal2vulkan-runtime/src/tests/labels.rs b/crates/metal2vulkan-runtime/src/tests/labels.rs
-index 92ba94ff22e533db35a354cedef2b4a1fdcda6f3..20d07965570fd1bc01357d409d35124df6501350 100644
+index abff17f48e5698e610488cb2a326b3bfbc61e3fe..2ee25deb350e428f263b8385ca2b56622924d83f 100644
 --- a/crates/metal2vulkan-runtime/src/tests/labels.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
-@@ -466,9 +466,8 @@ labels! {
-     ExtendedRangeArgumentBuffer = "extended_range_argument_buffer",
+@@ -544,10 +544,9 @@ labels! {
+     ExtendedRangeBgraSamplesInput = "extended_range_bgra_samples_input",
      AggregateGlobals = "aggregate_globals",
      OwnCoverage = "own_coverage",
 -    PaddedPhotoPlanes = "padded_photo_planes",
 -    PaddedPhotoHeap = "padded_photo_heap",
      ExtendedRangeKernels = "extended_range_kernels",
+     ExtendedRangePrivate = "extended_range_private",
 +    ExtendedRangeLevelColours = "extended_range_level_colours",
      ExtendedRangeMipmaps = "extended_range_mipmaps",
      ExtendedRangeSrgbBlends = "extended_range_srgb_blends",
      ExtendedRangeSrgbKernels = "extended_range_srgb_kernels",
+@@ -1052,6 +1051,7 @@ labels! {
+     PaddedPhotoDraw = "padded_photo_draw",
+     PaddedPhotoHandles = "padded_photo_handles",
+     PaddedPhotoIntegers = "padded_photo_integers",
++    PaddedPhotoPlanes = "padded_photo_planes",
+     PaddedPhotoStorage = "padded_photo_storage",
+     PaddedPhotoSurface = "padded_photo_surface",
+     PaddedPhotoTime = "padded_photo_time",
 diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
-index 66142bc6e4a9b465b18ea87942074385e4dcdf92..c9caf131233b1bc10136254f9fcbea80d75d6583 100644
+index a58835b766829ac17f909a8172ec72a77f4ecde1..734cb6e5c6bd25b6dd6b4f856b56883edaf3311e 100644
 --- a/crates/metal2vulkan-runtime/src/texture.rs
 +++ b/crates/metal2vulkan-runtime/src/texture.rs
-@@ -3454,6 +3454,10 @@ pub(crate) struct Plan {
+@@ -3883,6 +3883,10 @@ pub(crate) struct Plan {
      /// format the device holds in the image format's class (`view_formats`); empty where it has no
      /// such view, and the image is not mutable.
      view_formats: Vec<vk::Format>,
@@ -827,7 +837,7 @@ index 66142bc6e4a9b465b18ea87942074385e4dcdf92..c9caf131233b1bc10136254f9fcbea80
      /// The image is made cube-compatible, so Metal's cube view of six of a 2D array's slices
      /// views it ([`Texture::new_texture_view`]): a square 2D array of six slices or more whose
      /// format the device's image format query makes so ([`plan`]). Vulkan takes the flag on such
-@@ -3586,6 +3590,7 @@ impl Plan {
+@@ -4024,6 +4028,7 @@ impl Plan {
              plane_loop: false,
              plane_inputs: false,
              view_formats: self.view_formats.clone(),
@@ -835,7 +845,7 @@ index 66142bc6e4a9b465b18ea87942074385e4dcdf92..c9caf131233b1bc10136254f9fcbea80
              ..*self
          }
      }
-@@ -3690,6 +3695,7 @@ impl Plan {
+@@ -4148,6 +4153,7 @@ impl Plan {
              extended: false,
              alias: None,
              view_formats: self.view_formats.clone(),
@@ -843,7 +853,7 @@ index 66142bc6e4a9b465b18ea87942074385e4dcdf92..c9caf131233b1bc10136254f9fcbea80
              ..*self
          }
      }
-@@ -3750,10 +3756,19 @@ impl Plan {
+@@ -4208,10 +4214,19 @@ impl Plan {
              .map_or(self.format, |word| word.word_format().into())
      }
  
@@ -866,7 +876,7 @@ index 66142bc6e4a9b465b18ea87942074385e4dcdf92..c9caf131233b1bc10136254f9fcbea80
      }
  
      /// The image format query of the plan's image over `shape`, of `tiling`, `usage` and
-@@ -3771,7 +3786,7 @@ impl Plan {
+@@ -4229,7 +4244,7 @@ impl Plan {
              tiling,
              usage,
              flags,
@@ -875,7 +885,7 @@ index 66142bc6e4a9b465b18ea87942074385e4dcdf92..c9caf131233b1bc10136254f9fcbea80
          }
      }
  
-@@ -3801,6 +3816,7 @@ impl Plan {
+@@ -4259,6 +4274,7 @@ impl Plan {
              class,
              supported,
              view_formats,
@@ -883,7 +893,7 @@ index 66142bc6e4a9b465b18ea87942074385e4dcdf92..c9caf131233b1bc10136254f9fcbea80
              cube,
              resolves,
              linear_resolves,
-@@ -3837,6 +3853,7 @@ impl Plan {
+@@ -4296,6 +4312,7 @@ impl Plan {
              ("class", *class == asked.class),
              ("supported", *supported == asked.supported),
              ("view_formats", *view_formats == asked.view_formats),
@@ -891,8 +901,8 @@ index 66142bc6e4a9b465b18ea87942074385e4dcdf92..c9caf131233b1bc10136254f9fcbea80
              ("cube", *cube == asked.cube),
              ("resolves", *resolves == asked.resolves),
              ("linear_resolves", *linear_resolves == asked.linear_resolves),
-@@ -4316,7 +4333,7 @@ fn laid_extent(core: &Core, shape: &Shape, plan: &Plan, laid: Laid) -> Option<vk
-         .tiling(vk::ImageTiling::DRM_FORMAT_MODIFIER_EXT)
+@@ -4877,7 +4894,7 @@ fn imported_extent(
+         .tiling(tiling)
          .usage(plan.linear_usage())
          .flags(plan.flags(shape));
 -    if !plan.view_formats.is_empty() {
@@ -900,16 +910,7 @@ index 66142bc6e4a9b465b18ea87942074385e4dcdf92..c9caf131233b1bc10136254f9fcbea80
          info = info.push_next(&mut list);
      }
      let mut external = vk::PhysicalDeviceExternalImageFormatInfo::default().handle_type(handle);
-@@ -4519,7 +4536,7 @@ fn linear_extent(
-         .tiling(tiling)
-         .usage(plan.linear_usage())
-         .flags(plan.flags(shape));
--    if !plan.view_formats.is_empty() {
-+    if !plan.listed_formats().is_empty() {
-         linear = linear.push_next(&mut list);
-     }
-     let mut external = vk::PhysicalDeviceExternalImageFormatInfo::default().handle_type(handle);
-@@ -4867,6 +4884,7 @@ fn planned(
+@@ -5435,6 +5452,7 @@ fn planned(
      let mut plan = kept.facts.form(key, kept.counters, || {
          form(profile, d, usage).map(|plan| listed(profile, d, usage, plan, extend))
      })?;
@@ -917,7 +918,7 @@ index 66142bc6e4a9b465b18ea87942074385e4dcdf92..c9caf131233b1bc10136254f9fcbea80
      // A texture of a format with a second plane that shaders read or a pass renders holds the
      // plane in an image of its own ([`Image`]'s `plane`): one of a type but 2D, or that shaders
      // read on a device that holds no set 2 layout (`crate::arrays`), whose element the plane's
-@@ -5111,6 +5129,15 @@ fn listed(
+@@ -5659,6 +5677,15 @@ fn listed(
      plan
  }
  
@@ -933,7 +934,7 @@ index 66142bc6e4a9b465b18ea87942074385e4dcdf92..c9caf131233b1bc10136254f9fcbea80
  /// Whether a format held so gives Metal's values through its view, with no conversion in the
  /// shader but the one every identity function makes where a texture's word names it: an
  /// extended-range format held as the UNORM codes of its bits (`ExtendedRangeUnorm`), whose
-@@ -5461,6 +5488,7 @@ fn form(
+@@ -6061,6 +6088,7 @@ fn form(
          class: block.class,
          supported,
          view_formats: Vec::new(),
@@ -941,7 +942,7 @@ index 66142bc6e4a9b465b18ea87942074385e4dcdf92..c9caf131233b1bc10136254f9fcbea80
          cube: false,
          resolves: false,
          linear_resolves: false,
-@@ -6836,7 +6864,7 @@ fn image_info<'a, 'b: 'a>(
+@@ -7430,7 +7458,7 @@ fn image_info<'a, 'b: 'a>(
          .usage(plan.image_usage())
          .sharing_mode(vk::SharingMode::EXCLUSIVE)
          .initial_layout(vk::ImageLayout::UNDEFINED);
@@ -950,7 +951,7 @@ index 66142bc6e4a9b465b18ea87942074385e4dcdf92..c9caf131233b1bc10136254f9fcbea80
          true => info,
          false => info.push_next(list),
      }
-@@ -6981,7 +7009,7 @@ impl Made {
+@@ -7576,7 +7604,7 @@ impl Made {
                      tiling: info.tiling,
                      usage: try_usage,
                      flags: try_flags,
@@ -959,28 +960,40 @@ index 66142bc6e4a9b465b18ea87942074385e4dcdf92..c9caf131233b1bc10136254f9fcbea80
                  };
                  if core.image_format_properties(&probe).is_some() {
                      info.flags = try_flags;
+diff --git a/crates/metal2vulkan-runtime/src/texture/contents.rs b/crates/metal2vulkan-runtime/src/texture/contents.rs
+index 09864eb7697f013ae01b8b59dcb81d16a6b95cde..ea00a1015b0385b191d71c347d7d642dc25bc50c 100644
+--- a/crates/metal2vulkan-runtime/src/texture/contents.rs
++++ b/crates/metal2vulkan-runtime/src/texture/contents.rs
+@@ -707,6 +707,7 @@ impl Plan {
+         let view = passing_view(held.format, aspect);
+         let viewed = view != held.format;
+         Plan {
++            unlisted: false,
+             format: held.format,
+             usage,
+             samples: vk::SampleCountFlags::from_raw(samples),
 diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
-index 79c167f2f0e47798fce0fe6b851c469c3fdd7e80..cce89ec10a79135c2da54212c3f73056d62f24b6 100644
+index 6157293040a29cafa24a97734ec615ad2420a773..117327eae57e4dd6c3f99ef5c852eec5a3e2bc52 100644
 --- a/crates/metal2vulkan/src/cache/mod.rs
 +++ b/crates/metal2vulkan/src/cache/mod.rs
-@@ -93,7 +93,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 641;
+@@ -93,7 +93,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 648;
  /// changes no behaviour, and then updates that hash alone with the commit saying why, or changes
  /// behaviour and also bumps this version. The commit that bumps it says what changed; this comment
  /// keeps no history.
--pub const RUNTIME_VERSION: u32 = 2661;
-+pub const RUNTIME_VERSION: u32 = 2662;
+-pub const RUNTIME_VERSION: u32 = 2719;
++pub const RUNTIME_VERSION: u32 = 2720;
  
  /// Writes a digest as lowercase hex.
  pub(crate) fn write_hex(f: &mut fmt::Formatter<'_>, name: &str, hash: &Hash256) -> fmt::Result {
 diff --git a/crates/metal2vulkan/tests/api_signatures.tsv b/crates/metal2vulkan/tests/api_signatures.tsv
-index 81fe09d4a4186207f3dc78a35d372d2efe7f12b4..8c71e9e01c5dc25f9d2d6a294fbd21fb848f24a0 100644
+index 18e3947eea7face80390ec8efa618b8cddfafae7..7c5d91c9d64d602d7ba601959127f502aaf54dcb 100644
 --- a/crates/metal2vulkan/tests/api_signatures.tsv
 +++ b/crates/metal2vulkan/tests/api_signatures.tsv
-@@ -9395,6 +9395,7 @@ variant	metal2vulkan-runtime::YCbCrRange::Video	Video
- variant	metal2vulkan-runtime::floor::DriverBug::BlockingSyncFdExport	BlockingSyncFdExport
- variant	metal2vulkan-runtime::floor::DriverBug::DeclaredSharedHeapCoherence	DeclaredSharedHeapCoherence
+@@ -9500,6 +9500,7 @@ variant	metal2vulkan-runtime::floor::DriverBug::DrawlessResolve	DrawlessResolve
+ variant	metal2vulkan-runtime::floor::DriverBug::IndirectPatchInstances	IndirectPatchInstances
+ variant	metal2vulkan-runtime::floor::DriverBug::InputAttachmentReads	InputAttachmentReads
  variant	metal2vulkan-runtime::floor::DriverBug::LinearPlanePitch	LinearPlanePitch
 +variant	metal2vulkan-runtime::floor::DriverBug::ListedViewChannels	ListedViewChannels
+ variant	metal2vulkan-runtime::floor::DriverBug::MultisampleStencilCopy	MultisampleStencilCopy
  variant	metal2vulkan-runtime::floor::DriverBug::MultisampleTileRead	MultisampleTileRead
  variant	metal2vulkan-runtime::floor::DriverBug::OptimalColorAfbc	OptimalColorAfbc
- variant	metal2vulkan-runtime::floor::DriverBug::PipelineLibraries	PipelineLibraries

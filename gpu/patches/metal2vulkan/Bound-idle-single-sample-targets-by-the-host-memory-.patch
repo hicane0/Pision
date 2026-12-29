@@ -24,10 +24,10 @@ Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
  3 files changed, 72 insertions(+), 1 deletion(-)
 
 diff --git a/crates/metal2vulkan-runtime/README.md b/crates/metal2vulkan-runtime/README.md
-index e33bad29079434e86af1f552929bd4a946696a15..c8d9df455cff8f964d73e086a6c8958dac7a081d 100644
+index d3a7f899760b64aac340c7e03974d6eb038a05e5..de2421d09689bb448495c34d38924041129eabf5 100644
 --- a/crates/metal2vulkan-runtime/README.md
 +++ b/crates/metal2vulkan-runtime/README.md
-@@ -3214,7 +3214,9 @@ that may reach one through a handle (`Metrics::two_plane_contents`,
+@@ -3796,7 +3796,9 @@ same colour with the larger mantissas.
    driver also commits all of it where a descriptor set takes it as an input attachment, 7.6 ms for
    105.8 MiB, so a pass's set 3 takes only the colours its draws read in place, and a target with
    pages committed is kept, image and memory, once its work retired, for the next one of its form:
@@ -39,10 +39,10 @@ index e33bad29079434e86af1f552929bd4a946696a15..c8d9df455cff8f964d73e086a6c8958d
    of 16 MiB or more takes the image another texture of its form still holds, once a submission has
    moved that home, so frames in flight share one: their passes follow each other and none reads what
 diff --git a/crates/metal2vulkan-runtime/src/tests/memoryless.rs b/crates/metal2vulkan-runtime/src/tests/memoryless.rs
-index c4b39dab12e758deb9c2d4a7c362080f469fe977..d1437ee25c93838d39513b558d79c5837fbefb10 100644
+index ccf359892c3e4fd811ab3b2494a3b9ef9b33dc4f..b5c605967156c5ee42cf9c537080953466c790ea 100644
 --- a/crates/metal2vulkan-runtime/src/tests/memoryless.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/memoryless.rs
-@@ -533,6 +533,45 @@ mod on_device {
+@@ -535,6 +535,45 @@ mod on_device {
              assert_eq!(core.transients.counts().0, 0, "{name}: targets left idle");
              if stands_in && !core.feedback_loop {
                  assert_eq!(kept, 3, "{name}: each frame takes the last one's target");

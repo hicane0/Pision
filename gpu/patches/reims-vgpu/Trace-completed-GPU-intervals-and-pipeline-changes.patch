@@ -14,10 +14,10 @@ Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
  3 files changed, 89 insertions(+), 9 deletions(-)
 
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/command.rs b/crates/reims-vgpu-vulkan/src/rt_platform/command.rs
-index c52823969721b8d948af40f765efeda37bf36ea5..41665d9220d6257c5b006994fdc84578d26a9d59 100644
+index 4e79d057cb69cb1640d864656ece8c5c6415cac3..968d7f5b69758d11a312e49b0300c0b1eb919651 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/command.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/command.rs
-@@ -643,11 +643,14 @@ impl Failure {
+@@ -695,11 +695,14 @@ impl Failure {
  
      /// Its first completed handler's part: reads its error, then takes it off its device's
      /// command buffers not complete ([`DeviceLoss`]), and their list (`super::fault::Flights`).
@@ -34,16 +34,16 @@ index c52823969721b8d948af40f765efeda37bf36ea5..41665d9220d6257c5b006994fdc84578
      }
  }
  
-@@ -1474,7 +1477,7 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
-                 0,
-                 Box::new(move |made: &rt::CommandBuffer| {
-                     crate::pacing::gpu_ran(made.gpu_start_time(), made.gpu_end_time());
--                    failure.completed(made.error());
-+                    failure.completed(made.error(), Some(made));
+@@ -1567,7 +1570,7 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
+                     let error = made.error();
+                     #[cfg(test)]
+                     let error = error.or(unrun.then_some(rt::CommandBufferError::OutOfMemory));
+-                    failure.completed(error);
++                    failure.completed(error, Some(made));
+                     signal_unrun(error, signals);
                  }),
              );
-             let (reads_unbound, writes_unbound) =
-@@ -2087,11 +2090,11 @@ mod tests {
+@@ -2214,11 +2217,11 @@ mod tests {
          // Three committed (`RtCommandBuffer::commit`'s count).
          loss.open.fetch_add(3, Ordering::SeqCst);
          // A command buffer ended unrun is no loss.
@@ -58,7 +58,7 @@ index c52823969721b8d948af40f765efeda37bf36ea5..41665d9220d6257c5b006994fdc84578
          // Read again, each keeps its answer and is not counted again.
          let reads = [first.read(Some(NotRun)), second.read(Some(NotRun))];
          assert_eq!(reads.map(|e| e.map(|e| e.code)), [Some(2), Some(1)]);
-@@ -2131,7 +2134,7 @@ mod tests {
+@@ -2258,7 +2261,7 @@ mod tests {
              work: OnceLock::new(),
              flight: AtomicU64::new(0),
          };
@@ -67,7 +67,7 @@ index c52823969721b8d948af40f765efeda37bf36ea5..41665d9220d6257c5b006994fdc84578
          assert_eq!(
              said("B GPU (1234:9abc)"),
              [
-@@ -2178,7 +2181,7 @@ mod tests {
+@@ -2305,7 +2308,7 @@ mod tests {
              failure
          };
          let lost = |failure: Failure, in_flight: bool| {
@@ -77,10 +77,10 @@ index c52823969721b8d948af40f765efeda37bf36ea5..41665d9220d6257c5b006994fdc84578
          let in_flight = || {
              (said_lost(&format!(" device on {gpu}")).into_iter())
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/fault.rs b/crates/reims-vgpu-vulkan/src/rt_platform/fault.rs
-index cc1487ac2af4d720a1fc96e78be4317df32912c5..2fa8d8f2a90fb513ae01f452daf5a98d8cafc583 100644
+index 0f340926b72f4f07cde8542ee69a1724459373ee..03e64680a2690306e30d6339b72d70f7b1de437f 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/fault.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/fault.rs
-@@ -1184,6 +1184,12 @@ pub struct Operands {
+@@ -1201,6 +1201,12 @@ pub struct Operands {
      pub writes: Ids,
  }
  
@@ -93,7 +93,7 @@ index cc1487ac2af4d720a1fc96e78be4317df32912c5..2fa8d8f2a90fb513ae01f452daf5a98d
  /// What an encoder of a command buffer names (the module's docs, "The command buffers in
  /// flight").
  #[derive(Clone, Debug, PartialEq, Eq)]
-@@ -1193,6 +1199,8 @@ pub struct EncoderNames {
+@@ -1210,6 +1216,8 @@ pub struct EncoderNames {
      /// First and last render or compute pipeline tags, and the last tile tag.
      /// The tile state is independent of the state used for draws.
      pub(super) pipelines: [u64; 3],
@@ -102,7 +102,7 @@ index cc1487ac2af4d720a1fc96e78be4317df32912c5..2fa8d8f2a90fb513ae01f452daf5a98d
      /// A render encoder's pass's attachments: each one's point and its texture's name.
      pub attachments: Vec<(Point, Name)>,
      /// The heaps its `useHeap:` calls declare.
-@@ -1214,6 +1222,7 @@ impl EncoderNames {
+@@ -1231,6 +1239,7 @@ impl EncoderNames {
          EncoderNames {
              kind,
              pipelines: [0; 3],
@@ -110,7 +110,7 @@ index cc1487ac2af4d720a1fc96e78be4317df32912c5..2fa8d8f2a90fb513ae01f452daf5a98d
              attachments: Vec::new(),
              heaps: Ids::default(),
              declared_buffers: Ids::default(),
-@@ -1224,12 +1233,24 @@ impl EncoderNames {
+@@ -1241,12 +1250,24 @@ impl EncoderNames {
      }
  
      pub(super) fn pipeline(&mut self, tag: u64) {
@@ -135,7 +135,7 @@ index cc1487ac2af4d720a1fc96e78be4317df32912c5..2fa8d8f2a90fb513ae01f452daf5a98d
      fn detail(&self, index: usize) -> String {
          let [first, last, tile] = self.pipelines;
          format!(
-@@ -1479,6 +1500,24 @@ pub struct Flight {
+@@ -1496,6 +1517,24 @@ pub struct Flight {
  }
  
  impl Flight {
@@ -160,7 +160,7 @@ index cc1487ac2af4d720a1fc96e78be4317df32912c5..2fa8d8f2a90fb513ae01f452daf5a98d
      /// The command buffer as the line names it, with which part of it it is where it was cut
      /// ([`PartOf::text`]).
      fn who(&self) -> String {
-@@ -1730,6 +1769,27 @@ impl Flights {
+@@ -1747,6 +1786,27 @@ impl Flights {
          )
      }
  
@@ -188,7 +188,7 @@ index cc1487ac2af4d720a1fc96e78be4317df32912c5..2fa8d8f2a90fb513ae01f452daf5a98d
      /// Removes the command buffer of number `number`, 0 for none: it completed, or rt refused
      /// it. What it kept is let go of after the lock.
      pub fn remove(&self, number: u64) {
-@@ -3174,6 +3234,23 @@ mod tests {
+@@ -3191,6 +3251,23 @@ mod tests {
          assert!(encoded.take().is_empty());
      }
  
@@ -213,15 +213,15 @@ index cc1487ac2af4d720a1fc96e78be4317df32912c5..2fa8d8f2a90fb513ae01f452daf5a98d
      fn pending_work_is_reported_once_before_device_loss() {
          let flights = Flights::default();
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/render.rs b/crates/reims-vgpu-vulkan/src/rt_platform/render.rs
-index f04e72992b8f08f80404155a0061c88b7f1a60e2..8da11ccb6321de92ebccc1e4ce5408d144dd481d 100644
+index 7b8f0bb3ebea9a38712822616aac8611cc854af1..2982aaf1711377b04a981a0a6685fe3df340ce39 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/render.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/render.rs
-@@ -858,7 +858,7 @@ impl RtRenderEncoder {
-                 if let Some(tile) = state.tile() {
-                     e.set_tile_render_pipeline_state(tile)?;
-                     if let Some(names) = open.naming.names() {
--                        names.pipelines[2] = tile.tag();
-+                        names.tile(tile.tag());
-                     }
-                     seen.tile = Some(state.clone_ref());
-                     self.kept.keep(state.id(), || Box::new(state.clone_ref()));
+@@ -960,7 +960,7 @@ impl RtRenderEncoder {
+                     return Ok(());
+                 };
+                 self.set_pipeline(e, pipeline, copied_buffers, seen, state)?;
+-                if let Some(names) = open.naming.names() { if let Some(tile) = state.tile() { names.pipelines[2] = tile.tag(); } else if let Some(drawn) = state.rt() { names.pipeline(drawn.tag()); } }
++                if let Some(names) = open.naming.names() { if let Some(tile) = state.tile() { names.tile(tile.tag()); } else if let Some(drawn) = state.rt() { names.pipeline(drawn.tag()); } }
+             }
+             RenderCmd::SetScissorRect { rect } => e.set_scissor_rect(scissor(rect)),
+             RenderCmd::SetScissorRects { scissor_rects } => {

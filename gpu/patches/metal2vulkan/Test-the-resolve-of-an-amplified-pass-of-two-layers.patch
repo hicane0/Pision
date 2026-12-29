@@ -216,11 +216,11 @@ index 573fae6baff67aa7a4aa423ca10c64c4768259f9..ac852df8cbdcbecca519b6b389c62849
 +    }
  }
 diff --git a/crates/metal2vulkan-runtime/src/tests/labels.rs b/crates/metal2vulkan-runtime/src/tests/labels.rs
-index 3b35c98da8f6bacb76a5f2951cbb767f702c40a4..35ef0757a162f13874027436edc3787d0f5d7e0f 100644
+index f5329f28ebfb97ef6d2ff7ae5b5be980124253f8..56e9a16a4559d025bddcd5ce7353ca9c59e8ff6b 100644
 --- a/crates/metal2vulkan-runtime/src/tests/labels.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
-@@ -127,6 +127,7 @@ labels! {
-     AlphaTest = "alpha_test",
+@@ -163,6 +163,7 @@ labels! {
+     AlphaToOne = "alpha_to_one",
      Amplification = "amplification",
      AmplificationCounts = "amplification_counts",
 +    AmplificationResolve = "amplification_resolve",

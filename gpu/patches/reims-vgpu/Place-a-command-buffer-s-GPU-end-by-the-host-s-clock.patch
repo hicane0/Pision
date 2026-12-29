@@ -55,10 +55,10 @@ index 01e6f7c9bd821a845f788ab05749b4556176f7a0..e0e29a4cffc7877e636b54e42af67b91
  
  /// A command buffer's GPU start and end, `times`, in nanoseconds of [`PLATFORM`]'s clock, on the
 diff --git a/guest/bundle/src/RgfxCommandObjects.mm b/guest/bundle/src/RgfxCommandObjects.mm
-index efbb0c3b9ee430b16a6a4cd0cca268c69faab7a0..a804fd776ab271dbdd324b030259bde407feba16 100644
+index 2632b6d05170a3f4e35b50d246e9362c0fbd144d..46ca9260919a4526d628bee2c0be3a88a16e6339 100644
 --- a/guest/bundle/src/RgfxCommandObjects.mm
 +++ b/guest/bundle/src/RgfxCommandObjects.mm
-@@ -91,6 +91,19 @@
+@@ -92,6 +92,19 @@
  // (kRgfxKextFeatureGpuTime). Defined here, with the wrappers the unit tests link too.
  std::atomic<uint64_t> gRgfxGpuNsPending{0};
  
@@ -78,7 +78,7 @@ index efbb0c3b9ee430b16a6a4cd0cca268c69faab7a0..a804fd776ab271dbdd324b030259bde4
  #include "RgfxCommitOrder.hpp"
  #include "RgfxCompletionThread.hpp"
  #include "RgfxEncoder.hpp"
-@@ -3381,11 +3394,34 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
+@@ -3550,11 +3563,34 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
  // delivered (later than the GPU finished by the delivery's latency), and starts the run's
  // length as the device measured it (gpu_end_ns - gpu_start_ns) before that, never before the
  // CPU posted the buffer. With no length known (a failed buffer), the run starts as it ends.
@@ -114,10 +114,10 @@ index efbb0c3b9ee430b16a6a4cd0cca268c69faab7a0..a804fd776ab271dbdd324b030259bde4
  	if (msg->gpu_start_ns != 0 && msg->gpu_end_ns >= msg->gpu_start_ns) {
  		// The process's GPU time, which the completion thread's wait hands to the kext
 diff --git a/guest/bundle/src/RgfxMetalDevice.mm b/guest/bundle/src/RgfxMetalDevice.mm
-index 35b4c69de039aeaf726c32c716aa7dd4b4c69f37..7aa26105ccca503a1f60fdd599d2478e5ff43273 100644
+index 67791be663830436638c1672b2663b13c0eefffe..ef38bd69ec03bc4a187ae61888b1833a2f6475ee 100644
 --- a/guest/bundle/src/RgfxMetalDevice.mm
 +++ b/guest/bundle/src/RgfxMetalDevice.mm
-@@ -59,6 +59,14 @@
+@@ -62,6 +62,14 @@
  
  // The process's GPU time not yet handed to the kext (RgfxCommandObjects.mm).
  extern std::atomic<uint64_t> gRgfxGpuNsPending;
@@ -132,7 +132,7 @@ index 35b4c69de039aeaf726c32c716aa7dd4b4c69f37..7aa26105ccca503a1f60fdd599d2478e
  
  namespace {
  // The largest object-lifecycle message the kext takes (ReimsGraphics::kLifecycleMessageMax):
-@@ -86,6 +94,9 @@ struct RgfxKextLink {
+@@ -89,6 +97,9 @@ struct RgfxKextLink {
  	// Whether the kext takes the process's GPU time with the completion thread's wait
  	// (kRgfxKextFeatureGpuTime, which it offers on macOS 26 and later alone).
  	bool gpuTime = false;
@@ -142,7 +142,7 @@ index 35b4c69de039aeaf726c32c716aa7dd4b4c69f37..7aa26105ccca503a1f60fdd599d2478e
  	// Whether the kext takes a queue's count with its create (kRgfxKextFeatureQueueCount).
  	bool queueCount = false;
  	// Whether each queue asks to be quiet (RGFX_QUEUE_QUIET_SCHEDULED): where the device's word
-@@ -456,6 +467,26 @@ RgfxCompletionThread::WaitResult rgfxKextWaitCompletions(void *context, uint64_t
+@@ -459,6 +470,26 @@ RgfxCompletionThread::WaitResult rgfxKextWaitCompletions(void *context, uint64_t
  	// charges it before it sleeps, so a wait a signal breaks has charged it too.
  	const bool gpuTime = static_cast<RgfxKextLink *>(context)->gpuTime;
  	const uint64_t in[2] = {last, gpuTime ? gRgfxGpuNsPending.exchange(0) : 0};
@@ -169,7 +169,7 @@ index 35b4c69de039aeaf726c32c716aa7dd4b4c69f37..7aa26105ccca503a1f60fdd599d2478e
  	kern_return_t kr = IOConnectCallScalarMethod(conn, kRgfxAccelMethodWaitCompletions, in,
  	                                             gpuTime ? 2 : 1, now, &outCount);
  	if (kr == KERN_SUCCESS)
-@@ -1564,6 +1595,7 @@ RGFX_LOG_UNRECOGNIZED
+@@ -1581,6 +1612,7 @@ RGFX_LOG_UNRECOGNIZED
  	// The queues' completions, taken as the kext wakes the thread for them; the GPU time goes with
  	// each wait where the kext takes it (kRgfxKextFeatureGpuTime).
  	_link.gpuTime = (_caps.kextFeatures() & kRgfxKextFeatureGpuTime) != 0;
@@ -178,13 +178,13 @@ index 35b4c69de039aeaf726c32c716aa7dd4b4c69f37..7aa26105ccca503a1f60fdd599d2478e
  	                                                      &rgfxKextWaitCompletionsAsWaiter);
  	if (!_completions->start()) {
 diff --git a/guest/kext/src/RgfxUserClientABI.hpp b/guest/kext/src/RgfxUserClientABI.hpp
-index f3b225b157b9a98f2aae4d9a719a0aca60893aab..794bd89b4ec7a730b62b85d10b77ac703329000d 100644
+index 8c66baf3e49dc66ca61c1cd7e6cb5030d516a6f2..a98d8771f2c0b2f8f5828dd8d0051b21df700866 100644
 --- a/guest/kext/src/RgfxUserClientABI.hpp
 +++ b/guest/kext/src/RgfxUserClientABI.hpp
-@@ -599,6 +599,16 @@ enum {
- 	// connection (kRgfxSharedEventUserClientType) where the feature word holds
- 	// RGFX_FEATURE_SHARED_EVENT_NAMES too; the x86-64 and arm64e kexts.
- 	kRgfxKextFeatureSharedEventTokens = 1 << 26,
+@@ -611,6 +611,16 @@ enum {
+ 	// RGFX_FEATURE_EXT_MANAGED_PLACE in DRIVER_FEATURES_EXT (rgfxManagedPlaceKextWord,
+ 	// RgfxSurfaceHold.hpp); the x86-64 and arm64e kexts.
+ 	kRgfxKextFeatureManagedPlace = 1 << 28,
 +	// WaitCompletions answers four scalars where it is asked for four: the wake count, then the
 +	// host's monotonic clock in nanoseconds and the CPU's counter (CNTVCT_EL0) as it answers, and
 +	// the counter's ticks a second; the counter 0 where it has none to give. Only a stand-in for the kext whose guest runs on the

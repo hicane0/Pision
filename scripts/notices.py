@@ -86,7 +86,7 @@ def comments_with_terms(root):
 def rust(root, target):
     root = pathlib.Path(root).resolve()
     tree = cargo(root, 'tree', '--target', target, '-p', 'reims-vgpu-c', '-p', 'reims-vgpu-vulkan', '--no-default-features',
-                 '--features', 'reims-vgpu-c/vulkan', '-e', 'normal,no-proc-macro', '--prefix', 'none', '-f', '{p}')
+                 '-e', 'normal,no-proc-macro', '--prefix', 'none', '-f', '{p}')
     linked = {tuple(line.split()[:2]) for line in tree.splitlines() if line.strip()}
     packages = {(p['name'], 'v' + p['version']): p for p in json.loads(
         cargo(root, 'metadata', '--filter-platform', target, '--format-version', '1'))['packages']}

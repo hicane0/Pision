@@ -12,24 +12,26 @@ Upstream-Status: Pending
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
 ---
- .../src/rt_platform/render.rs                 | 56 +++++++++++++++----
- 1 file changed, 45 insertions(+), 11 deletions(-)
+ .../src/rt_platform/render.rs                 | 55 +++++++++++++++----
+ 1 file changed, 44 insertions(+), 11 deletions(-)
 
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/render.rs b/crates/reims-vgpu-vulkan/src/rt_platform/render.rs
-index 3e0844bcb891e4395cdcccc8bc54298b00993d1d..d540c7a199506b367699e434967ff7eceb5302d1 100644
+index 9a7583016d174f598cb3c3b09b4215d8f1e6e40d..0e15d227907d2409684042661cdb8b7739c8c142 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/render.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/render.rs
-@@ -126,7 +126,8 @@
+@@ -140,8 +140,9 @@
+ //!
  //! A command rt refuses encodes nothing, counted under the refusal's kind; in a list, the entries
  //! before the refused one are bound. The first line of each kind of rt's refusals of a draw of
- //! primitives or patches, and of an unbuilt one, names the vertex and fragment functions of the
+-//! primitives, patches or a mesh, and of an unbuilt one, names the functions of the
 -//! pipeline state set (`super::unbuilt::naming_functions`). The first line of each of rt's draw
++//! primitives or patches, and of an unbuilt one, names the vertex and fragment functions of the
 +//! pipeline state set (`super::unbuilt::naming_functions`), and that of a tile dispatch its tile
 +//! function. The first line of each of rt's draw
  //! gaps names the draw's primitive type and the state's rasterization fields; a state of other
  //! formats than its pass's (`Draw-AttachmentFormats`), the state's colour, depth and stencil
  //! formats and raster sample count beside the pass's attachments' formats and sample counts; and a
-@@ -259,11 +260,13 @@ impl CopiedBuffers {
+@@ -283,11 +284,13 @@ impl CopiedSlots {
  }
  
  /// What an encoder set that the boot diagnostics read of a refused draw: the textures bound, the
@@ -44,7 +46,16 @@ index 3e0844bcb891e4395cdcccc8bc54298b00993d1d..d540c7a199506b367699e434967ff7ec
      depth_write: bool,
  }
  
-@@ -351,25 +354,26 @@ impl RtRenderEncoder {
+@@ -346,7 +349,7 @@ impl RtRenderEncoder {
+         state: &RtObj<RtRenderPipeline>,
+     ) -> Result<(), Stop> {
+         if let Some(tile) = state.tile() {
+-            encoder.set_tile_render_pipeline_state(tile)?;
++            encoder.set_tile_render_pipeline_state(tile)?; seen.tile = Some(state.clone_ref());
+             self.kept.keep(state.id(), || Box::new(state.clone_ref()));
+             return Ok(());
+         }
+@@ -403,25 +406,26 @@ impl RtRenderEncoder {
          }
      }
  
@@ -76,7 +87,7 @@ index 3e0844bcb891e4395cdcccc8bc54298b00993d1d..d540c7a199506b367699e434967ff7ec
                  formats: (*kind == rt::DrawKind::AttachmentFormats).then(|| self.formats(seen)),
                  viewports,
              };
-@@ -398,9 +402,16 @@ impl RtRenderEncoder {
+@@ -450,9 +454,16 @@ impl RtRenderEncoder {
          stopped: &Stop,
      ) -> (&'static str, Named) {
          let sel = cmd.selector();
@@ -95,26 +106,7 @@ index 3e0844bcb891e4395cdcccc8bc54298b00993d1d..d540c7a199506b367699e434967ff7ec
          if let (Stop::Rt(error), Some(what)) = (stopped, execution(cmd))
              && matches!(
                  error,
-@@ -820,6 +831,7 @@ impl RtRenderEncoder {
-                 // The encoder keeps its tile dispatches' state beside its draws', as Metal's does.
-                 if let Some(tile) = state.tile() {
-                     e.set_tile_render_pipeline_state(tile)?;
-+                    seen.tile = Some(state.clone_ref());
-                     self.kept.keep(state.id(), || Box::new(state.clone_ref()));
-                     return Ok(());
-                 }
-@@ -1570,8 +1582,8 @@ impl RtObj<RtRenderEncoder> {
-                 draw.vertex_count,
-             ) {
-                 let sel = draw.primitives().selector();
--                let functions =
--                    self.refusal_functions(seen, sel, &stop, true, Some(draw.primitive_type), None);
-+                let (ran, primitive) = (seen.state.as_ref(), Some(draw.primitive_type));
-+                let functions = self.refusal_functions(seen, sel, &stop, ran, primitive, None);
-                 drop(open);
-                 drop(held);
-                 naming_functions(functions, || report(sel, stop));
-@@ -3193,6 +3205,28 @@ mod tests {
+@@ -3586,6 +3597,28 @@ mod tests {
          assert_eq!(commands.commit(on), Ok(()));
          assert_eq!(commands.wait_until_completed(on), Ok(()));
          assert_eq!(commands.status(), CommandBufferStatus::COMPLETED);

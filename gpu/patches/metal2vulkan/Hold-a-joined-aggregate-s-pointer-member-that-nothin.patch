@@ -21,15 +21,15 @@ Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
  3 files changed, 89 insertions(+), 10 deletions(-)
 
 diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
-index 8b4b75d1c68c41b5fdb65688d24085ac4859c13e..ebfe5b601b49fe7cbc81aff36e0313dc9dfc55bc 100644
+index 98ded373b2d08a5e10deb59cfb966e1e3b554864..d8ae8ab64c14c3cc3fa711a102e1441c0eb0223f 100644
 --- a/crates/metal2vulkan/src/cache/mod.rs
 +++ b/crates/metal2vulkan/src/cache/mod.rs
 @@ -60,7 +60,7 @@ mod tests;
  /// unchanged version, and its bless records the version. Independent of the crate's version and of
  /// [`ARTIFACT_FORMAT_VERSION`]. The commit that bumps it says what changed; this comment keeps no
  /// history.
--pub const SEMANTICS_VERSION: u32 = 2519;
-+pub const SEMANTICS_VERSION: u32 = 2520;
+-pub const SEMANTICS_VERSION: u32 = 2542;
++pub const SEMANTICS_VERSION: u32 = 2543;
  
  /// The byte-layout version of encoded artifacts (`CompiledFunction::to_bytes` and the
  /// [`PipelineArtifact`] encodings). Every encoded artifact carries it, and a decode under another

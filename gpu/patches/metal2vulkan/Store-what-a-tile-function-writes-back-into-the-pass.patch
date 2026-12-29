@@ -24,8 +24,8 @@ storing passes of ten formats, one and two layers, a region, one layer,
 fewer threads than the tile has pixels, four attachments at once, and a
 draw after the store, equal bit for bit.
 
-SEMANTICS_VERSION 2499 -> 2500, RUNTIME_VERSION 2646 -> 2647,
-ARTIFACT_FORMAT_VERSION 638 -> 639.
+SEMANTICS_VERSION 2538 -> 2539, RUNTIME_VERSION 2722 -> 2723,
+ARTIFACT_FORMAT_VERSION 649 -> 650.
 
 Upstream-Status: Pending
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
@@ -42,21 +42,19 @@ Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
  .../fixtures/public/tile_pass/tile_pass.metal |  81 +++-
  crates/metal2vulkan/src/cache/codec.rs        |   2 +-
  crates/metal2vulkan/src/cache/mod.rs          |   6 +-
- .../src/device/tests/mechanism.rs             |   1 +
  .../src/lower/access/imageblock.rs            |  13 +-
  crates/metal2vulkan/src/lower/access/tile.rs  | 209 +++++---
  .../metal2vulkan/src/pipeline/compile/api.rs  |   5 +-
- crates/metal2vulkan/src/pipeline/facts.rs     |  13 +-
+ crates/metal2vulkan/src/pipeline/facts.rs     |   1 +
  crates/metal2vulkan/tests/api_signatures.tsv  |   3 +-
- docs/API.md                                   |   5 +-
- docs/CONFORMANCE-COVERAGE.md                  |  52 +-
- 19 files changed, 1375 insertions(+), 289 deletions(-)
+ docs/CONFORMANCE-COVERAGE.md                  |  19 +-
+ 17 files changed, 1340 insertions(+), 273 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/error.rs b/crates/metal2vulkan-runtime/src/error.rs
-index 2c991a6daf1894f1a0a8fb4309e1a94a15c68251..c8a685ba5293362e47d7d71bd99a0dd14be172c0 100644
+index 68bc486b03f6647bd2e817acf86d46cd314c3ada..3c33692c021a27fd0ece69fc1caeb78ca0666d23 100644
 --- a/crates/metal2vulkan-runtime/src/error.rs
 +++ b/crates/metal2vulkan-runtime/src/error.rs
-@@ -2400,6 +2400,11 @@ pub enum DrawKind {
+@@ -2747,6 +2747,11 @@ pub enum DrawKind {
      /// runs the dispatch between two renderings of the pass, whose attachments are out of the
      /// layout a kernel reads them in. Metal reads what the attachment held before the pass.
      TileTexture,
@@ -67,12 +65,12 @@ index 2c991a6daf1894f1a0a8fb4309e1a94a15c68251..c8a685ba5293362e47d7d71bd99a0dd1
 +    TileThreads,
  }
  
- /// Why a draw cannot read an attachment of its own pass through a texture it binds
+ /// Why a pass does not render into a texture made without `RenderTarget` usage
 diff --git a/crates/metal2vulkan-runtime/src/pipeline.rs b/crates/metal2vulkan-runtime/src/pipeline.rs
-index 38165dea82eaf5a5ff149e09e3f848b6faf686bf..d3d8b43c3fc6c29519a86c140024b837dc46b12e 100644
+index 264ca1905968bbea24ad9d5bba7e65305e0162ff..38e4fe03778c1cbea716403bcea0a07ab111fe98 100644
 --- a/crates/metal2vulkan-runtime/src/pipeline.rs
 +++ b/crates/metal2vulkan-runtime/src/pipeline.rs
-@@ -898,11 +898,10 @@ pub(crate) struct Interface {
+@@ -985,11 +985,10 @@ pub(crate) struct Interface {
      /// where it reaches one. Its extent is what `setImageblockWidth:height:` sets, which each
      /// `VkPipeline` specializes (`Lengths::imageblock`).
      pub(crate) imageblock: Option<u32>,
@@ -86,8 +84,8 @@ index 38165dea82eaf5a5ff149e09e3f848b6faf686bf..d3d8b43c3fc6c29519a86c140024b837
      /// The kernel's specialization constants: each one's id and what sets it.
      pub(crate) constants: Vec<(u32, Constant)>,
      /// Where the kernel declares `SpecKey::TexelBufferWords`, what a dispatch reads to pick its
-@@ -1007,6 +1006,27 @@ pub(crate) enum Constant {
-     TextureRows,
+@@ -1107,6 +1106,27 @@ pub(crate) fn of_each_dispatch(fields: &[Field]) -> Vec<Field> {
+     fields.iter().filter(own).copied().collect()
  }
  
 +/// What a tile function takes of its tile dispatch beside a kernel's inputs.
@@ -112,9 +110,9 @@ index 38165dea82eaf5a5ff149e09e3f848b6faf686bf..d3d8b43c3fc6c29519a86c140024b837
 +}
 +
  /// A parameter and where it goes.
+ #[derive(Clone, Copy)]
  pub(crate) struct Field {
-     pub(crate) place: Place,
-@@ -2014,17 +2034,26 @@ pub(crate) fn interface(
+@@ -2157,17 +2177,26 @@ pub(crate) fn interface(
              RuntimeFact::PrivateArena { slot_bytes } => private_arena = Some(slot_bytes),
              // The explicit imageblock's cells, whose extent the encoder sets.
              RuntimeFact::ImageblockSize { cell_bytes } => imageblock = Some(cell_bytes),
@@ -374,11 +372,11 @@ index 0c541a5446a46ed6e3b8ac75a0662d5bcc40ca37..a7fea1312fafa3fb951d268522f0a85a
              device.cmd_pipeline_barrier2(
                  command,
 diff --git a/crates/metal2vulkan-runtime/src/tests/labels.rs b/crates/metal2vulkan-runtime/src/tests/labels.rs
-index 80bd221d04388e057192bd80897407f1031bd61d..ccf85f1361970735bd4faf206b699fc4de040be8 100644
+index 9e36c02f73db00b08223dcd4b2e56d1b2d824b0a..6856969acc9c1f8b6713590ea1e1ccc31ab4da50 100644
 --- a/crates/metal2vulkan-runtime/src/tests/labels.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
-@@ -1130,6 +1130,7 @@ labels! {
-     TiledWrites = "tiled_writes",
+@@ -1445,6 +1445,7 @@ labels! {
+     TransientResolveSecondaryPool = "transient_resolve_secondary_pool",
      TileDispatch = "tile_dispatch",
      TileDispatchRefusals = "tile_dispatch_refusals",
 +    TileStores = "tile_stores",
@@ -1937,61 +1935,49 @@ index 722a1c89200e185689dcab8f28ed3ecddb9d91eb..a0a0c223f37c41fdff9343556a49559a
 +                   arguments, cell, position, tile, threads, layer);
 +}
 diff --git a/crates/metal2vulkan/src/cache/codec.rs b/crates/metal2vulkan/src/cache/codec.rs
-index 1282ae01482df9a9e011547c68ba506614bafbcd..8b4245669309db8f6da41cd055fe551f5af1251c 100644
+index cfa2d4c5e68da22ab60e5bb1825d46db569c86ba..326940fa36583a87c76ce82340729857e3d9ef27 100644
 --- a/crates/metal2vulkan/src/cache/codec.rs
 +++ b/crates/metal2vulkan/src/cache/codec.rs
-@@ -1217,7 +1217,7 @@ codec_enum! {
+@@ -1210,7 +1210,7 @@ codec_enum! {
          ImageblockSize { cell_bytes },
-         RenderTargetArrayLength { layer_dropped }, StageInRegion,
+         RenderTargetArrayLength, StageInRegion,
          StageInStride { layout },
--        TileFunction, TileAttachmentFormat { color, format },
-+        TileFunction, TileAttachmentFormat { color, format, stored },
+-        TileFunction, TileAttachmentFormat { color, format }, AliasedImageblock { data_size },
++        TileFunction, TileAttachmentFormat { color, format, stored }, AliasedImageblock { data_size },
+         TileThreadgroupMemory { index }, TileImageblock { data_size, alignment },
          StorageTextureNumericType { slot },
          AccelerationStructureInstanceCount { slot },
-         PredicationVote, ViewportCount,
 diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
-index 471faee20aeb43d7f086a329f4706697c8fd8c82..9d02245b4aa82634eddb7cf008fe472b59d356d4 100644
+index 67b277f28e4d0fba0779b8e58e33b8ce50cd91aa..c9fff5915e826ffd7129c8e2194fc5163429ed7f 100644
 --- a/crates/metal2vulkan/src/cache/mod.rs
 +++ b/crates/metal2vulkan/src/cache/mod.rs
 @@ -60,7 +60,7 @@ mod tests;
  /// unchanged version, and its bless records the version. Independent of the crate's version and of
  /// [`ARTIFACT_FORMAT_VERSION`]. The commit that bumps it says what changed; this comment keeps no
  /// history.
--pub const SEMANTICS_VERSION: u32 = 2515;
-+pub const SEMANTICS_VERSION: u32 = 2516;
+-pub const SEMANTICS_VERSION: u32 = 2538;
++pub const SEMANTICS_VERSION: u32 = 2539;
  
  /// The byte-layout version of encoded artifacts (`CompiledFunction::to_bytes` and the
  /// [`PipelineArtifact`] encodings). Every encoded artifact carries it, and a decode under another
-@@ -70,7 +70,7 @@ pub const SEMANTICS_VERSION: u32 = 2515;
+@@ -70,7 +70,7 @@ pub const SEMANTICS_VERSION: u32 = 2538;
  /// re-typed in an encoded type, its `codec` body or its `envelope`. A variant removed while its tag
  /// stays unused needs no bump: an entry holding it fails to decode, which is a miss. The commit that
  /// bumps it says what changed; this comment keeps no history.
--pub const ARTIFACT_FORMAT_VERSION: u32 = 642;
-+pub const ARTIFACT_FORMAT_VERSION: u32 = 643;
+-pub const ARTIFACT_FORMAT_VERSION: u32 = 649;
++pub const ARTIFACT_FORMAT_VERSION: u32 = 650;
  
  /// The version of what this crate gives a runtime for the runs of a compiled pipeline, beside the
  /// compile: the device a run opens and what it enables, the Vulkan and Metal vocabularies a runtime
-@@ -93,7 +93,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 642;
+@@ -93,7 +93,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 649;
  /// changes no behaviour, and then updates that hash alone with the commit saying why, or changes
  /// behaviour and also bumps this version. The commit that bumps it says what changed; this comment
  /// keeps no history.
--pub const RUNTIME_VERSION: u32 = 2665;
-+pub const RUNTIME_VERSION: u32 = 2666;
+-pub const RUNTIME_VERSION: u32 = 2722;
++pub const RUNTIME_VERSION: u32 = 2723;
  
  /// Writes a digest as lowercase hex.
  pub(crate) fn write_hex(f: &mut fmt::Formatter<'_>, name: &str, hash: &Hash256) -> fmt::Result {
-diff --git a/crates/metal2vulkan/src/device/tests/mechanism.rs b/crates/metal2vulkan/src/device/tests/mechanism.rs
-index 3199d9a3a59f31914a81a9cc219bf2d2b45efff8..df2990e37344fc17750fe66424f458438dcb687f 100644
---- a/crates/metal2vulkan/src/device/tests/mechanism.rs
-+++ b/crates/metal2vulkan/src/device/tests/mechanism.rs
-@@ -45,6 +45,7 @@ fn every_fact() -> Vec<RuntimeFact> {
-         RuntimeFact::TileAttachmentFormat {
-             color: 1,
-             format: crate::metal::PixelFormat::R32Float,
-+            stored: false,
-         },
-         RuntimeFact::StorageTextureNumericType { slot },
-         RuntimeFact::AccelerationStructureInstanceCount { slot },
 diff --git a/crates/metal2vulkan/src/lower/access/imageblock.rs b/crates/metal2vulkan/src/lower/access/imageblock.rs
 index 4505b5ba38709926c8beb1b8887c43023a52dbd0..a4311898d23c958b4e20a37ab78fd04578993c43 100644
 --- a/crates/metal2vulkan/src/lower/access/imageblock.rs
@@ -2034,7 +2020,7 @@ index 4505b5ba38709926c8beb1b8887c43023a52dbd0..a4311898d23c958b4e20a37ab78fd045
          }
      }
 diff --git a/crates/metal2vulkan/src/lower/access/tile.rs b/crates/metal2vulkan/src/lower/access/tile.rs
-index d0c83d30509c13986a3f626513fad88d3263fe35..dfa99e3f3da30df938bbbfc11551d5fead3db9f7 100644
+index 76f8e52060b475c2c703b9761c1ea6d58f238a51..a926b032f63ac74289825f44cebca2d51c272002 100644
 --- a/crates/metal2vulkan/src/lower/access/tile.rs
 +++ b/crates/metal2vulkan/src/lower/access/tile.rs
 @@ -7,19 +7,20 @@
@@ -2111,7 +2097,7 @@ index d0c83d30509c13986a3f626513fad88d3263fe35..dfa99e3f3da30df938bbbfc11551d5fe
  //!
  //! **Normalized formats**. Metal converts a normalized attachment's texels between the pixel and an
  //! implicit access as its pack functions convert them (Metal probes, on an M3 Max and an M4, plain
-@@ -107,10 +110,11 @@
+@@ -106,10 +109,11 @@
  //! an explicit imageblock beside the implicit one that is not aliased onto it, an explicit one
  //! alone whose cell is not a whole number of words, two implicit imageblocks, layouts that place
  //! an attachment at different offsets or sizes, a member that is an array or a struct, a member
@@ -2127,7 +2113,7 @@ index d0c83d30509c13986a3f626513fad88d3263fe35..dfa99e3f3da30df938bbbfc11551d5fe
  //! whose attachment index, data rate, or sample is not a constant of a single-sample pass (mode 0
  //! or 1, sample 0), and a normalized attachment an aliased layout holds, a cell pointer, or a
  //! slice write reaches. An attachment a layout holds without a pixel format in the pipeline
-@@ -205,9 +209,9 @@ pub struct TileSlot {
+@@ -199,9 +203,9 @@ pub struct TileSlot {
      /// Where the attachment is normalized: the cell holds its texel's bits
      /// ([`TileSlot::bits`]), which an implicit access converts to and from its lanes.
      pub norm: Option<Norm>,
@@ -2140,7 +2126,7 @@ index d0c83d30509c13986a3f626513fad88d3263fe35..dfa99e3f3da30df938bbbfc11551d5fe
      pub member: u32,
  }
  
-@@ -593,8 +597,16 @@ fn slot(
+@@ -573,8 +577,16 @@ fn slot(
              let (held, lanes) = texel_of(pixel_format).ok_or_else(not_implemented)?;
              let held = crate::lower::arith::legal::held_on(cx.profile, held)?;
              let form = Form { held, lanes };
@@ -2159,7 +2145,7 @@ index d0c83d30509c13986a3f626513fad88d3263fe35..dfa99e3f3da30df938bbbfc11551d5fe
          }
      };
      if member != size || offset.checked_add(size).is_none_or(|e| e > cell_bytes) {
-@@ -832,9 +844,16 @@ pub(super) fn select_texel(
+@@ -705,9 +717,16 @@ pub(super) fn select_texel(
                  half,
              })
          }
@@ -2178,7 +2164,7 @@ index d0c83d30509c13986a3f626513fad88d3263fe35..dfa99e3f3da30df938bbbfc11551d5fe
      slot.staged = true;
      slot.stored |= store;
      let (offset, leaf) = (slot.offset, slot.leaf);
-@@ -856,6 +875,7 @@ pub(super) fn select_texel(
+@@ -729,6 +748,7 @@ pub(super) fn select_texel(
          value,
          contained,
          norm,
@@ -2186,7 +2172,7 @@ index d0c83d30509c13986a3f626513fad88d3263fe35..dfa99e3f3da30df938bbbfc11551d5fe
      })
  }
  
-@@ -912,14 +932,11 @@ pub fn finish(cx: &mut SelectCx<'_>) -> Result<(), Error> {
+@@ -781,14 +801,11 @@ pub fn finish(cx: &mut SelectCx<'_>) -> Result<(), Error> {
      }
      let mut staged = 0u32;
      for s in p.slots.iter().filter(|s| s.staged) {
@@ -2202,7 +2188,7 @@ index d0c83d30509c13986a3f626513fad88d3263fe35..dfa99e3f3da30df938bbbfc11551d5fe
          });
          staged += 1;
      }
-@@ -1050,7 +1067,8 @@ enum Pass {
+@@ -919,7 +936,8 @@ enum Pass {
      /// Load each pixel inside the render area into its cell, and zero the others; load each
      /// word of the tile's memory from the pass's buffer.
      Load,
@@ -2212,7 +2198,7 @@ index d0c83d30509c13986a3f626513fad88d3263fe35..dfa99e3f3da30df938bbbfc11551d5fe
      Store,
  }
  
-@@ -1068,18 +1086,21 @@ pub(crate) fn layer(cx: &mut EmitCx<'_>, fb: &mut FunctionBuilder<'_>) -> BResul
+@@ -937,18 +955,21 @@ pub(crate) fn layer(cx: &mut EmitCx<'_>, fb: &mut FunctionBuilder<'_>) -> BResul
      fb.composite_extract(pass, &[0, 2])
  }
  
@@ -2240,7 +2226,7 @@ index d0c83d30509c13986a3f626513fad88d3263fe35..dfa99e3f3da30df938bbbfc11551d5fe
          path: match s.bits.bytes {
              2 => Path::OneWord,
              _ => Path::Aligned,
-@@ -1092,12 +1113,20 @@ fn texels(
+@@ -961,12 +982,20 @@ fn texels(
      let off = displacement(fb, off, 0)?;
      let texel = fb.binary(BinOp::IAdd, address, off)?;
      let (word, off) = split_word(fb, texel)?;
@@ -2263,7 +2249,7 @@ index d0c83d30509c13986a3f626513fad88d3263fe35..dfa99e3f3da30df938bbbfc11551d5fe
  fn cells_pass<'c>(
      cx: &mut EmitCx<'c>,
      fb: &mut FunctionBuilder<'_>,
-@@ -1169,7 +1198,7 @@ fn cells_pass<'c>(
+@@ -1038,7 +1067,7 @@ fn cells_pass<'c>(
                  storage_words(cx, fb, pass, g, (px, py), cell, words)?;
              }
          }
@@ -2272,7 +2258,7 @@ index d0c83d30509c13986a3f626513fad88d3263fe35..dfa99e3f3da30df938bbbfc11551d5fe
              return Ok(());
          }
          let in_x = fb.binary(BinOp::ULessThan, px, aw)?;
-@@ -1180,12 +1209,26 @@ fn cells_pass<'c>(
+@@ -1049,12 +1078,26 @@ fn cells_pass<'c>(
              let row = fb.binary(BinOp::IMul, py, aw)?;
              let at = fb.binary(BinOp::IAdd, row, px)?;
              for s in &staged {
@@ -2301,7 +2287,7 @@ index d0c83d30509c13986a3f626513fad88d3263fe35..dfa99e3f3da30df938bbbfc11551d5fe
          let zeroed = slots.clone();
          let otherwise: ArmFn<'_, EmitCx<'c>> = Box::new(move |fb, cx| {
              for s in &zeroed {
-@@ -1309,8 +1352,12 @@ pub fn wrap_entry(cx: &mut EmitCx<'_>, mb: &mut ModuleBuilder, body: FuncId) ->
+@@ -1178,8 +1221,12 @@ pub fn wrap_entry(cx: &mut EmitCx<'_>, mb: &mut ModuleBuilder, body: FuncId) ->
      barrier(cx, &mut fb)?;
      fb.call(body, &[])?;
      barrier(cx, &mut fb)?;
@@ -2316,7 +2302,7 @@ index d0c83d30509c13986a3f626513fad88d3263fe35..dfa99e3f3da30df938bbbfc11551d5fe
      }
      if memory {
          memory_pass(cx, &mut fb, Pass::Store)?;
-@@ -1401,6 +1448,7 @@ pub(super) fn emit_texel(
+@@ -1270,6 +1317,7 @@ pub(super) fn emit_texel(
          value,
          contained,
          norm,
@@ -2324,7 +2310,7 @@ index d0c83d30509c13986a3f626513fad88d3263fe35..dfa99e3f3da30df938bbbfc11551d5fe
      } = *s
      else {
          return Err(cx.fail("a texel emit of another imageblock strategy"));
-@@ -1425,7 +1473,15 @@ pub(super) fn emit_texel(
+@@ -1294,7 +1342,15 @@ pub(super) fn emit_texel(
      };
      // A normalized attachment's cell holds its bits: a load unpacks them, a store packs.
      let Some(n) = norm else {
@@ -2341,7 +2327,7 @@ index d0c83d30509c13986a3f626513fad88d3263fe35..dfa99e3f3da30df938bbbfc11551d5fe
      };
      match stored {
          Some(v) => {
-@@ -1441,6 +1497,45 @@ pub(super) fn emit_texel(
+@@ -1310,6 +1366,45 @@ pub(super) fn emit_texel(
      }
  }
  
@@ -2388,10 +2374,10 @@ index d0c83d30509c13986a3f626513fad88d3263fe35..dfa99e3f3da30df938bbbfc11551d5fe
  /// two `u32` words, or a 16-bit one zero-extended): each word unpacked by the device's conversion
  /// of the format's pack function (`pack::unpack`), each lane rounded to `half` where the access's
 diff --git a/crates/metal2vulkan/src/pipeline/compile/api.rs b/crates/metal2vulkan/src/pipeline/compile/api.rs
-index c51302a166d7610c778913030eeb2f734f388f6c..d559398c10400f74bf30179278fcf6df4c2ef964 100644
+index 1c5f5bf0477d892f97c9583c83245c6d31577ccb..74d0ca4c761b562e02c05c8375fb9de9587654bc 100644
 --- a/crates/metal2vulkan/src/pipeline/compile/api.rs
 +++ b/crates/metal2vulkan/src/pipeline/compile/api.rs
-@@ -294,7 +294,8 @@ impl Device {
+@@ -372,7 +372,8 @@ impl Device {
      /// of each attachment whose format is set), as a compute pipeline that runs one threadgroup per
      /// tile of the render area and stages the attachments it reaches (`lower::access::tile`). The
      /// consumer dispatches it in place of `dispatchThreadsPerTile:` over the pass's tile size and
@@ -2401,7 +2387,7 @@ index c51302a166d7610c778913030eeb2f734f388f6c..d559398c10400f74bf30179278fcf6df
      /// `Compiled` tile function must have been compiled under the same formats: one compiled
      /// without tile inputs is `InvalidDescriptor(StageMismatch)`, and one that stages an attachment
      /// the descriptor gives another format, or none (`RuntimeFact::TileAttachmentFormat`), is
-@@ -1248,7 +1249,7 @@ fn check_tile_threadgroup(
+@@ -1346,7 +1347,7 @@ fn check_tile_threadgroup(
  /// with no Metal counterpart.
  fn check_tile_formats(a: &FunctionArtifact, d: &TileRenderPipelineDescriptor) -> Result<(), Error> {
      for fact in &a.facts {
@@ -2411,25 +2397,10 @@ index c51302a166d7610c778913030eeb2f734f388f6c..d559398c10400f74bf30179278fcf6df
          };
          let given = usize::try_from(color)
 diff --git a/crates/metal2vulkan/src/pipeline/facts.rs b/crates/metal2vulkan/src/pipeline/facts.rs
-index 34484aea6f205814f811626343f6559fb63ed1cb..42e66edf0ff1c2cbb9d3da1b5d8d92a3b3c1032c 100644
+index 7e46e0567dc66357df71557cf2d89571364f23db..0088a16f0576a8c05ced2cbdecbb454a214ab11b 100644
 --- a/crates/metal2vulkan/src/pipeline/facts.rs
 +++ b/crates/metal2vulkan/src/pipeline/facts.rs
-@@ -85,14 +85,17 @@ pub enum RuntimeFact {
-     /// size, one threadgroup per tile, and stages the color attachments it reaches through the
-     /// threadgroup's imageblock. A layered pass is not modeled.
-     TileFunction,
--    /// The tile function stages color attachment `color` as a storage image of pixel format
--    /// `format` (`LoweringInputs::tile_attachments`): its texel conversions and declared image
--    /// format are that format's. The binder views the attachment in that format's staging format
--    /// (`WriteSource::TileAttachment`), and a tile pipeline whose descriptor gives the attachment
--    /// another format is `InvalidDescriptor(ColorAttachment)`.
-+    /// The tile function stages the texels of color attachment `color`, of pixel format `format`
-+    /// (`LoweringInputs::tile_attachments`), whose conversions are that format's: a tile pipeline
-+    /// whose descriptor gives the attachment another format is
-+    /// `InvalidDescriptor(ColorAttachment)`. The consumer copies the attachment's texels to the
-+    /// memory `PushField::TileAttachment` addresses before the dispatch, and where the function may
-+    /// store the attachment (`stored`), back to it after: the memory holds every texel of the
-+    /// render area then, the ones no tile of the dispatch covers as they were.
+@@ -109,6 +109,7 @@ pub enum RuntimeFact {
      TileAttachmentFormat {
          color: u32,
          format: crate::metal::PixelFormat,
@@ -2438,10 +2409,10 @@ index 34484aea6f205814f811626343f6559fb63ed1cb..42e66edf0ff1c2cbb9d3da1b5d8d92a3
      /// The function's texels at the storage texture bound to the slot take the numeric type
      /// (signed or unsigned) of its pixel format, which nothing in the function states: an integer
 diff --git a/crates/metal2vulkan/tests/api_signatures.tsv b/crates/metal2vulkan/tests/api_signatures.tsv
-index 2ec924ab5da9d5ce077b89494445ce7e0887fa0a..a6c63be4fcb0f0be8bd2df3a1d11a542afcd5c3c 100644
+index 49ed52b501b4c9c859368a7c16c141c0bdd014ea..5ea7ebaab745b0399bdb0f7b8712c58a6677e0cf 100644
 --- a/crates/metal2vulkan/tests/api_signatures.tsv
 +++ b/crates/metal2vulkan/tests/api_signatures.tsv
-@@ -8948,6 +8948,7 @@ variant	metal2vulkan-runtime::DrawKind::StencilOutput	StencilOutput
+@@ -8990,6 +8990,7 @@ variant	metal2vulkan-runtime::DrawKind::StencilOutput	StencilOutput
  variant	metal2vulkan-runtime::DrawKind::TileAttachment	TileAttachment
  variant	metal2vulkan-runtime::DrawKind::TileSamples	TileSamples
  variant	metal2vulkan-runtime::DrawKind::TileTexture	TileTexture
@@ -2449,7 +2420,7 @@ index 2ec924ab5da9d5ce077b89494445ce7e0887fa0a..a6c63be4fcb0f0be8bd2df3a1d11a542
  variant	metal2vulkan-runtime::DrawKind::VertexStride	VertexStride
  variant	metal2vulkan-runtime::DrawKind::Viewport	Viewport
  variant	metal2vulkan-runtime::DrawKind::Viewports	Viewports
-@@ -10792,7 +10793,7 @@ variant	metal2vulkan::pipeline::RuntimeFact::StencilBitDraws	StencilBitDraws
+@@ -10812,7 +10813,7 @@ variant	metal2vulkan::pipeline::RuntimeFact::StencilBitDraws	StencilBitDraws
  variant	metal2vulkan::pipeline::RuntimeFact::StorageTextureNumericType	StorageTextureNumericType { slot: SlotRef }
  variant	metal2vulkan::pipeline::RuntimeFact::ThreadgroupMemoryLength	ThreadgroupMemoryLength { index: u32 }
  variant	metal2vulkan::pipeline::RuntimeFact::ThreadsPerThreadgroup	ThreadsPerThreadgroup
@@ -2458,77 +2429,19 @@ index 2ec924ab5da9d5ce077b89494445ce7e0887fa0a..a6c63be4fcb0f0be8bd2df3a1d11a542
  variant	metal2vulkan::pipeline::RuntimeFact::TileFunction	TileFunction
  variant	metal2vulkan::pipeline::RuntimeFact::TileImageblock	TileImageblock { data_size: u32, alignment: u32 }
  variant	metal2vulkan::pipeline::RuntimeFact::TileThreadgroup	TileThreadgroup { tile_sized: bool }
-diff --git a/docs/API.md b/docs/API.md
-index 2a33762ecedd22925f14417c246299f71fb19d87..260f5e9cfffc1f0d9d2767acc53eb605cbf65618 100644
---- a/docs/API.md
-+++ b/docs/API.md
-@@ -1418,8 +1418,9 @@ a grid of up to 2^29 threadgroups on every device, the most Metal's GPU ran with
- `Device::compile_tile_pipeline` compiles a `TileRenderPipelineDescriptor` (the tile function and the
- render pass's color attachment formats) into a `ComputePipeline` that stands in for
- `dispatchThreadsPerTile:`. Dispatch it as threadgroups over the render area, one threadgroup per
--tile, and bind each attachment it reaches as a storage image at its `ResourceKind::TileAttachment`
--binding.
-+tile, over a copy of the texels of each attachment it reaches (`RuntimeFact::TileAttachmentFormat`),
-+whose device address goes in `PushField::TileAttachment`, and copy those it may store (the fact's
-+`stored`) back to the attachment after it.
- Its threads are numbered as Metal's tile dispatch numbers them, for every threadgroup of even sides
- up to 32x32 and the single thread; a threadgroup with an odd side, whose quads Metal leaves partly
- empty, is refused. A tile function runs on a single-sample pass: a multisample
 diff --git a/docs/CONFORMANCE-COVERAGE.md b/docs/CONFORMANCE-COVERAGE.md
-index d9a3a03c8e817fc92d88d5d38541fbe0a7a5a3c6..efc156313e97c117c1d035b66eabc7f78c41e7db 100644
+index 38b61ea23d6fcc0af3c91b4a73ebf489ea086d53..7912cda709746f8ece91f685c414783d2a6ce46a 100644
 --- a/docs/CONFORMANCE-COVERAGE.md
 +++ b/docs/CONFORMANCE-COVERAGE.md
-@@ -31,7 +31,7 @@ Its limits, measured rather than asserted:
- 
- | | |
- |---|---|
--| implemented Metal items | 654 |
-+| implemented Metal items | 674 |
- | of those, unreachable: `objc2-metal` binds no name for them | 2 |
- | so reachable by some case | 652 |
- | of the reachable, exercised by the suite's Metal leg | 570 |
-@@ -363,9 +363,9 @@ Every container with an implemented item, by how much of it the suite reaches. *
- | container | implemented | no binding | exercised | unexercised | families |
- |---|---|---|---|---|---|
- | `MTLArgument` | 17 | 0 | 0 | 17 |  |
-+| `MTLRenderCommandEncoder` | 83 | 0 | 67 | 16 | `alpha_coverage_pairs`, `blend_interactions`, `blend_sweeps`, `blit_indirect_commands`… |
- | `MTLRasterizationRateLayerDescriptor` | 9 | 0 | 2 | 7 | `rate_map_degenerate_forms`, `rate_map_sweeps`, `rate_maps` |
--| `MTLRenderCommandEncoder` | 70 | 0 | 63 | 7 | `alpha_coverage_pairs`, `blend_interactions`, `blend_sweeps`, `blit_indirect_commands`… |
--| `MTLDevice` | 29 | 1 | 22 | 6 | `alpha_coverage_pairs`, `argument_encoder_crossings`, `argument_encoders`, `astc_textures`… |
-+| `MTLDevice` | 31 | 1 | 24 | 6 | `alpha_coverage_pairs`, `argument_encoder_crossings`, `argument_encoders`, `astc_textures`… |
- | the header's free functions | 5 | 0 | 0 | 5 |  |
- | `MTLComputeCommandEncoder` | 33 | 0 | 30 | 3 | `argument_encoders`, `astc_textures`, `attribute_formats`, `attribute_strides`… |
- | `MTLFunctionConstantValues` | 5 | 0 | 2 | 3 | `function_constants_half3`, `function_facts`, `library_facts` |
-@@ -422,11 +422,11 @@ Every container with an implemented item, by how much of it the suite reaches. *
- | `MTLRenderPassColorAttachmentDescriptor` | 2 | 0 | 2 | 0 | `alpha_coverage_pairs`, `blend_interactions`, `blend_sweeps`, `blit_indirect_commands`… |
- | `MTLRenderPassColorAttachmentDescriptorArray` | 3 | 0 | 3 | 0 | `alpha_coverage_pairs`, `blend_interactions`, `blend_sweeps`, `blit_indirect_commands`… |
- | `MTLRenderPassDepthAttachmentDescriptor` | 3 | 0 | 3 | 0 | `alpha_coverage_pairs`, `blend_interactions`, `blend_sweeps`, `blit_indirect_commands`… |
--| `MTLRenderPassDescriptor` | 12 | 0 | 12 | 0 | `alpha_coverage_pairs`, `blend_interactions`, `blend_sweeps`, `blit_indirect_commands`… |
-+| `MTLRenderPassDescriptor` | 14 | 0 | 14 | 0 | `alpha_coverage_pairs`, `blend_interactions`, `blend_sweeps`, `blit_indirect_commands`… |
- | `MTLRenderPassStencilAttachmentDescriptor` | 3 | 0 | 3 | 0 | `alpha_coverage_pairs`, `blend_interactions`, `blend_sweeps`, `blit_indirect_commands`… |
- | `MTLRenderPipelineColorAttachmentDescriptor` | 10 | 0 | 10 | 0 | `alpha_coverage_pairs`, `binary_archives`, `blend_interactions`, `blend_sweeps`… |
- | `MTLRenderPipelineDescriptor` | 33 | 0 | 33 | 0 | `alpha_coverage_pairs`, `binary_archives`, `blend_interactions`, `blend_sweeps`… |
--| `MTLRenderPipelineState` | 4 | 0 | 4 | 0 | `pipeline_facts`, `pipeline_handlers`, `pipeline_limits`, `tile_threadgroups`… |
-+| `MTLRenderPipelineState` | 7 | 0 | 7 | 0 | `pipeline_facts`, `pipeline_handlers`, `pipeline_limits`, `tile_threadgroups`… |
- | `MTLResource` | 2 | 0 | 2 | 0 | `alpha_coverage_pairs`, `argument_encoder_crossings`, `argument_encoders`, `astc_textures`… |
- | `MTLSamplerDescriptor` | 16 | 0 | 16 | 0 | `argument_encoder_crossings`, `argument_encoders`, `border_swizzles`, `chroma_pairs`… |
- | `MTLSamplerState` | 2 | 0 | 2 | 0 | `pixel_downscales`, `pixel_samplers`, `read_through`, `ycbcr_plane_samples` |
-@@ -454,11 +454,11 @@ A container is one Objective-C type; the SDK header it sits in is the family of
+@@ -456,6 +456,7 @@ A container is one Objective-C type; the SDK header it sits in is the family of
  | header | implemented | exercised | unexercised |
  |---|---|---|---|
  | `MTLArgument.h` | 77 | 59 | 18 |
 +| `MTLRenderCommandEncoder.h` | 83 | 67 | 16 |
  | `MTLRasterizationRate.h` | 25 | 12 | 13 |
--| `MTLDevice.h` | 39 | 31 | 8 |
--| `MTLRenderCommandEncoder.h` | 70 | 63 | 7 |
-+| `MTLDevice.h` | 41 | 33 | 8 |
- | `MTLLibrary.h` | 40 | 35 | 5 |
--| `MTLRenderPipeline.h` | 102 | 97 | 5 |
-+| `MTLRenderPipeline.h` | 105 | 100 | 5 |
- | `MTLComputeCommandEncoder.h` | 33 | 30 | 3 |
- | `MTLFunctionConstantValues.h` | 5 | 2 | 3 |
- | `MTLStageInputOutputDescriptor.h` | 21 | 18 | 3 |
-@@ -472,7 +472,7 @@ A container is one Objective-C type; the SDK header it sits in is the family of
+ | `MTLDevice.h` | 40 | 31 | 9 |
+ | `MTLRenderCommandEncoder.h` | 75 | 66 | 9 |
+@@ -473,7 +474,7 @@ A container is one Objective-C type; the SDK header it sits in is the family of
  | `MTLEvent.h` | 6 | 5 | 1 |
  | `MTLFence.h` | 1 | 0 | 1 |
  | `MTLPipeline.h` | 5 | 4 | 1 |
@@ -2537,9 +2450,9 @@ index d9a3a03c8e817fc92d88d5d38541fbe0a7a5a3c6..efc156313e97c117c1d035b66eabc7f7
  | `MTLTexture.h` | 39 | 38 | 1 |
  | `MTLTypes.h` | 1 | 0 | 1 |
  | `MTLAllocation.h` | 1 | 1 | 0 |
-@@ -650,10 +650,10 @@ Each case module: the cases it holds, the `Side` methods it calls, and how many
- | `pass_unattached_between` | 1 | 1 | every field | 115 |
- | `pass_unattached_colors` | 1 | 1 | every field | 118 |
+@@ -661,10 +662,10 @@ Each case module: the cases it holds, the `Side` methods it calls, and how many
+ | `pass_unattached_between` | 1 | 1 | every field | 116 |
+ | `pass_unattached_colors` | 1 | 1 | every field | 119 |
  | `pipeline_descriptors` | 3 | 3 | every field | 75 |
 -| `pipeline_facts` | 9 | 9 | every field | 67 |
 +| `pipeline_facts` | 9 | 9 | every field | 70 |
@@ -2551,16 +2464,7 @@ index d9a3a03c8e817fc92d88d5d38541fbe0a7a5a3c6..efc156313e97c117c1d035b66eabc7f7
  | `pipeline_option_reflection` | 3 | 3 | every field | 64 |
  | `pipeline_options` | 21 | 21 | every field | 76 |
  | `pixel_downscales` | 7 | 7 | every field | 51 |
-@@ -671,7 +671,7 @@ Each case module: the cases it holds, the `Side` methods it calls, and how many
- | `render_chains` | 3 | 3 | every field | 139 |
- | `render_depth_stencil_state` | 3 | 3 | every field | 139 |
- | `render_draw_forms` | 4 | 4 | every field | 126 |
--| `render_pass_descriptors` | 12 | 12 | every field | 33 |
-+| `render_pass_descriptors` | 12 | 12 | every field | 35 |
- | `render_residency` | 2 | 2 | every field | 133 |
- | `render_state` | 3 | 3 | every field | 159 |
- | `resolve_then_load` | 1 | 1 | every field | 127 |
-@@ -1085,6 +1085,8 @@ One row per implemented item of the SDK, in the coverage map's order. *exercised
+@@ -1108,6 +1109,8 @@ One row per implemented item of the SDK, in the coverage map's order. *exercised
  | `supportsTextureSampleCount:` | no | — | — |
  | `minimumLinearTextureAlignmentForPixelFormat:` | yes | `device_queries` | 5 |
  | `minimumTextureBufferAlignmentForPixelFormat:` | no | — | — |
@@ -2569,40 +2473,7 @@ index d9a3a03c8e817fc92d88d5d38541fbe0a7a5a3c6..efc156313e97c117c1d035b66eabc7f7
  | `maxThreadgroupMemoryLength` | no | — | — |
  | `programmableSamplePositionsSupported` | no | — | — |
  | `getDefaultSamplePositions:count:` | no | — | — |
-@@ -1388,6 +1390,19 @@ One row per implemented item of the SDK, in the coverage map's order. *exercised
- | `drawPatches:patchIndexBuffer:patchIndexBufferOffset:indirectBuffer:indirectBufferOffset:` | no | — | — |
- | `drawIndexedPatches:patchStart:patchCount:patchIndexBuffer:patchIndexBufferOffset:controlPointIndexBuffer:controlPointIndexBufferOffset:instanceCount:baseInstance:` | yes | `tessellation_sweeps` | 7 |
- | `drawIndexedPatches:patchIndexBuffer:patchIndexBufferOffset:controlPointIndexBuffer:controlPointIndexBufferOffset:indirectBuffer:indirectBufferOffset:` | no | — | — |
-+| `tileWidth` | no | — | — |
-+| `tileHeight` | no | — | — |
-+| `setTileBytes:length:atIndex:` | yes | `tile_threadgroups` | 8 |
-+| `setTileBuffer:offset:atIndex:` | yes | `tile_threadgroups` | 8 |
-+| `setTileBufferOffset:atIndex:` | no | — | — |
-+| `setTileBuffers:offsets:withRange:` | no | — | — |
-+| `setTileTexture:atIndex:` | yes | `tile_threadgroups` | 8 |
-+| `setTileTextures:withRange:` | no | — | — |
-+| `setTileSamplerState:atIndex:` | no | — | — |
-+| `setTileSamplerStates:withRange:` | no | — | — |
-+| `setTileSamplerState:lodMinClamp:lodMaxClamp:atIndex:` | no | — | — |
-+| `setTileSamplerStates:lodMinClamps:lodMaxClamps:withRange:` | no | — | — |
-+| `dispatchThreadsPerTile:` | yes | `tile_threadgroups` | 8 |
- | `useResource:usage:` | yes | `render_residency` | 2 |
- | `useResources:count:usage:` | yes | `render_residency` | 2 |
- | `useResource:usage:stages:` | yes | `indirect_command_depth`, `indirect_commands`, `indirect_ranges`, `mesh_commands`, `render_residency` | 25 |
-@@ -1545,9 +1560,12 @@ One row per implemented item of the SDK, in the coverage map's order. *exercised
- | item | exercised | families | cases Metal ran |
- |---|---|---|---|
- | `MTLRenderPipelineState` | yes | `pipeline_facts`, `pipeline_handlers`, `pipeline_limits`, `tile_threadgroups`, `visible_tables` | 86 |
-+| `maxTotalThreadsPerThreadgroup` | yes | `pipeline_facts`, `pipeline_handlers`, `pipeline_limits`, `tile_threadgroups` | 68 |
-+| `threadgroupSizeMatchesTileSize` | yes | `pipeline_facts`, `pipeline_handlers`, `tile_threadgroups` | 41 |
- | `imageblockSampleLength` | yes | `pipeline_facts`, `pipeline_handlers`, `tile_threadgroups` | 41 |
- | `imageblockMemoryLengthForDimensions:` | yes | `pipeline_facts`, `pipeline_handlers` | 33 |
- | `supportIndirectCommandBuffers` | yes | `pipeline_facts`, `pipeline_handlers` | 33 |
-+| `requiredThreadsPerTileThreadgroup` | yes | `pipeline_facts`, `pipeline_handlers` | 33 |
- 
- ### `MTLResource`
- 
-@@ -1908,8 +1926,6 @@ An item the suite's Metal leg calls whose coverage-map status is not implemented
+@@ -1952,8 +1955,6 @@ An item the suite's Metal leg calls whose coverage-map status is not implemented
  | `MTLDevice` `newRenderPipelineStateWithDescriptor:options:completionHandler:` | missing | a pipeline creation form metal2vulkan-runtime does not take | `pipeline_handlers` |
  | `MTLDevice` `newRenderPipelineStateWithMeshDescriptor:options:completionHandler:` | missing | mesh render pipelines; metal2vulkan-runtime makes none | `pipeline_handlers` |
  | `MTLDevice` `newRenderPipelineStateWithMeshDescriptor:options:reflection:error:` | missing | mesh render pipelines; metal2vulkan-runtime makes none | `indirect_commands`, `mesh_barriers`, `mesh_commands`, `mesh_draws`, `mesh_partial_barriers`, `mesh_pipeline_reflection`, `pipeline_handlers`, `pipeline_limits` |
@@ -2611,7 +2482,7 @@ index d9a3a03c8e817fc92d88d5d38541fbe0a7a5a3c6..efc156313e97c117c1d035b66eabc7f7
  | `MTLDevice` `newSharedEventWithHandle:` | missing | texture and event handles shared across processes | `shared_events` |
  | `MTLDevice` `newSharedTextureWithDescriptor:` | missing | texture and event handles shared across processes | `shared_creator_formats`, `texture_views` |
  | `MTLDevice` `newSharedTextureWithHandle:` | missing | texture and event handles shared across processes | `shared_creator_formats`, `texture_views` |
-@@ -2009,7 +2025,6 @@ An item the suite's Metal leg calls whose coverage-map status is not implemented
+@@ -2043,7 +2044,6 @@ An item the suite's Metal leg calls whose coverage-map status is not implemented
  | `MTLRasterizationRateMap` `physicalGranularity` | missing | rasterization rate maps; the render pass descriptor has no field for one | `rate_map_degenerate_forms`, `rate_map_sweeps`, `rate_maps` |
  | `MTLRasterizationRateMap` `physicalSizeForLayer:` | missing | rasterization rate maps; the render pass descriptor has no field for one | `rate_map_degenerate_forms`, `rate_map_sweeps`, `rate_maps` |
  | `MTLRasterizationRateMap` `screenSize` | missing | rasterization rate maps; the render pass descriptor has no field for one | `rate_map_degenerate_forms`, `rate_map_sweeps`, `rate_maps` |
@@ -2619,22 +2490,21 @@ index d9a3a03c8e817fc92d88d5d38541fbe0a7a5a3c6..efc156313e97c117c1d035b66eabc7f7
  | `MTLRenderCommandEncoder` `drawMeshThreadgroups:threadsPerObjectThreadgroup:threadsPerMeshThreadgroup:` | missing | mesh render pipelines; metal2vulkan-runtime makes none | `mesh_barriers`, `mesh_draws`, `mesh_partial_barriers` |
  | `MTLRenderCommandEncoder` `drawMeshThreadgroupsWithIndirectBuffer:indirectBufferOffset:threadsPerObjectThreadgroup:threadsPerMeshThreadgroup:` | missing | mesh render pipelines; metal2vulkan-runtime makes none | `mesh_barriers`, `mesh_draws` |
  | `MTLRenderCommandEncoder` `drawMeshThreads:threadsPerObjectThreadgroup:threadsPerMeshThreadgroup:` | missing | mesh render pipelines; metal2vulkan-runtime makes none | `mesh_draws`, `mesh_partial_barriers` |
-@@ -2025,8 +2040,6 @@ An item the suite's Metal leg calls whose coverage-map status is not implemented
+@@ -2058,8 +2058,6 @@ An item the suite's Metal leg calls whose coverage-map status is not implemented
  | `MTLRenderPassDescriptor` `imageblockSampleLength` | missing | a pass's imageblock memory, which tile functions use | `render_pass_descriptors` |
  | `MTLRenderPassDescriptor` `rasterizationRateMap` | missing | rasterization rate maps | `render_pass_descriptors` |
  | `MTLRenderPassDescriptor` `threadgroupMemoryLength` | missing | a pass's threadgroup memory, which tile functions use | `render_pass_descriptors` |
 -| `MTLRenderPassDescriptor` `tileHeight` | missing | tile render pipelines; metal2vulkan-runtime makes none | `render_pass_descriptors`, `tile_threadgroups` |
 -| `MTLRenderPassDescriptor` `tileWidth` | missing | tile render pipelines; metal2vulkan-runtime makes none | `render_pass_descriptors`, `tile_threadgroups` |
  | `MTLRenderPipelineDescriptor` `binaryArchives` | out of scope | the consumer's (metal2vulkan-runtime's README, What the consumer implements) | `binary_archives`, `pipeline_descriptors` |
- | `MTLRenderPipelineDescriptor` `label` | out of scope | the consumer's (metal2vulkan-runtime's README, What the consumer implements) | `alpha_coverage_pairs`, `blend_interactions`, `blend_sweeps`, `color_write_masks`, `compute_render_chains`, `depth_resolve_pairs`, `depth_stencil_space`, `discard_hoist`, `draw_state_changes`, `extended_range_blends`, `extended_range_fetch`, `extended_range_gamut`, `extended_range_gradients`, `extended_range_multiply`, `extended_range_plane_pair`, `extended_range_targets`, `fetch_ordered`, `frame_chains`, `half_output_blends`, `host_page_writes`, `indirect_command_depth`, `indirect_commands`, `int_attributes`, `layered_targets`, `line_multisample_coverage`, `padded_blends`, `pass_attachment_pairs`, `pass_bound_pairs`, `pass_sequence_actions`, `pass_start_reads`, `pass_unattached_between`, `pass_unattached_colors`, `pipeline_descriptors`, `pipeline_facts`, `pipeline_handlers`, `primitive_type_crossings`, `quad_helpers`, `reconvergence`, `render_chains`, `render_depth_stencil_state`, `render_draw_forms`, `render_residency`, `render_state`, `resolve_then_load`, `rotated_planes`, `rotated_targets`, `sample_positions`, `sampler_bind_clamps`, `shader_stencil`, `shared_exponent_draws`, `snorm_tile_store`, `srgb_fetch`, `srgb_storage_fragment_writes`, `stencil_resolve_pairs`, `stencil_resolved_sample`, `storage_alias_writes`, `tessellation_crossings`, `tessellation_rendered`, `tessellation_sweeps`, `topology_classes`, `two_plane_usages`, `unmatched_varyings`, `vertex_attachment_reads`, `vertex_attribute_strides`, `vertex_constant_step`, `vertex_fetch_reach`, `vertex_formats`, `vertex_step_rate`, `vertex_stride_binds`, `viewport_cuts`, `visibility`, `visibility_fetches`, `wide_int_attributes`, `wide_points`, `ycbcr_converted_targets`, `ycbcr_plane_targets` |
- | `MTLRenderPipelineFunctionsDescriptor` `fragmentAdditionalBinaryFunctions` | missing | function tables of the render stages, binary functions and dynamic libraries; a draw's function that reads a function table is refused (`Gap::DrawInput`) | `pipeline_functions` |
-@@ -2038,14 +2051,11 @@ An item the suite's Metal leg calls whose coverage-map status is not implemented
+ | `MTLRenderPipelineDescriptor` `label` | out of scope | the consumer's (metal2vulkan-runtime's README, What the consumer implements) | `alpha_coverage_pairs`, `alpha_to_one_formats`, `attached_depth_reads`, `blend_interactions`, `blend_sweeps`, `buffer_sibling_reads`, `color_write_masks`, `compute_render_chains`, `depth_resolve_pairs`, `depth_stencil_space`, `discard_hoist`, `draw_state_changes`, `extended_range_blends`, `extended_range_fetch`, `extended_range_gamut`, `extended_range_gradients`, `extended_range_multiply`, `extended_range_plane_pair`, `extended_range_targets`, `fetch_commands`, `fetch_ordered`, `frame_chains`, `half_output_blends`, `heap_plane_targets`, `host_page_writes`, `host_writes`, `indirect_command_depth`, `indirect_commands`, `int_attributes`, `layered_attachment_reads`, `layered_targets`, `line_multisample_coverage`, `padded_blends`, `padded_plane_handles`, `pass_attachment_pairs`, `pass_bound_pairs`, `pass_sequence_actions`, `pass_start_reads`, `pass_unattached_between`, `pass_unattached_colors`, `pipeline_descriptors`, `pipeline_facts`, `pipeline_handlers`, `primitive_type_crossings`, `quad_helpers`, `reconvergence`, `render_chains`, `render_depth_stencil_state`, `render_draw_forms`, `render_residency`, `render_state`, `resolve_read_only`, `resolve_then_load`, `rotated_planes`, `rotated_targets`, `sample_position_reads`, `sample_positions`, `sampler_bind_clamps`, `shader_stencil`, `shared_exponent_draws`, `snorm_tile_store`, `srgb_fetch`, `srgb_storage_fragment_writes`, `stencil_resolve_pairs`, `stencil_resolved_sample`, `storage_alias_writes`, `tessellation_crossings`, `tessellation_rendered`, `tessellation_sweeps`, `topology_classes`, `two_plane_usages`, `unmatched_varyings`, `usage_flags`, `vertex_attachment_reads`, `vertex_attribute_strides`, `vertex_constant_step`, `vertex_fetch_reach`, `vertex_formats`, `vertex_step_rate`, `vertex_stride_binds`, `viewport_cuts`, `viewport_maps`, `visibility`, `visibility_fetches`, `wide_int_attributes`, `wide_points`, `write_after_read`, `ycbcr_converted_targets`, `ycbcr_plane_targets` |
+ | `MTLRenderPipelineFunctionsDescriptor` `fragmentAdditionalBinaryFunctions` | missing | tile functions' function tables, binary functions and dynamic libraries | `pipeline_functions` |
+@@ -2070,13 +2068,10 @@ An item the suite's Metal leg calls whose coverage-map status is not implemented
  | `MTLRenderPipelineState` `maxTotalThreadgroupsPerMeshGrid` | missing | mesh render pipelines; metal2vulkan-runtime makes none | `pipeline_limits` |
  | `MTLRenderPipelineState` `maxTotalThreadsPerMeshThreadgroup` | missing | mesh render pipelines; metal2vulkan-runtime makes none | `pipeline_limits` |
  | `MTLRenderPipelineState` `maxTotalThreadsPerObjectThreadgroup` | missing | mesh render pipelines; metal2vulkan-runtime makes none | `pipeline_limits` |
 -| `MTLRenderPipelineState` `maxTotalThreadsPerThreadgroup` | missing | tile render pipelines; metal2vulkan-runtime makes none | `pipeline_facts`, `pipeline_handlers`, `pipeline_limits`, `tile_threadgroups` |
  | `MTLRenderPipelineState` `meshThreadExecutionWidth` | missing | mesh render pipelines; metal2vulkan-runtime makes none | `pipeline_limits` |
- | `MTLRenderPipelineState` `newVisibleFunctionTableWithDescriptor:stage:` | missing | function tables of the render stages, binary functions and dynamic libraries; a draw's function that reads a function table is refused (`Gap::DrawInput`) | `visible_tables` |
  | `MTLRenderPipelineState` `objectThreadExecutionWidth` | missing | mesh render pipelines; metal2vulkan-runtime makes none | `pipeline_limits` |
  | `MTLRenderPipelineState` `requiredThreadsPerMeshThreadgroup` | missing | mesh render pipelines; metal2vulkan-runtime makes none | `pipeline_limits` |
  | `MTLRenderPipelineState` `requiredThreadsPerObjectThreadgroup` | missing | mesh render pipelines; metal2vulkan-runtime makes none | `pipeline_limits` |

@@ -13,29 +13,29 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
 ---
  crates/metal2vulkan-runtime/src/lib.rs        |  2 +-
- crates/metal2vulkan-runtime/src/render.rs     | 52 +++++++++++++++++++
+ crates/metal2vulkan-runtime/src/render.rs     | 49 +++++++++++++++++++
  .../src/tests/indirect.rs                     |  1 +
  .../metal2vulkan-runtime/src/tests/render.rs  | 15 ++++++
- 4 files changed, 69 insertions(+), 1 deletion(-)
+ 4 files changed, 66 insertions(+), 1 deletion(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/lib.rs b/crates/metal2vulkan-runtime/src/lib.rs
-index fdddd7ce298c338cc6011ff86ed6a0298ad03ce9..5b3d1571e5033454bd20a16993c6875ba9da843d 100644
+index 85a593133d359254e586ed1dd379d43bbd2c2226..089d2d73c9a6c6ce1f75364e4501d8dbd15c5d37 100644
 --- a/crates/metal2vulkan-runtime/src/lib.rs
 +++ b/crates/metal2vulkan-runtime/src/lib.rs
-@@ -183,7 +183,7 @@ pub use pipeline::{ComputePipelineState, DispatchVariant};
+@@ -197,7 +197,7 @@ pub use pipeline::{ComputePipelineState, DispatchVariant};
  pub use pixel_format_info::{PixelFormatInfo, TextureLevelInfo, TextureLevelQuery};
  pub use positions::SamplePosition;
  pub use queue::CommandQueue;
 -pub use render::{DrawForm, RenderPipelineState};
 +pub use render::{DrawForm, FragmentFacts, RenderPipelineState};
  pub use render_encoder::{
-     IndexBuffer, PatchIndexBuffers, RenderCommandEncoder, ScissorRect,
-     VertexAmplificationViewMapping, Viewport, VisibilityResultMode,
+     IndexBuffer, KeptWhole, PassCut, PatchIndexBuffers, RenderCommandEncoder, ScissorRect, VertexAmplificationViewMapping,
+     Viewport, VisibilityResultMode,
 diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
-index 91803bb370ca6226268093d2ce883222c72be251..475a2e29527b08ff7a60c97ac93116c4ce3a87a7 100644
+index cba53c0ee2b64a1fb2c8f9bb9ba9c3ab9134d9bf..1b60bb602fb9d6dbfa8dce0a374c8fbdee87f12c 100644
 --- a/crates/metal2vulkan-runtime/src/render.rs
 +++ b/crates/metal2vulkan-runtime/src/render.rs
-@@ -689,6 +689,8 @@ pub(crate) struct Draws {
+@@ -882,6 +882,8 @@ pub(crate) struct Draws {
      pub(crate) reads_primitive_id: bool,
      /// The fragment function reads the `FrontFacing` SPIR-V builtin (`[[front_facing]]`).
      pub(crate) reads_front_facing: bool,
@@ -44,18 +44,15 @@ index 91803bb370ca6226268093d2ce883222c72be251..475a2e29527b08ff7a60c97ac93116c4
      /// A vertex function reads a draw base, which may be its `[[base_vertex]]`.
      pub(crate) reads_draw_bases: bool,
      /// The push offset of the bit the fragment function keeps its fragments for
-@@ -2517,6 +2519,10 @@ fn draws(
+@@ -2786,6 +2788,7 @@ fn draws(
      fetched.dedup();
      planes_fetched.sort_unstable();
      planes_fetched.dedup();
-+    let fragment = FragmentFacts::of(
-+        &pipeline.stages,
-+        !fetched.is_empty() || in_place_colors != 0,
-+    );
-     let offsets = (blocks == [None; TABLES])
-         .then(|| Box::new(OffsetLayout::new(&fields, &bindings, &buffers)));
-     let vertex_writes = translated.writes_unbound_resources
-@@ -2565,6 +2571,7 @@ fn draws(
++    let fragment = FragmentFacts::of(&pipeline.stages, !fetched.is_empty() || !in_place_colors.is_empty());
+     let read = |&(table, slot, access): &(usize, u32, Access)| {
+         let asked = (usages.iter()).find(|&&(of, at, _)| (of, at) == (table, slot));
+         access == Access::Read
+@@ -2866,6 +2869,7 @@ fn draws(
          selects_viewport: pipeline.graphics.writes_viewport_index,
          reads_primitive_id: pipeline.graphics.reads_primitive_id,
          reads_front_facing,
@@ -63,7 +60,7 @@ index 91803bb370ca6226268093d2ce883222c72be251..475a2e29527b08ff7a60c97ac93116c4
          reads_draw_bases: pipeline
              .dependencies
              .iter()
-@@ -2576,6 +2583,46 @@ fn draws(
+@@ -2877,6 +2881,46 @@ fn draws(
      Ok((draws, (numbered, constexprs)))
  }
  
@@ -110,7 +107,7 @@ index 91803bb370ca6226268093d2ce883222c72be251..475a2e29527b08ff7a60c97ac93116c4
  /// Whether any fragment stage's SPIR-V module decorates an input with `BuiltIn FrontFacing`.
  fn fragment_reads_front_facing(stages: &[metal2vulkan::pipeline::StageModule]) -> bool {
      const OP_FUNCTION: u32 = 54;
-@@ -4862,6 +4909,11 @@ impl RenderPipelineState {
+@@ -5423,6 +5467,11 @@ impl RenderPipelineState {
          self.inner.tag.load(Relaxed)
      }
  
@@ -123,10 +120,10 @@ index 91803bb370ca6226268093d2ce883222c72be251..475a2e29527b08ff7a60c97ac93116c4
      /// from Metal's, of its modules ([`PrecisionNote`]), and
      /// [`PrecisionNote::SwizzledOpaqueBlackBorder`] where a function samples through a constexpr
 diff --git a/crates/metal2vulkan-runtime/src/tests/indirect.rs b/crates/metal2vulkan-runtime/src/tests/indirect.rs
-index 3ff78b446443d65c97d870ab0dae3d21d9c71116..915fd6a9c2fbec00e2d22b289a993aabc5cdf4aa 100644
+index 0ccc1147481d3b7c57a96bc38954b3e14f49c6e6..45c7da261e9240e4aa263a84b95c40b39247d288 100644
 --- a/crates/metal2vulkan-runtime/src/tests/indirect.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/indirect.rs
-@@ -133,6 +133,7 @@ fn draws(fields: Vec<(DrawPlace, usize, FieldValue)>) -> Draws {
+@@ -165,6 +165,7 @@ fn draws(fields: Vec<(DrawPlace, usize, FieldValue)>) -> Draws {
          selects_viewport: false,
          reads_primitive_id: false,
          reads_front_facing: false,
@@ -135,10 +132,10 @@ index 3ff78b446443d65c97d870ab0dae3d21d9c71116..915fd6a9c2fbec00e2d22b289a993aab
          stencil_bit: None,
          amplification: Vec::new(),
 diff --git a/crates/metal2vulkan-runtime/src/tests/render.rs b/crates/metal2vulkan-runtime/src/tests/render.rs
-index 216a7cbc562e6f1952fdf20d0b40a18c0dd7baed..b32d9c8cadd16f39db3a610e4f9e5a07c19c91af 100644
+index b42058e46af13a9d898f9c33b485ef5f8308f8a9..793e9daa9a13b01640c3acd354adf37e80066583 100644
 --- a/crates/metal2vulkan-runtime/src/tests/render.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/render.rs
-@@ -141,6 +141,21 @@ mod on_device {
+@@ -145,6 +145,21 @@ mod on_device {
                  forms(&device),
                  "{name}: the fill's pipeline"
              );

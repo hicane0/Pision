@@ -19,65 +19,57 @@ Upstream-Status: Pending
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
 ---
- .../src/render_encoder.rs                     |  89 +++++++++--
+ .../src/render_encoder.rs                     |  52 ++++++-
  .../src/render_encoder/tile.rs                |   7 +-
  .../metal2vulkan-runtime/src/tests/labels.rs  |   1 +
  .../src/tests/render_pass.rs                  |  64 ++++++++
  .../src/tests/tile_dispatch.rs                | 139 +++++++++++++++++-
- 5 files changed, 286 insertions(+), 14 deletions(-)
+ 5 files changed, 252 insertions(+), 11 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
-index 3d49e656ac2c4528e02ddb689b6cffe34071974f..0c739c969b9e9cf01692dd4cbab72bda26afac2d 100644
+index 60e7d98226c826d86de4525769fa91bdafabeed4..06ce709ea7e58dbb730969651ba6e43a7480e579 100644
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
-@@ -1297,6 +1297,9 @@ pub struct RenderCommandEncoder {
-     /// The pass's rendering began ([`rendering`](Self::rendering)): at the encoder's first command
-     /// that records into it, or at its end where it owes one; until then nothing ends it.
+@@ -1684,6 +1684,9 @@ pub struct RenderCommandEncoder {
      begun: bool,
+     /// The pass's first barrier is still to come ([`flush_away`](Self::flush_away)).
+     away_deferred: bool,
 +    /// The rendering that began ended for a tile function, and no draw followed yet: the next one
 +    /// begins it again, loading what it stored ([`leave`](Self::leave)).
 +    left: bool,
      /// A copy back the encoder's work took left the pass's attachments and resolve textures
      /// behind their next write, which marks them written again
      /// ([`written_again`](Self::written_again)).
-@@ -1464,6 +1467,7 @@ impl CommandBuffer {
-                     drew: false,
-                     pass_drew: false,
-                     begun: false,
-+                    left: false,
-                     took_back: false,
-                     owed: false,
-                     moved: Vec::new(),
-@@ -3957,7 +3961,7 @@ impl RenderCommandEncoder {
-     fn feedback_moves(&mut self, moves: Vec<Move>) -> Result<(), Error> {
+@@ -1839,6 +1842,7 @@ impl CommandBuffer {
+         let DrawLists { vertex, push } = building.gpu_kept().draw_lists.take().unwrap_or_default();
+         Ok(RenderCommandEncoder {
+             tiles: None,
++            left: false,
+             tile_size: match source { Source::New(d) => tile::size(d), Source::Continued(from) => from.tile_size },
+             command_buffer: self.clone(),
+             core,
+@@ -4784,7 +4788,7 @@ impl RenderCommandEncoder {
+     fn feedback_moves(&mut self, moves: Vec<Moved>) -> Result<(), Error> {
          let looped = vk::ImageLayout::ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT;
          // Before its attachments' layouts change below, which the next begin names.
--        if (moves.iter()).any(|m| self.pass.clears(m.moved.image)) {
-+        if !self.left && (moves.iter()).any(|m| self.pass.clears(m.moved.image)) {
-             if !self.begun {
-                 self.discard_allowed = false;
-             }
-@@ -7273,8 +7277,18 @@ impl RenderCommandEncoder {
-     /// what its load clears ([`interrupt`](Self::interrupt)), and at the encoder's end where it
-     /// owes one. Until then the encoder's pre-draw work records ahead of it on the primary without
-     /// an empty render-pass interruption, and an encoder that owes none records none
--    /// (`Metrics::renderings_not_begun`).
-+    /// (`Metrics::renderings_not_begun`). Where a tile function ended the rendering
-+    /// ([`leave`](Self::leave)), it begins again here, loading what it stored.
-     fn rendering(&mut self) -> Result<(), Error> {
+-        if (moves.iter()).any(|m| self.pass.clears(m.image)) {
++        if !self.left && (moves.iter()).any(|m| self.pass.clears(m.image)) {
+             self.rendering();
+         }
+         // Begin the primary with the original layouts before changing
+@@ -8814,6 +8818,11 @@ impl RenderCommandEncoder {
+ 
+     /// Only the end of a drawless pass knows its final stores up front.
+     fn begin_rendering(&mut self, final_store: bool) {
 +        if self.left {
-+            // The twin that loads every attachment, of the objects the pass has now.
-+            if let Some(objects) = &self.pass.objects {
-+                objects.resume(&self.core)?;
-+            }
-+            // SAFETY: as in `resume`, `leave` having left the command buffer outside any.
-+            unsafe { self.pass.begin(&self.core.device, self.command, true) };
 +            self.left = false;
++            self.resume();
++            return;
 +        }
          if self.begun {
-             return Ok(());
+             return;
          }
-@@ -7407,6 +7421,12 @@ impl RenderCommandEncoder {
+@@ -8899,6 +8908,12 @@ impl RenderCommandEncoder {
          self.inputs.map_or(0, |(_, written)| written)
      }
  
@@ -90,39 +82,17 @@ index 3d49e656ac2c4528e02ddb689b6cffe34071974f..0c739c969b9e9cf01692dd4cbab72bda
      #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
      pub(crate) fn interrupt_for_test(&mut self) -> Result<(), Error> {
          self.ordered()
-@@ -7498,6 +7518,21 @@ impl RenderCommandEncoder {
-         // The upgraded pass loads the single-subpass prefix. Make that twin before
-         // ending the current rendering, while failure can still leave it intact.
-         own.resume(&self.core)?;
-+        if self.left {
-+            // The prefix ended for a tile function, whose barrier ordered it: the next begin
-+            // names the upgraded pass.
-+            let building = (self.building.as_mut())
-+                .expect("an encoder holds its command buffer's recording until it ends");
-+            building.keep_render_pass(own.held());
-+            self.pass.objects = Some(own);
-+            self.can_upgrade_own_inputs = false;
-+            self.inputs_bound = false;
-+            self.dirty = ALL;
-+            self.topology = None;
-+            self.recorded = None;
-+            self.push_filled = false;
-+            return Ok(());
-+        }
-         self.count_pauses()?;
-         self.execute_deferred(false);
-         self.discard_allowed = false;
-@@ -7559,7 +7594,8 @@ impl RenderCommandEncoder {
+@@ -8986,7 +9001,8 @@ impl RenderCommandEncoder {
          loaded: bool,
-         record: impl FnOnce(&mut Building, &Core) -> Result<(), Error>,
+         record: impl FnOnce(&mut Building, &Core, &mut Pass) -> Result<(), Error>,
      ) -> Result<(), Error> {
 -        if !self.begun && !loaded {
 +        // A rendering a tile function ended wrote what it loads and stores already.
 +        if self.left || (!self.begun && !loaded) {
              let building = (self.building.as_deref_mut())
                  .expect("an encoder holds its command buffer's recording until it ends");
-             return record(building, &self.core);
-@@ -7574,8 +7610,12 @@ impl RenderCommandEncoder {
+             return record(building, &self.core, &mut self.pass);
+@@ -9001,8 +9017,12 @@ impl RenderCommandEncoder {
  
      /// Ends the pass's rendering for [`interrupt`](Self::interrupt), beginning it first where it
      /// had not begun: once this answers, the command buffer records outside any rendering until
@@ -135,65 +105,37 @@ index 3d49e656ac2c4528e02ddb689b6cffe34071974f..0c739c969b9e9cf01692dd4cbab72bda
 +        }
          // Without the loop, the begin again names the twin that loads every attachment, made
          // before the rendering begins or ends here, so a failed make leaves the pass as it was.
-         self.ensure_pass_objects()?;
-@@ -7625,12 +7665,33 @@ impl RenderCommandEncoder {
+         if let Some(objects) = &self.pass.objects {
+@@ -9050,6 +9070,20 @@ impl RenderCommandEncoder {
          // and what was recorded since `suspend` orders itself after the rendering and before the
          // next by barriers of its own.
          unsafe { self.pass.begin(&core.device, self.command, true) };
 +        self.anew();
 +    }
 +
-+    /// What the encoder keeps of a rendering, as one that holds no draw yet.
-+    fn anew(&mut self) {
-         self.wrote = false;
-         self.in_place_first_pending = true;
-         self.in_place_unflagged = false;
-         (self.drew_here, self.fetch_hazards, self.fetch_tail) = (false, FETCH_RESTART, false);
-     }
- 
-+    /// After [`suspend`](Self::suspend), in place of [`resume`](Self::resume), where a draw may not
-+    /// follow: the rendering stays ended until the next draw begins it again
-+    /// ([`rendering`](Self::rendering)), so that a tile function after this one, or the encoder's
-+    /// end, costs no rendering without a draw, which would load and store every attachment. A
-+    /// pass that resolves begins again at once: its last rendering's end resolves what the tile
-+    /// function wrote.
++    /// A resolve must include tile stores. Other passes can remain suspended until a draw.
 +    fn leave(&mut self) {
 +        if self.pass.resolving {
-+            // `suspend` left a pass that resolves only where it was rendering.
 +            self.resume();
-+            return;
++        } else {
++            self.anew();
++            self.left = true;
 +        }
-+        self.anew();
-+        self.left = true;
 +    }
 +
-     /// Keeps what the pass wrote for the barriers after it (`crate::unseen`): its attachments and
-     /// resolve textures by name, and as memory what its functions wrote since the rendering last
-     /// began (an interrupt's barrier reaches every command), the visibility results and what the
-@@ -7733,7 +7794,11 @@ impl RenderCommandEncoder {
-         if self.begun || !self.pass.resolving || self.pass.clears_any() || self.results.open() {
-             return false;
++    fn anew(&mut self) {
+         self.unflagged = 0;
+         self.in_place_first_pending = true;
+         self.wrote = false;
+@@ -9258,6 +9292,7 @@ impl RenderCommandEncoder {
+         if self.pass.resolving {
+             self.written_again();
          }
--        if self.pass.depth.as_ref().is_some_and(|d| d.resolve.is_some())
-+        if self
-+            .pass
-+            .depth
-+            .as_ref()
-+            .is_some_and(|d| d.resolve.is_some())
-             || self
-                 .pass
-                 .stencil
-@@ -7766,7 +7831,8 @@ impl RenderCommandEncoder {
-                         .image_usage()
-                         .contains(vk::ImageUsageFlags::TRANSFER_DST));
-             let src_fmt = TextureObject::object(&t.texture).resolve_backing_format(false);
--            let dst_fmt = TextureObject::object(&r.texture).resolve_backing_format(r.copy.is_some());
-+            let dst_fmt =
-+                TextureObject::object(&r.texture).resolve_backing_format(r.copy.is_some());
-             if !src_ok
-                 || !dst_ok
-                 || src_fmt != Some(t.attachment.format)
-@@ -7926,12 +7992,15 @@ impl RenderCommandEncoder {
++        if self.left && self.results.open() { self.rendering(); }
+         if self.begun {
+             // SAFETY: end the query inside the rendering that recorded its draws.
+             unsafe { self.results.end(&self.core.device, self.command) };
+@@ -9337,11 +9372,14 @@ impl RenderCommandEncoder {
          let device = &core.device;
          if self.begun {
              // SAFETY: the command buffer is inside the pass's rendering, which nothing else
@@ -203,7 +145,6 @@ index 3d49e656ac2c4528e02ddb689b6cffe34071974f..0c739c969b9e9cf01692dd4cbab72bda
 +            // any, where a query no draw began begins and ends; it keeps the query's pool until
 +            // it retires.
              unsafe {
-                 self.results.end(device, self.command);
 -                loop_ends(core, &mut building, self.command);
 -                self.pass.end(device, self.command);
 +                if !self.left {
@@ -246,11 +187,11 @@ index a25e6ead36de0d01c4b9ce0658843c725ee5cfad..bb3252ee169d67dc143bcf77ba55005e
      }
  
 diff --git a/crates/metal2vulkan-runtime/src/tests/labels.rs b/crates/metal2vulkan-runtime/src/tests/labels.rs
-index c4d137cdbb31c5b17a63256d36936b1193d413b0..3d7093f606deb25f87804fa6cfb11712f30a8e15 100644
+index 225d056c98746795f8e0a05eec4a1d6856dc3bea..7965bbf4fbfeec6b73b5c7ea1a96e4f5e2c59d0e 100644
 --- a/crates/metal2vulkan-runtime/src/tests/labels.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
-@@ -1167,6 +1167,7 @@ labels! {
-     TiledWrites = "tiled_writes",
+@@ -1479,6 +1479,7 @@ labels! {
+     TransientResolveSecondaryPool = "transient_resolve_secondary_pool",
      TileDispatch = "tile_dispatch",
      TileDispatchRefusals = "tile_dispatch_refusals",
 +    TileDispatchesInARow = "tile_dispatches_in_a_row",
@@ -258,10 +199,10 @@ index c4d137cdbb31c5b17a63256d36936b1193d413b0..3d7093f606deb25f87804fa6cfb11712
      TwoPlaneFourColorFetch = "two_plane_four_color_fetch",
      TwoPlaneHandleEdge = "two_plane_handle_edge",
 diff --git a/crates/metal2vulkan-runtime/src/tests/render_pass.rs b/crates/metal2vulkan-runtime/src/tests/render_pass.rs
-index db773fc5d7911afdb7af7cf93c856f3d9fd1a6c8..20c8b133e6924621e80fb7dceb940b871b4384e0 100644
+index b2d1114d5c369b36e53a04971aacd93785242215..e1202a8024c2abb8767a3d92444ab51d74aba0a5 100644
 --- a/crates/metal2vulkan-runtime/src/tests/render_pass.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/render_pass.rs
-@@ -860,6 +860,70 @@ mod on_device {
+@@ -1083,6 +1083,70 @@ mod on_device {
                  "{name}: mixed pass pixels (BLUE + GREEN)"
              );
  

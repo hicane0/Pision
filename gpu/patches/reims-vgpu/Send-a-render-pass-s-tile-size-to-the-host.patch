@@ -36,10 +36,10 @@ Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
  11 files changed, 154 insertions(+), 20 deletions(-)
 
 diff --git a/crates/reims-vgpu-graphics/cbindgen.toml b/crates/reims-vgpu-graphics/cbindgen.toml
-index c00405041e8b39e7ce6d43ff8153a6ec03c8f20e..5f5419e0fa6c037e04da2c242633c24ed29ea468 100644
+index 51b37edf685ee75e8fc35e7c13727ac1721389f7..4970cd6c12f0576c237675fb13317e771f89ee58 100644
 --- a/crates/reims-vgpu-graphics/cbindgen.toml
 +++ b/crates/reims-vgpu-graphics/cbindgen.toml
-@@ -314,6 +314,7 @@ include = [
+@@ -315,6 +315,7 @@ include = [
      "RgfxRenderPassDepthAttachment",
      "RgfxRenderPassDesc",
      "RgfxRenderPassRateMap",
@@ -48,7 +48,7 @@ index c00405041e8b39e7ce6d43ff8153a6ec03c8f20e..5f5419e0fa6c037e04da2c242633c24e
      "RgfxRenderPassStencilAttachment",
      "RgfxRenderPassVisibility",
 diff --git a/crates/reims-vgpu-graphics/include/reims_graphics_wire.h b/crates/reims-vgpu-graphics/include/reims_graphics_wire.h
-index 3748a4a612537eb6316ff23a5b12e004be37d850..e3fe8b2a25122577af4f5edf75bd408bd3d566ad 100644
+index 16902c3cd1ee2f65efa833606e9881eeb88588f8..3e70fb285a51b1a699f564b61e588c8647b9539d 100644
 --- a/crates/reims-vgpu-graphics/include/reims_graphics_wire.h
 +++ b/crates/reims-vgpu-graphics/include/reims_graphics_wire.h
 @@ -144,7 +144,8 @@
@@ -74,7 +74,7 @@ index 3748a4a612537eb6316ff23a5b12e004be37d850..e3fe8b2a25122577af4f5edf75bd408b
  // Where the colour attachment array starts in an `ENCODER_BEGIN_RENDER` op's
  // body: right after the fixed [`RgfxRenderPassDesc`].
  #define RGFX_RENDER_PASS_COLOR_OFFSET 152
-@@ -8299,6 +8306,15 @@ typedef struct {
+@@ -8431,6 +8438,15 @@ typedef struct {
    uint32_t position_bits[RGFX_PASS_MAX_SAMPLE_POSITIONS][2];
  } RgfxRenderPassSamplePositions;
  
@@ -91,10 +91,10 @@ index 3748a4a612537eb6316ff23a5b12e004be37d850..e3fe8b2a25122577af4f5edf75bd408b
  // positions where the pass's flags hold [`RGFX_PASS_FLAG_VISIBILITY_RESULT`].
  typedef struct {
 diff --git a/crates/reims-vgpu-graphics/include/reims_graphics_wire_sizes.h b/crates/reims-vgpu-graphics/include/reims_graphics_wire_sizes.h
-index f532b5ed829186f09d82d54fa039b9cc98d53b3f..4ea2f69e6265c8f2ed21fcb60f6a3daf9682adce 100644
+index f0d66efa2fc5ca030a8fc67faf17444ac3b56836..f1d3245288be173101efc5a14a3d38b4ae93e2fc 100644
 --- a/crates/reims-vgpu-graphics/include/reims_graphics_wire_sizes.h
 +++ b/crates/reims-vgpu-graphics/include/reims_graphics_wire_sizes.h
-@@ -306,6 +306,7 @@ RGFX_WIRE_SIZE(RgfxRenderPassDesc, 152)
+@@ -307,6 +307,7 @@ RGFX_WIRE_SIZE(RgfxRenderPassDesc, 152)
  RGFX_WIRE_SIZE(RgfxRenderPassRateMap, 8)
  RGFX_WIRE_SIZE(RgfxRenderPassSamplePositions, 136)
  RGFX_WIRE_SIZE(RgfxRenderPassStencilAttachment, 64)
@@ -157,10 +157,10 @@ index 750396caeca5a3296207bc98af6ac789721c1561..9ad7a526948dc574a6b20023a51a2434
      assert!(size_of::<RgfxOpEvent>() == 16);
      assert!(size_of::<RgfxOpSurfaceUse>() == 24);
 diff --git a/crates/reims-vgpu-graphics/tests/header.rs b/crates/reims-vgpu-graphics/tests/header.rs
-index dbd7e6674b67c881a273b649f9db11412ca5fd52..9beb5a39ace4b8f79ececbe51e5fd8575c1eb95c 100644
+index 06bdf4e96baaaf29df0b378ef816bb7ac8086afd..b7291d0bfdc6254d41d35eb3fcb9f91ae1d031f2 100644
 --- a/crates/reims-vgpu-graphics/tests/header.rs
 +++ b/crates/reims-vgpu-graphics/tests/header.rs
-@@ -392,6 +392,9 @@ CHECK(sizeof(RgfxRateMapAnswer) == 48);
+@@ -402,6 +402,9 @@ CHECK(sizeof(RgfxRateMapAnswer) == 48);
  CHECK(offsetof(RgfxRateMapAnswer, values) == 24);
  CHECK(RGFX_PASS_FLAG_RATE_MAP == 32);
  CHECK(sizeof(RgfxRenderPassRateMap) == 8);
@@ -171,10 +171,10 @@ index dbd7e6674b67c881a273b649f9db11412ca5fd52..9beb5a39ace4b8f79ececbe51e5fd857
  CHECK(RGFX_CMD_FUNCTION_HANDLE_CREATE == 0x236);
  CHECK(RGFX_CMD_FUNCTION_TABLE_CREATE == 0x237);
 diff --git a/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs b/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
-index afaa7fc52f6665e7f67fd802d9b931813c20419a..a91e95f3ec3dc33e8ec322be1c2fb74391c44041 100644
+index 0f9190919c8eccf28ee87e216e2bb89a0243fe49..afb59b7cd7814e7db81f5f2c882324fee070a273 100644
 --- a/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
 +++ b/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
-@@ -137,12 +137,12 @@ use reims_vgpu_graphics::ops::{
+@@ -158,12 +158,12 @@ use reims_vgpu_graphics::ops::{
      RGFX_OP_SIGNAL_EVENT, RGFX_OP_SUBMITTED, RGFX_OP_SURFACE_ORDER, RGFX_OP_SURFACE_USE,
      RGFX_OP_UPLOADS_WRITTEN, RGFX_OP_WAIT_EVENT, RGFX_PASS_FLAG_DEFAULT_RASTER_SAMPLE_COUNT,
      RGFX_PASS_FLAG_RATE_MAP, RGFX_PASS_FLAG_RT_ARRAY_LENGTH, RGFX_PASS_FLAG_RT_SIZE,
@@ -190,7 +190,7 @@ index afaa7fc52f6665e7f67fd802d9b931813c20419a..a91e95f3ec3dc33e8ec322be1c2fb743
  };
  use reims_vgpu_graphics::trip;
  use reims_vgpu_graphics::wire::{
-@@ -4737,8 +4737,8 @@ impl<P: Platform> GraphicsDecoder<P> {
+@@ -5137,8 +5137,8 @@ impl<P: Platform> GraphicsDecoder<P> {
      /// Builds a `P::RenderPassDescriptor` from an `ENCODER_BEGIN_RENDER` op's body
      /// (an [`RgfxRenderPassDesc`] then its `color_count`
      /// [`RgfxRenderPassColorAttachment`] records, then its sample positions, its visibility
@@ -201,7 +201,7 @@ index afaa7fc52f6665e7f67fd802d9b931813c20419a..a91e95f3ec3dc33e8ec322be1c2fb743
      /// hold faults through the resolution API; and so do sample positions Metal does not take
      /// ([`sample_positions_taken`]), of which `makes` answers whether the device makes textures
      /// of their count, and so does a visibility result type Metal does not define.
-@@ -4871,6 +4871,18 @@ impl<P: Platform> GraphicsDecoder<P> {
+@@ -5271,6 +5271,18 @@ impl<P: Platform> GraphicsDecoder<P> {
                  rasterization_rate_map: Some(Some(map)),
                  ..PassSet::default()
              });
@@ -220,7 +220,7 @@ index afaa7fc52f6665e7f67fd802d9b931813c20419a..a91e95f3ec3dc33e8ec322be1c2fb743
          }
  
          if desc.depth.texture_obj_id != 0 {
-@@ -12541,6 +12553,44 @@ mod tests {
+@@ -13798,6 +13810,44 @@ mod tests {
          assert!(dec.build_render_pass(&undefined, |_| true).is_err());
      }
  
@@ -266,10 +266,10 @@ index afaa7fc52f6665e7f67fd802d9b931813c20419a..a91e95f3ec3dc33e8ec322be1c2fb743
      /// visibility result buffer, is set on the platform's pass; a pass whose flag says so but
      /// carries no whole record faults, and so does one naming no map the host holds.
 diff --git a/docs/graphics-kext/design.md b/docs/graphics-kext/design.md
-index a16046612672ebcc6eb520c649d16c0a5ad80a0b..96c8cc8205bf86b936f027f2a454e426f3efdfef 100644
+index 02a4d75353cd6e3b9c480d1d4da98a010bd96f9f..12e55eb9b866f573228c329f0289f3bcaa744e17 100644
 --- a/docs/graphics-kext/design.md
 +++ b/docs/graphics-kext/design.md
-@@ -2978,7 +2978,9 @@ only where no negotiation can carry it.
+@@ -3026,7 +3026,9 @@ only where no negotiation can carry it.
    either way, or a copy of the parameter data into a buffer of the sender's,
    which the platform writes where the buffer's contents lie before it
    answers. A render pass names its map after its other records
@@ -281,10 +281,10 @@ index a16046612672ebcc6eb520c649d16c0a5ad80a0b..96c8cc8205bf86b936f027f2a454e426
    layer counts it makes maps of are the device info's
    (`largest_rasterization_rate_map_layer_count`). A host offers it where that
 diff --git a/guest/bundle/src/RgfxCommandObjects.mm b/guest/bundle/src/RgfxCommandObjects.mm
-index 86a008c31107c0368296239805dd32024ef20c0a..81802361afed8910e78ab4637a40cc85afdc05f7 100644
+index b1af504a894cfadca11092befe57bbcb52844471..f71795ee7832b23bf9831d9eb24e28dddb3de8ce 100644
 --- a/guest/bundle/src/RgfxCommandObjects.mm
 +++ b/guest/bundle/src/RgfxCommandObjects.mm
-@@ -556,6 +556,16 @@ bool fillRateMap(RgfxEncoder *enc, MTLRenderPassDescriptor *d, RgfxRenderPassRat
+@@ -623,6 +623,16 @@ bool fillRateMap(RgfxEncoder *enc, MTLRenderPassDescriptor *d, RgfxRenderPassRat
  	return out->map_obj_id != 0;
  }
  
@@ -301,26 +301,26 @@ index 86a008c31107c0368296239805dd32024ef20c0a..81802361afed8910e78ab4637a40cc85
  /// The size of the target of pass `d`, which Metal's default viewport and scissor rectangle
  /// cover: the smallest of its attachments (ours, RgfxTexture) at their levels, else its
  /// renderTargetWidth and renderTargetHeight where it has none.
-@@ -2262,9 +2272,11 @@ enum RgfxStage : unsigned {
+@@ -2395,9 +2405,11 @@ enum RgfxStage : unsigned {
  	const bool visible = fillVisibility(_encoder, renderPassDescriptor, &visibility);
  	RgfxRenderPassRateMap rateMap;
  	const bool mapped = fillRateMap(_encoder, renderPassDescriptor, &rateMap);
 +	RgfxRenderPassTileSize tileSize;
 +	const bool tiled = fillTileSize(renderPassDescriptor, &tileSize);
- 	_encoder->beginRenderPass(desc, colors.empty() ? nullptr : colors.data(), count,
+ 	_encoder->beginRenderPass(desc, count == 0 ? nullptr : colors, count,
  	                          programmed ? &positions : nullptr, visible ? &visibility : nullptr,
 -	                          mapped ? &rateMap : nullptr);
 +	                          mapped ? &rateMap : nullptr, tiled ? &tileSize : nullptr);
  	RgfxRenderCommandEncoder *enc = [[RgfxRenderCommandEncoder alloc] initWithEncoder:_encoder
  	                                                                          emitEnd:YES
  	                                                                           device:self.device];
-@@ -2409,9 +2421,11 @@ enum RgfxStage : unsigned {
+@@ -2543,9 +2555,11 @@ enum RgfxStage : unsigned {
  	const bool visible = fillVisibility(_encoder, renderPassDescriptor, &visibility);
  	RgfxRenderPassRateMap rateMap;
  	const bool mapped = fillRateMap(_encoder, renderPassDescriptor, &rateMap);
 +	RgfxRenderPassTileSize tileSize;
 +	const bool tiled = fillTileSize(renderPassDescriptor, &tileSize);
- 	_encoder->beginRenderPass(desc, colors.empty() ? nullptr : colors.data(), count,
+ 	_encoder->beginRenderPass(desc, count == 0 ? nullptr : colors, count,
  	                          programmed ? &positions : nullptr, visible ? &visibility : nullptr,
 -	                          mapped ? &rateMap : nullptr);
 +	                          mapped ? &rateMap : nullptr, tiled ? &tileSize : nullptr);
@@ -328,10 +328,10 @@ index 86a008c31107c0368296239805dd32024ef20c0a..81802361afed8910e78ab4637a40cc85
  	    [[RgfxParallelRenderCommandEncoder alloc] initWithEncoder:_encoder device:self.device];
  	[enc rgfxSetCommandBuffer:self];
 diff --git a/guest/bundle/src/RgfxEncoder.cpp b/guest/bundle/src/RgfxEncoder.cpp
-index 7c6b8a13343b22f3a1255f8b23cd2b0433368132..f04ee455a90562ebc58b19caf5b4672f9be9c02d 100644
+index 72f7aabc4d70b16a224d263d9d53c8dd27742f70..2ff96afd88aa0b609fbb4edf0ef7c01f68e5b208 100644
 --- a/guest/bundle/src/RgfxEncoder.cpp
 +++ b/guest/bundle/src/RgfxEncoder.cpp
-@@ -273,13 +273,15 @@ void RgfxEncoder::beginRenderPass(RgfxRenderPassDesc desc,
+@@ -530,13 +530,15 @@ void RgfxEncoder::beginRenderPass(RgfxRenderPassDesc desc,
                                    const RgfxRenderPassColorAttachment *colors, uint32_t color_count,
                                    const RgfxRenderPassSamplePositions *positions,
                                    const RgfxRenderPassVisibility *visibility,
@@ -350,7 +350,7 @@ index 7c6b8a13343b22f3a1255f8b23cd2b0433368132..f04ee455a90562ebc58b19caf5b4672f
  		appendArrayOp(RGFX_OP_ENCODER_BEGIN_RENDER, &desc, sizeof(desc), colors, color_count,
  		              sizeof(RgfxRenderPassColorAttachment));
  		return;
-@@ -290,12 +292,15 @@ void RgfxEncoder::beginRenderPass(RgfxRenderPassDesc desc,
+@@ -547,12 +549,15 @@ void RgfxEncoder::beginRenderPass(RgfxRenderPassDesc desc,
  		desc.flags |= RGFX_PASS_FLAG_VISIBILITY_RESULT;
  	if (rate_map != nullptr)
  		desc.flags |= RGFX_PASS_FLAG_RATE_MAP;
@@ -367,7 +367,7 @@ index 7c6b8a13343b22f3a1255f8b23cd2b0433368132..f04ee455a90562ebc58b19caf5b4672f
  	uint8_t *at = reserve(len);
  	putHeader(at, RGFX_OP_ENCODER_BEGIN_RENDER, len);
  	at += RGFX_OP_BODY_OFFSET;
-@@ -312,6 +317,9 @@ void RgfxEncoder::beginRenderPass(RgfxRenderPassDesc desc,
+@@ -569,6 +574,9 @@ void RgfxEncoder::beginRenderPass(RgfxRenderPassDesc desc,
  	at += visibilityBytes;
  	if (rateMapBytes)
  		std::memcpy(at, rate_map, rateMapBytes);
@@ -378,10 +378,10 @@ index 7c6b8a13343b22f3a1255f8b23cd2b0433368132..f04ee455a90562ebc58b19caf5b4672f
  
  void RgfxEncoder::beginComputePass()
 diff --git a/guest/bundle/src/RgfxEncoder.hpp b/guest/bundle/src/RgfxEncoder.hpp
-index 7846f017150bd66de8bf032d61eb39380e17652a..9dc5faec6ce773c3010cdd5b6c15a63c3c4d712c 100644
+index d255a69b41eddb0b8335280c734c57b51c0eacff..25037df00aec713907c1217f01acc7dd26575397 100644
 --- a/guest/bundle/src/RgfxEncoder.hpp
 +++ b/guest/bundle/src/RgfxEncoder.hpp
-@@ -169,15 +169,17 @@ public:
+@@ -218,15 +218,17 @@ public:
  	/// Opens a render encoder for `desc` and its `color_count`
  	/// [`RgfxRenderPassColorAttachment`] records, then the pass's sample positions where
  	/// `positions` is not null, then its visibility result buffer where `visibility` is not null,
@@ -405,10 +405,10 @@ index 7846f017150bd66de8bf032d61eb39380e17652a..9dc5faec6ce773c3010cdd5b6c15a63c
  	void beginComputePass();
  	/// Opens a compute encoder whose pass sets `MTLDispatchType` `dispatch_type`.
 diff --git a/guest/bundle/tests/protocol_tests.mm b/guest/bundle/tests/protocol_tests.mm
-index 9fe148e2e3f6c00c9cdd8bb5ec56aa452a88a579..b3bddcdd5e9fd95b56521bd92b8d38ec4eda143a 100644
+index 2eee70e9f333f8a8f142c3dfa51bd28f08875562..ad58f7d1c0017cbab638aff6b7db24811da6d8e3 100644
 --- a/guest/bundle/tests/protocol_tests.mm
 +++ b/guest/bundle/tests/protocol_tests.mm
-@@ -2023,7 +2023,24 @@ void test_render_tile_size()
+@@ -2092,7 +2092,24 @@ void test_render_tile_size()
  	[chosen endEncoding];
  	[cb commit];
  	uint64_t seqno = 0;

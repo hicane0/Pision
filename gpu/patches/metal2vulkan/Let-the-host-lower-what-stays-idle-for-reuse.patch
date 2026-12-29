@@ -19,19 +19,18 @@ Upstream-Status: Pending
 Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 ---
- crates/metal2vulkan-runtime/README.md         |   2 +-
- crates/metal2vulkan-runtime/src/device.rs     |   1 +
- crates/metal2vulkan-runtime/src/memory.rs     |  33 ++++--
- crates/metal2vulkan-runtime/src/tests/idle.rs | 110 +++++++++++-------
- .../metal2vulkan-runtime/src/tests/memory.rs  |   2 +-
- .../src/tests/one_path.rs                     |   6 +
- 6 files changed, 101 insertions(+), 53 deletions(-)
+ crates/metal2vulkan-runtime/README.md         |  2 +-
+ crates/metal2vulkan-runtime/src/device.rs     |  1 +
+ crates/metal2vulkan-runtime/src/memory.rs     | 41 ++++++++++++++-----
+ .../metal2vulkan-runtime/src/tests/memory.rs  |  2 +-
+ .../src/tests/one_path.rs                     |  6 +++
+ 5 files changed, 39 insertions(+), 13 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/README.md b/crates/metal2vulkan-runtime/README.md
-index b9505de8c0e9ec9a62b39ddcdad82744a0ae5704..e1d48bece5b8fb8eb9e4cb23093fd5d36f93f8ec 100644
+index 69e594fabe1c152e20820c359adff6b7d57b9855..4026e88905f07f0bdc4f24f87c5b12f377f2c09e 100644
 --- a/crates/metal2vulkan-runtime/README.md
 +++ b/crates/metal2vulkan-runtime/README.md
-@@ -599,7 +599,7 @@ in its memory.
+@@ -644,7 +644,7 @@ in its memory.
    room, so they reach the reserve last, and a class whose other idle allocations are due holds
    that one wholly free unit and no other. A long allocation, which a take longer than 16 MiB made
    for itself, is never the reserve. Idle long allocations of a class hold at most 256 MiB while the
@@ -41,22 +40,22 @@ index b9505de8c0e9ec9a62b39ddcdad82744a0ae5704..e1d48bece5b8fb8eb9e4cb23093fd5d3
    program that takes one long length again each frame keeps it (`IdleFrees::over_bound`).
    `Metrics::allocations_freed` counts the frees,
 diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
-index 37bb02528d2c45fbc334dd9a86933eb03518cd8c..c1ca8b17384990f8a08c03cce5c1eb9d012f04f0 100644
+index 4c5324dbd5ca84937a2ab9d300b2bfbcbbea94e3..f1e11f940fdd91784e52b857fd52705851ddfc84 100644
 --- a/crates/metal2vulkan-runtime/src/device.rs
 +++ b/crates/metal2vulkan-runtime/src/device.rs
-@@ -1399,6 +1399,7 @@ impl Device {
+@@ -1539,6 +1539,7 @@ impl Device {
              counters.clone(),
              granularity,
              alignment,
 +            memory::idle_long_bytes(std::env::var("M2V_IDLE_LONG_MIB").ok().as_deref()),
          );
-         let submit_calls = Arc::new(SubmitCalls::new(counters.clone()));
-         let reaper = Reaper::new(counters.clone());
+         #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
+         if options.idle_clock_held {
 diff --git a/crates/metal2vulkan-runtime/src/memory.rs b/crates/metal2vulkan-runtime/src/memory.rs
-index b860d50a3a071543f056713c8fd65cdf7291cdee..2307aa4d75e645ad34e86bbd708359fb4a42cd43 100644
+index bc8a0de7c54d153d8121bc28d4ea7f3963046906..3c3bc9cb827a2d49c060f0f308fa9db22440173e 100644
 --- a/crates/metal2vulkan-runtime/src/memory.rs
 +++ b/crates/metal2vulkan-runtime/src/memory.rs
-@@ -122,9 +122,19 @@ pub(crate) const QUIET_NANOS: u64 = 1_000_000_000;
+@@ -139,9 +139,13 @@ pub(crate) const QUIET_NANOS: u64 = 10_000_000_000;
  /// oldest of them but the newest, whatever its age, once the work committed before it went idle
  /// retired ([`Cause::OverBound`]), one a pass; the newest goes only as the rule frees any, so a
  /// program that takes one long length again each frame keeps it whatever its length. 256 MiB,
@@ -68,16 +67,10 @@ index b860d50a3a071543f056713c8fd65cdf7291cdee..2307aa4d75e645ad34e86bbd708359fb
 +/// many MiB, and [`IDLE_LONG_BYTES`] where it is absent, no number or more. For a host whose
 +/// system ends programs when memory is short: such a device keeps less for the next take, and
 +/// makes an allocation more often.
-+pub(crate) fn idle_long_bytes(asked: Option<&str>) -> u64 {
-+    (asked.and_then(|mib| mib.trim().parse::<u64>().ok()))
-+        .and_then(|mib| mib.checked_mul(1 << 20))
-+        .map_or(IDLE_LONG_BYTES, |bytes| bytes.min(IDLE_LONG_BYTES))
-+}
-+
- /// A large allocation: one long allocation of this many bytes or more goes once it stayed idle
- /// for [`IDLE_LARGE_NANOS`], however few of the device's events ([`IDLE_EVENTS`]) have come,
- /// where the idle events and [`IDLE_LONG_BYTES`] would keep it: a guest that uploaded one texture
-@@ -1064,6 +1074,8 @@ pub(crate) struct Pool {
+ pub(crate) fn idle_long_bytes(asked: Option<&str>) -> u64 {
+     (asked.and_then(|mib| mib.trim().parse::<u64>().ok()))
+         .and_then(|mib| mib.checked_mul(1 << 20))
+@@ -1286,6 +1290,8 @@ pub(crate) struct Pool {
      changed: Condvar,
      /// The command buffers committed and not yet retired.
      in_flight: AtomicU64,
@@ -86,7 +79,7 @@ index b860d50a3a071543f056713c8fd65cdf7291cdee..2307aa4d75e645ad34e86bbd708359fb
      /// The device's events counted so far ([`event`](Self::event)): the idle rule's count
      /// ([`IDLE_EVENTS`]).
      events: AtomicU64,
-@@ -1287,7 +1299,7 @@ pub(crate) enum Cause {
+@@ -1515,7 +1521,7 @@ pub(crate) enum Cause {
      /// A spilled allocation emptied, freed at once so the next allocation tries device-local
      /// memory again.
      Spilled,
@@ -95,7 +88,7 @@ index b860d50a3a071543f056713c8fd65cdf7291cdee..2307aa4d75e645ad34e86bbd708359fb
      /// but the newest, whatever its age.
      OverBound,
  }
-@@ -1575,12 +1587,13 @@ impl Pool {
+@@ -1839,14 +1845,14 @@ impl Pool {
      }
  
      /// The pool of a device whose `bufferImageGranularity` is `granularity`, and whose buffers of
@@ -108,9 +101,11 @@ index b860d50a3a071543f056713c8fd65cdf7291cdee..2307aa4d75e645ad34e86bbd708359fb
          alignment: u64,
 +        idle_long: u64,
      ) -> Pool {
+-        let idle_long = idle_long_bytes(std::env::var("M2V_IDLE_LONG_MIB").ok().as_deref());
          Pool {
+             compact: idle_long <= PRIVATE_ALLOCATION_LEN,
              state: Mutex::new(State {
-@@ -1628,6 +1641,7 @@ impl Pool {
+@@ -1897,6 +1903,7 @@ impl Pool {
              }),
              changed: Condvar::new(),
              in_flight: AtomicU64::new(0),
@@ -118,7 +113,7 @@ index b860d50a3a071543f056713c8fd65cdf7291cdee..2307aa4d75e645ad34e86bbd708359fb
              events: AtomicU64::new(0),
              due_events: AtomicU64::new(u64::MAX),
              quiet: AtomicBool::new(false),
-@@ -2601,7 +2615,7 @@ impl Pool {
+@@ -3026,7 +3033,7 @@ impl Pool {
      /// The idle rule for `class` in `pass`: its next allocation to free is a retiring one, a
      /// spilled one that emptied, so the next allocation tries device-local memory again; else,
      /// while the device is in use, the oldest idle long allocation but the newest where the
@@ -127,7 +122,7 @@ index b860d50a3a071543f056713c8fd65cdf7291cdee..2307aa4d75e645ad34e86bbd708359fb
      /// whatever its age; else the oldest idle one it weighs ([`State::aging`]), once it is due
      /// ([`idle_due`]), whatever its age for a call short of memory, and with the class's reserve
      /// weighed too once the device is quiet and the class holds no block.
-@@ -2616,7 +2630,10 @@ impl Pool {
+@@ -3041,7 +3048,10 @@ impl Pool {
          match pass {
              Pass::Short => Rule::Free(memory, Cause::Short),
              Pass::Quiet => Rule::Free(memory, Cause::Quiet),
@@ -139,7 +134,7 @@ index b860d50a3a071543f056713c8fd65cdf7291cdee..2307aa4d75e645ad34e86bbd708359fb
                  (Some(long), _) => Rule::Free(long, Cause::OverBound),
                  (None, Due::Now) => Rule::Free(memory, Cause::PassedOver),
                  (None, due) => match state.large(class) {
-@@ -2949,13 +2966,13 @@ impl State {
+@@ -3772,13 +3782,13 @@ impl State {
      }
  
      /// Where the idle long allocations of `class`, each of a take that is [`alone`], hold more
@@ -156,140 +151,40 @@ index b860d50a3a071543f056713c8fd65cdf7291cdee..2307aa4d75e645ad34e86bbd708359fb
              return None;
          }
          let age =
-diff --git a/crates/metal2vulkan-runtime/src/tests/idle.rs b/crates/metal2vulkan-runtime/src/tests/idle.rs
-index fef5e9e66ec3eafd7020ca33921f417346a1a7f5..cd5758d960b5ee608b38e2af88418c544c15e6f9 100644
---- a/crates/metal2vulkan-runtime/src/tests/idle.rs
-+++ b/crates/metal2vulkan-runtime/src/tests/idle.rs
-@@ -158,57 +158,81 @@ mod on_device {
-     /// allocation of its own length, are taken and given back in turn. After each give-back's
-     /// pass the class's idle long bytes are at most the bound; every free is counted over the
-     /// bound; the lengths kept are the newest, so the frees took the oldest first; and the
--    /// newest is never freed. Without the bound nothing is freed.
-+    /// newest is never freed. Without the bound nothing is freed. A bound a host asked for
-+    /// (`idle_long_bytes`), a quarter of that, holds the same way, and one of nothing keeps the
-+    /// newest alone.
-     #[test]
-     fn every_device_holds_idle_long_allocations_of_stepping_lengths_under_their_bound() {
--        use crate::memory::{ALLOCATION_LEN, IDLE_LONG_BYTES};
-+        use crate::memory::{idle_long_bytes, ALLOCATION_LEN, IDLE_LONG_BYTES};
-+        use std::sync::atomic::Ordering::Relaxed;
-+        assert_eq!(idle_long_bytes(None), IDLE_LONG_BYTES);
-+        for no_bound in [
-+            "",
-+            "x",
-+            "-1",
-+            "257",
-+            "99999999999999999999",
-+            "17592186044416",
-+        ] {
-+            assert_eq!(
-+                idle_long_bytes(Some(no_bound)),
-+                IDLE_LONG_BYTES,
-+                "{no_bound}"
-+            );
-+        }
-+        assert_eq!(idle_long_bytes(Some("0")), 0);
-         each_device(Label::IdleLongBound, |name, _, device| {
-             let core = device.core();
-             let pool = &core.pool;
-             let counters = device.counters();
-             let clock = pool.hold_idle_clock();
--            let before = counters.metrics();
--            let idle_long = || {
--                let allocations = pool.allocations(MemoryClass::Private);
--                let long = allocations
--                    .into_iter()
--                    .filter(|&(_, len, live, _)| live == 0 && len > ALLOCATION_LEN);
--                long.map(|(_, len, ..)| len).collect::<Vec<u64>>()
--            };
--            let (mut lens, mut most) = (Vec::new(), 0);
--            let mut len = 17 * MIB;
--            for _ in 0..20 {
--                take_and_give_back(name, &device, len);
--                pool.await_pass();
--                most = most.max(idle_long().iter().sum::<u64>());
--                lens.push(len);
--                len = (len + len / 100).next_multiple_of(64 << 10);
--            }
--            let after = counters.metrics();
--            let mut kept = idle_long();
--            kept.sort_unstable();
--            let over = after.idle_frees_by_cause.over_bound - before.idle_frees_by_cause.over_bound;
--            let freed = after.allocations_freed - before.allocations_freed;
--            let all: u64 = lens.iter().sum();
--            println!(
--                "idle long bound: {name}: {} lengths, {} MiB in all; at most {} MiB idle long \
-+            for bound in [IDLE_LONG_BYTES, idle_long_bytes(Some(" 64\n")), 0] {
-+                pool.idle_long.store(bound, Relaxed);
-+                let before = counters.metrics();
-+                let idle_long = || {
-+                    let allocations = pool.allocations(MemoryClass::Private);
-+                    let long = allocations
-+                        .into_iter()
-+                        .filter(|&(_, len, live, _)| live == 0 && len > ALLOCATION_LEN);
-+                    long.map(|(_, len, ..)| len).collect::<Vec<u64>>()
-+                };
-+                let (mut lens, mut most) = (Vec::new(), 0);
-+                let mut len = 17 * MIB;
-+                for _ in 0..20 {
-+                    take_and_give_back(name, &device, len);
-+                    pool.await_pass();
-+                    most = most.max(idle_long().iter().sum::<u64>());
-+                    lens.push(len);
-+                    len = (len + len / 100).next_multiple_of(64 << 10);
-+                }
-+                let after = counters.metrics();
-+                let mut kept = idle_long();
-+                kept.sort_unstable();
-+                let over =
-+                    after.idle_frees_by_cause.over_bound - before.idle_frees_by_cause.over_bound;
-+                let freed = after.allocations_freed - before.allocations_freed;
-+                let all: u64 = lens.iter().sum();
-+                println!(
-+                    "idle long bound: {name}: {} lengths, {} MiB in all; at most {} MiB idle long \
-                  after a pass; {freed} freed, {over} over the bound; {} kept",
--                lens.len(),
--                all / MIB,
--                most / MIB,
--                kept.len()
--            );
--            assert!(
--                most <= IDLE_LONG_BYTES,
--                "{name}: {most} idle long bytes after a pass, past the bound"
--            );
--            assert!(over > 0, "{name}: no free over the bound");
--            assert_eq!(freed, over, "{name}: the frees, each over the bound");
--            assert_eq!(
--                kept,
--                lens[lens.len() - kept.len()..],
--                "{name}: the lengths kept, the newest"
--            );
-+                    lens.len(),
-+                    all / MIB,
-+                    most / MIB,
-+                    kept.len()
-+                );
-+                assert!(
-+                    most <= bound.max(lens[lens.len() - 1]),
-+                    "{name}: {most} idle long bytes after a pass, past the bound"
-+                );
-+                assert!(over > 0, "{name}: no free over the bound");
-+                assert_eq!(freed, over, "{name}: the frees, each over the bound");
-+                assert_eq!(
-+                    kept,
-+                    lens[lens.len() - kept.len()..],
-+                    "{name}: the lengths kept, the newest"
-+                );
-+                assert!(bound != 0 || kept.len() == 1, "{name}: {} kept", kept.len());
-+            }
-             drop(clock);
-         });
+@@ -6086,9 +6096,18 @@ mod dmabuf_fit_tests {
+         }
      }
+ 
++    #[test]
++    fn host_idle_limit_only_lowers_the_default() {
++        assert_eq!(idle_long_bytes(None), IDLE_LONG_BYTES);
++        assert_eq!(idle_long_bytes(Some("64")), 64 << 20);
++        assert_eq!(idle_long_bytes(Some("0")), 0);
++        assert_eq!(idle_long_bytes(Some("512")), IDLE_LONG_BYTES);
++        assert_eq!(idle_long_bytes(Some("invalid")), IDLE_LONG_BYTES);
++    }
++
+     #[test]
+     fn need_dmabuf_fit_skips_allocations_without_exported_fd() {
+-        let pool = Pool::new(None, Counters::new(), 64 << 10, 64 << 10);
++        let pool = Pool::new(None, Counters::new(), 64 << 10, 64 << 10, IDLE_LONG_BYTES);
+         let mut state = pool.lock();
+         // Allocation 1: non-exported Shared allocation.
+         state.push(dummy_alloc(1, false, None));
+@@ -6116,7 +6135,7 @@ mod dmabuf_fit_tests {
+         assert!(24_371_200 * 2 + 12_533_760 <= MemoryClass::Private.block_len());
+         assert!(38_285_312 + 24_371_200 <= MemoryClass::Private.block_len());
+ 
+-        let pool = Pool::new(None, Counters::new(), 64 << 10, 64 << 10);
++        let pool = Pool::new(None, Counters::new(), 64 << 10, 64 << 10, IDLE_LONG_BYTES);
+         let mut state = pool.lock();
+         let make_unit = |n: u64, live: usize| {
+             let mut free = Ranges::new(PRIVATE_ALLOCATION_LEN);
 diff --git a/crates/metal2vulkan-runtime/src/tests/memory.rs b/crates/metal2vulkan-runtime/src/tests/memory.rs
-index 614139a8dee8bb569b4e7149219d743140c0820a..94f4f8156cef73725699c61be4efc5594b417f18 100644
+index 56d73ab5b327069b9799549dcac01ab5ca0360f6..cee06bb441a3314df063a0436492b0101d58b332 100644
 --- a/crates/metal2vulkan-runtime/src/tests/memory.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/memory.rs
-@@ -3033,7 +3033,7 @@ mod on_device {
+@@ -3042,7 +3042,7 @@ mod on_device {
          };
          let mut per_pair = Vec::new();
          for count in [16, 256, 1_024] {
@@ -299,7 +194,7 @@ index 614139a8dee8bb569b4e7149219d743140c0820a..94f4f8156cef73725699c61be4efc559
              let take =
                  || (pool.land_for_test(MemoryClass::Private, 64 << 10)).expect("a take that lands");
 diff --git a/crates/metal2vulkan-runtime/src/tests/one_path.rs b/crates/metal2vulkan-runtime/src/tests/one_path.rs
-index c59ed75a7738a662a8b6dda67c6d8a6dd3675823..b819a36ebb43fe0700ce013c7ddf1c8938357991 100644
+index 19f3de36c7e98a5a9926e50357e86a3e6e440621..667b0f1c7769f06119d463f673878839ebb62d67 100644
 --- a/crates/metal2vulkan-runtime/src/tests/one_path.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/one_path.rs
 @@ -89,6 +89,12 @@ const ALLOWED: &[(&str, &str)] = &[

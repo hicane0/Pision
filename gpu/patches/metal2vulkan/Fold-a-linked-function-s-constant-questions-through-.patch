@@ -17,11 +17,11 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
 ---
  crates/metal2vulkan-air/src/canon/link.rs     | 102 ++++++++++++------
- .../metal2vulkan-air/src/canon/link_tests.rs  |  92 +++++++++-------
- 2 files changed, 122 insertions(+), 72 deletions(-)
+ .../metal2vulkan-air/src/canon/link_tests.rs  |  86 +++++++++------
+ 2 files changed, 120 insertions(+), 68 deletions(-)
 
 diff --git a/crates/metal2vulkan-air/src/canon/link.rs b/crates/metal2vulkan-air/src/canon/link.rs
-index 18084ebf5272824babfef694754fb1d310823d0e..0347729c5ec432c33933877c3e377a9f56372b3c 100644
+index 1c8ff38ac7c9cb147f1ca4a240477b78ba9f5112..dbd091680c9d16b3acfa54edaadd7bab72aee978 100644
 --- a/crates/metal2vulkan-air/src/canon/link.rs
 +++ b/crates/metal2vulkan-air/src/canon/link.rs
 @@ -69,6 +69,7 @@ use crate::ir::{GlobalId, Idx, InstKind, Linkage, Module, ModuleParts, Section,
@@ -32,7 +32,7 @@ index 18084ebf5272824babfef694754fb1d310823d0e..0347729c5ec432c33933877c3e377a9f
  use super::fc;
  use super::fold::Folder;
  use super::renumber::{bodies, inst_refs, isomorphism, Bodies, Renumber, Syms};
-@@ -1038,40 +1039,14 @@ fn specialized_copy(
+@@ -1028,40 +1029,14 @@ fn specialized_copy(
      };
      // Values come only with a specialized function.
      let plan = if f.specialized || !pending.is_empty() {
@@ -81,7 +81,7 @@ index 18084ebf5272824babfef694754fb1d310823d0e..0347729c5ec432c33933877c3e377a9f
          }
          match reach(&parts, root, imports, m, held)? {
              Ok(plan) => plan,
-@@ -1106,6 +1081,65 @@ fn specialized_copy(
+@@ -1096,6 +1071,65 @@ fn specialized_copy(
      Ok(Ok((LinkedCode { module, abi }, plan)))
  }
  
@@ -148,7 +148,7 @@ index 18084ebf5272824babfef694754fb1d310823d0e..0347729c5ec432c33933877c3e377a9f
  /// ([`crate::ir::Body::footprint`]), its arenas, and its interned constants, types and strings,
  /// each stored twice (in its arena and as its lookup key).
 diff --git a/crates/metal2vulkan-air/src/canon/link_tests.rs b/crates/metal2vulkan-air/src/canon/link_tests.rs
-index 15be0b761785838094d3e059e1ee0fde5c541e71..1366f45068c26afa314ff18cee177664c70061c0 100644
+index de9de43d967ae972b1581e854cc9e8fedb7319e3..95998efad210ba4e96ad3ab34bfbcf08afaf0cc7 100644
 --- a/crates/metal2vulkan-air/src/canon/link_tests.rs
 +++ b/crates/metal2vulkan-air/src/canon/link_tests.rs
 @@ -14,8 +14,8 @@ use crate::error::LinkProblem;
@@ -162,17 +162,7 @@ index 15be0b761785838094d3e059e1ee0fde5c541e71..1366f45068c26afa314ff18cee177664
  };
  use crate::metal::DataType;
  
-@@ -513,7 +513,8 @@ fn a_linked_module_with_program_scope_bindings_is_refused() {
- /// The visible functions of a linked module that declares the `i32` function constant `c`
- /// (index 0), each `i32 (i32 x)`, as Apple's compiler writes such a module: its static
- /// initializer copies `c` into the internal global `c.copy`, which the functions read.
--/// `reads`: `x * c`; `guarded`: `is_function_constant_defined(c) ? x * c : x + 1`; `free`:
-+/// `reads`: `x * c`; `guarded`: `is_function_constant_defined(c) ? x * c : x + 1`; `cast`:
-+/// `guarded` asking about `bitcast (i32* @c to i8*)`, as typed-pointer bitcode does; `free`:
- /// `x + 5`.
- fn constant_callee() -> LinkedCode {
-     let mut m = ModuleBuilder::new();
-@@ -572,37 +573,49 @@ fn constant_callee() -> LinkedCode {
+@@ -590,37 +590,49 @@ fn constant_callee() -> LinkedCode {
      reads.ret(Some(r));
      let reads = reads.finish();
  
@@ -250,17 +240,17 @@ index 15be0b761785838094d3e059e1ee0fde5c541e71..1366f45068c26afa314ff18cee177664
 +        guarded.finish()
 +    });
  
-     let mut free = m.define("free", fty);
-     let r = free.bin(BinOp::Add, arg(0), five);
-@@ -614,6 +627,7 @@ fn constant_callee() -> LinkedCode {
-     abi.visible_functions = vec![
+     let mut beside = m.define("beside", fty);
+     let lanes = load_of(&mut beside, v2, pair);
+@@ -646,6 +658,7 @@ fn constant_callee() -> LinkedCode {
          visible(reads, "reads"),
          visible(guarded, "guarded"),
+         visible(beside, "beside"),
 +        visible(cast, "cast"),
          visible(free, "free"),
      ];
      abi.function_constants = vec![super::tests::fc_decl(0, GlobalId::new(0), i32t)];
-@@ -650,7 +664,7 @@ fn constant_link(function: &str, specialized: bool, c: Option<u32>) -> Result<En
+@@ -682,7 +695,7 @@ fn constant_link(function: &str, specialized: bool, c: Option<u32>) -> Result<En
  /// import computes with it, `is_function_constant_defined` true.
  #[test]
  fn a_specialized_linked_function_computes_with_its_constant_values() {
@@ -269,13 +259,10 @@ index 15be0b761785838094d3e059e1ee0fde5c541e71..1366f45068c26afa314ff18cee177664
          let e = constant_link(function, true, Some(7)).unwrap_or_else(|e| panic!("{e}"));
          let t = text(&e);
          assert!(!t.contains("call "), "{function}: {t}");
-@@ -671,9 +685,11 @@ fn a_specialized_linked_function_without_a_value_reads_its_constant_as_undefined
-         "{reads}"
-     );
-     assert!(!reads.contains("load "), "{reads}");
--    let guarded = text(&constant_link("guarded", true, None).unwrap_or_else(|e| panic!("{e}")));
--    assert!(guarded.contains("add i32 %a1, i32 1"), "{guarded}");
--    assert!(!guarded.contains("mul i32"), "{guarded}");
+@@ -708,6 +721,11 @@ fn a_specialized_linked_function_without_a_value_reads_its_constant_as_undefined
+     assert!(!guarded.contains("mul i32"), "{guarded}");
+     let beside = text(&constant_link("beside", true, None).unwrap_or_else(|e| panic!("{e}")));
+     assert!(beside.contains("mul i32 %a1, i32 5"), "{beside}");
 +    for function in ["guarded", "cast"] {
 +        let t = text(&constant_link(function, true, None).unwrap_or_else(|e| panic!("{e}")));
 +        assert!(t.contains("add i32 %a1, i32 1"), "{function}: {t}");
@@ -284,12 +271,12 @@ index 15be0b761785838094d3e059e1ee0fde5c541e71..1366f45068c26afa314ff18cee177664
  }
  
  /// An unspecialized linked function (`newFunctionWithName:`) that reaches a function constant
-@@ -686,7 +702,7 @@ fn an_unspecialized_linked_function_that_reaches_a_constant_is_refused() {
+@@ -720,7 +738,7 @@ fn an_unspecialized_linked_function_that_reaches_a_constant_is_refused() {
          name: DiagName::new("f"),
          problem: LinkProblem::UnresolvedConstant { index: 0 },
      });
--    for function in ["reads", "guarded"] {
-+    for function in ["reads", "guarded", "cast"] {
+-    for function in ["reads", "guarded", "beside"] {
++    for function in ["reads", "guarded", "beside", "cast"] {
          assert_eq!(
              constant_link(function, false, None).map(|_| ()),
              Err(unresolved.clone()),

@@ -23,8 +23,8 @@ Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
  guest/bundle/src/RgfxBuffer.mm      | 50 +++++++++++++++---
  guest/bundle/src/RgfxMetalDevice.mm | 18 +++++--
  guest/bundle/src/RgfxTexture.mm     |  4 +-
- guest/bundle/tests/shell_tests.mm   | 82 +++++++++++++++++++++++++++++
- 5 files changed, 166 insertions(+), 12 deletions(-)
+ guest/bundle/tests/shell_tests.mm   | 81 +++++++++++++++++++++++++++++
+ 5 files changed, 165 insertions(+), 12 deletions(-)
 
 diff --git a/guest/bundle/src/RgfxBuffer.h b/guest/bundle/src/RgfxBuffer.h
 index 7259d584e4117f4ae1728520e6b5c09f1bfc07ed..9cae3f4113982624d5a6f05a36a8a947b2d8f811 100644
@@ -76,7 +76,7 @@ index 7259d584e4117f4ae1728520e6b5c09f1bfc07ed..9cae3f4113982624d5a6f05a36a8a947
  
  #ifdef __cplusplus
 diff --git a/guest/bundle/src/RgfxBuffer.mm b/guest/bundle/src/RgfxBuffer.mm
-index 1398cb2b559148d016a468cbbc89483175d69af1..cde49b42614329f4187bd12110699cf043fe3b48 100644
+index b380fe215f616cdeee5ff64b3638c945a57b3364..7a72d3c29cede115cfe5b83b4e5d7db2d44522f1 100644
 --- a/guest/bundle/src/RgfxBuffer.mm
 +++ b/guest/bundle/src/RgfxBuffer.mm
 @@ -276,6 +276,9 @@ void rgfxOwesEscapeNote(RgfxBuffer *buffer, MTLResourceOptions options, RgfxSeri
@@ -89,7 +89,7 @@ index 1398cb2b559148d016a468cbbc89483175d69af1..cde49b42614329f4187bd12110699cf0
  	// YES for a Shared buffer over a pages block the host placed
  	// (RGFX_FEATURE_IMPORT_ADDRESSES_LATER): `_gpuAddress` is 0 until its first read asks the
  	// host (RgfxSerializer::pagesBufferAddress), and holds the answer from then on.
-@@ -484,6 +487,39 @@ void rgfxOwesEscapeNote(RgfxBuffer *buffer, MTLResourceOptions options, RgfxSeri
+@@ -481,6 +484,39 @@ void rgfxOwesEscapeNote(RgfxBuffer *buffer, MTLResourceOptions options, RgfxSeri
  	return buffer;
  }
  
@@ -129,7 +129,7 @@ index 1398cb2b559148d016a468cbbc89483175d69af1..cde49b42614329f4187bd12110699cf0
  // bufferWithBytesNoCopy's buffer, before it answers its allocatedSize.
  + (instancetype)bufferOverBytes:(void *)pointer
                           length:(NSUInteger)length
-@@ -825,7 +861,7 @@ void rgfxOwesEscapeNote(RgfxBuffer *buffer, MTLResourceOptions options, RgfxSeri
+@@ -821,7 +857,7 @@ void rgfxOwesEscapeNote(RgfxBuffer *buffer, MTLResourceOptions options, RgfxSeri
  
  - (void *)contents
  {
@@ -138,7 +138,7 @@ index 1398cb2b559148d016a468cbbc89483175d69af1..cde49b42614329f4187bd12110699cf0
  }
  
  - (NSUInteger)length
-@@ -956,7 +992,7 @@ RGFX_RESOURCE_SPI
+@@ -954,7 +990,7 @@ RGFX_RESOURCE_SPI
  	if (_contents == nullptr && self.heap != nil) {
  		return reinterpret_cast<void *>(static_cast<uintptr_t>(self.rgfxHeapPlacement));
  	}
@@ -147,7 +147,7 @@ index 1398cb2b559148d016a468cbbc89483175d69af1..cde49b42614329f4187bd12110699cf0
  }
  
  - (void)didModifyRange:(NSRange)range
-@@ -1389,17 +1425,17 @@ RGFX_RESOURCE_SPI
+@@ -1387,17 +1423,17 @@ RGFX_RESOURCE_SPI
  	return heap != nil ? heap.size : self.allocatedSize;
  }
  
@@ -171,10 +171,10 @@ index 1398cb2b559148d016a468cbbc89483175d69af1..cde49b42614329f4187bd12110699cf0
  {
  	return nullptr;
 diff --git a/guest/bundle/src/RgfxMetalDevice.mm b/guest/bundle/src/RgfxMetalDevice.mm
-index a19752675a95a8f9c5eee4ab9da3a69ccafb4830..35b4c69de039aeaf726c32c716aa7dd4b4c69f37 100644
+index d1a18f9548b61df831e5577264988a2b85b8fc00..67791be663830436638c1672b2663b13c0eefffe 100644
 --- a/guest/bundle/src/RgfxMetalDevice.mm
 +++ b/guest/bundle/src/RgfxMetalDevice.mm
-@@ -2806,14 +2806,26 @@ static NSString *rgfxHostNameOf(const RgfxCaps &caps)
+@@ -2842,14 +2842,26 @@ NSString *rgfxDeviceNameFor(const RgfxCaps &caps, const void *caller, int darwin
  	                                          forKey:(__bridge NSString *)kIOSurfaceAllocSize];
  }
  
@@ -205,10 +205,10 @@ index a19752675a95a8f9c5eee4ab9da3a69ccafb4830..35b4c69de039aeaf726c32c716aa7dd4
  
  // A buffer of the descriptor's length and options, its bytes copied from `contents` where it
 diff --git a/guest/bundle/src/RgfxTexture.mm b/guest/bundle/src/RgfxTexture.mm
-index 5ae6ae1916196c0fce7616b239d1f0df83be94d1..e1fdf5dda72c5ce8ee1d44be52fc282833bf6365 100644
+index 7c5979803c5968a35037195612e9eb0cdb11b786..a568451e70c015160857758ae95dc43ca359744e 100644
 --- a/guest/bundle/src/RgfxTexture.mm
 +++ b/guest/bundle/src/RgfxTexture.mm
-@@ -3135,7 +3135,9 @@ IOSurfaceRef rgfxNewShareToken(id<MTLDevice> device)
+@@ -3254,7 +3254,9 @@ IOSurfaceRef rgfxNewShareToken(id<MTLDevice> device)
  		// 2D array (the linear form's) rgfxBufferSlicePitch after the one before; the CPU reaches
  		// a tiled texture's level 0 there too, not in the device's copy. A tiled texture's other
  		// levels are the device's copy's, which a blit reaches (below).
@@ -220,22 +220,21 @@ index 5ae6ae1916196c0fce7616b239d1f0df83be94d1..e1fdf5dda72c5ce8ee1d44be52fc2828
  		const uint64_t slices =
  		    rgfxSlicesOf(static_cast<MTLTextureType>(_desc.texture_type), _desc.array_length);
 diff --git a/guest/bundle/tests/shell_tests.mm b/guest/bundle/tests/shell_tests.mm
-index cef03bbde646456dd47b04236c88dd5e6cbd6123..9d6c132543db85f782deeb5e75d30a258e1cc3f4 100644
+index 0f6fcf2bf1504e2d839ab697db5a04274e2bbddd..5c3b43f9089bc2a54b0787750fb31c29e6a16c47 100644
 --- a/guest/bundle/tests/shell_tests.mm
 +++ b/guest/bundle/tests/shell_tests.mm
-@@ -143,6 +143,11 @@
- - (void)__waitUntilCompletedAsync:(void (^)(id<MTLCommandBuffer>))block;
+@@ -160,6 +160,10 @@
  @end
- 
+ @implementation RgfxLinkedFunctions11
+ @end
 +// MTLBufferSPI's surface of a buffer over one (bufferOverIOSurface).
 +@protocol RgfxTestBufferSPI
 +- (IOSurfaceRef)iosurface;
 +@end
-+
+ 
  // A drawable that records how it was presented: "now", "at T" or "after D", in order. It keeps
  // the present-scheduled handlers Metal's presentDrawable: adds (addPresentScheduledHandler:,
- // RgfxMetalPrivate.h) and calls them at reportPresentScheduled, as CAMetalDrawable does once its
-@@ -17812,6 +17817,82 @@ void drainRing(TestRing &ring)
+@@ -19081,6 +19085,82 @@ void drainRing(TestRing &ring)
  	}
  }
  
@@ -318,7 +317,7 @@ index cef03bbde646456dd47b04236c88dd5e6cbd6123..9d6c132543db85f782deeb5e75d30a25
  // newBufferWithBytesNoCopy: over app memory outside the region (RgfxBuffer.h): `contents` is the
  // app's pointer and the buffer lies over a block of its own, seeded from the memory. A command
  // buffer that uses it takes the CPU's writes into the block at its commit, and one that may write
-@@ -27793,6 +27874,7 @@ int main(int argc, char **argv)
+@@ -29324,6 +29404,7 @@ int main(int argc, char **argv)
  		test_automatic_shared_heap_buffers_are_its_bytes();
  		test_memoryless_heap_textures_take_none_of_the_heap();
  		test_managed_texture_copy_block_after_destroys();

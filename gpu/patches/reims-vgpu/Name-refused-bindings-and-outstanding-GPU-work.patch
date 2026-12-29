@@ -16,14 +16,14 @@ Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
  .../src/rt_platform/device.rs                 |   1 +
  .../src/rt_platform/fault.rs                  | 170 +++++++++++++++++-
  .../src/rt_platform/gauge_log.rs              |  19 +-
- .../src/rt_platform/render.rs                 |  12 ++
- 7 files changed, 245 insertions(+), 6 deletions(-)
+ .../src/rt_platform/render.rs                 |   8 +-
+ 7 files changed, 240 insertions(+), 7 deletions(-)
 
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs b/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
-index dcc53849f750ba6e08a8a3659e0e40cdfd670193..44235dc4e295b8d8cbb41a68bc8eb46aab12b19c 100644
+index 5ff96dfd3734622d91208e1154cf782847586814..909a1907e2fee49d5ae597757c08d5f007d0e897 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
-@@ -736,6 +736,7 @@ impl RtBuffer {
+@@ -761,6 +761,7 @@ impl RtBuffer {
          crate::answer::count_kind(count);
          let most = DEFERRED_FOR_MOST_NS[made_for].fetch_max(took, Ordering::Relaxed);
          crate::answer::count_kind_by(most_code, took.saturating_sub(most));
@@ -32,10 +32,10 @@ index dcc53849f750ba6e08a8a3659e0e40cdfd670193..44235dc4e295b8d8cbb41a68bc8eb46a
      }
  
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/command.rs b/crates/reims-vgpu-vulkan/src/rt_platform/command.rs
-index ffb499cebc3f9f9babc3b08965c1e838955d0f03..c52823969721b8d948af40f765efeda37bf36ea5 100644
+index 93156e20303ffd61639e751ca809e19493a48fb4..4e79d057cb69cb1640d864656ece8c5c6415cac3 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/command.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/command.rs
-@@ -1046,6 +1046,7 @@ impl RtCommandBuffer {
+@@ -1112,6 +1112,7 @@ impl RtCommandBuffer {
                      let _ = part.escapes.set(escapes.clone());
                  }
                  if let Some(work) = self.failure.work.get() {
@@ -43,7 +43,7 @@ index ffb499cebc3f9f9babc3b08965c1e838955d0f03..c52823969721b8d948af40f765efeda3
                      let _ = part.failure.work.set(Arc::clone(work));
                  }
                  Some(RtObj::new(part))
-@@ -1977,7 +1978,9 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
+@@ -2104,7 +2105,9 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
      /// part cut from it, as in flight at its device's loss (the module's docs, "A lost device's
      /// line"); the first named alone is kept.
      fn names_work(&self, names: &Arc<WorkNames>) {
@@ -55,10 +55,10 @@ index ffb499cebc3f9f9babc3b08965c1e838955d0f03..c52823969721b8d948af40f765efeda3
  }
  
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/compute.rs b/crates/reims-vgpu-vulkan/src/rt_platform/compute.rs
-index a772e504e672cdd9153199b6af460004fcb3de79..efea4af817ad303e46e3ee85e43ffb2682d09eb1 100644
+index 2874c74a54f3891f4d672f7ca5acd267752f4212..194b4406fa3546627ab82eaafc63a106a2bda8cb 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/compute.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/compute.rs
-@@ -315,6 +315,9 @@ impl RtComputeEncoder {
+@@ -314,6 +314,9 @@ impl RtComputeEncoder {
                      return Ok(());
                  };
                  e.set_compute_pipeline_state(state.rt())?;
@@ -68,7 +68,7 @@ index a772e504e672cdd9153199b6af460004fcb3de79..efea4af817ad303e46e3ee85e43ffb26
                  let id = state.id();
                  if *pipeline != Some(id) {
                      self.kept.keep(id, || Box::new(state.clone_ref()));
-@@ -636,6 +639,11 @@ impl RtObj<RtComputeEncoder> {
+@@ -635,6 +638,11 @@ impl RtObj<RtComputeEncoder> {
              }
          }
          let stopped = self.command(&mut open, cmd).err();
@@ -80,7 +80,7 @@ index a772e504e672cdd9153199b6af460004fcb3de79..efea4af817ad303e46e3ee85e43ffb26
          let functions = match (&stopped, &open.kernel) {
              (Some(Stop::Rt(_) | Stop::Unbuilt(_)), Some(kernel)) if dispatch => {
                  vec![("kernel", kernel.clone())]
-@@ -893,6 +901,41 @@ mod tests {
+@@ -845,6 +853,41 @@ mod tests {
          assert_eq!(words(&once, 4), [8, 9, 10, 11]);
          assert_eq!(words(&twice, 4), [9, 10, 11, 12]);
  
@@ -123,10 +123,10 @@ index a772e504e672cdd9153199b6af460004fcb3de79..efea4af817ad303e46e3ee85e43ffb26
          let concurrent = ComputePassDesc {
              dispatch_type: Some(1),
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
-index 4d4cfe87180263c1cf96ec53906081088e6a4972..00a401544230f1566fca50b22aea19c0d88c5120 100644
+index 018a0f9304c7bcf7f3615451b60c4706c4333714..56d23697823957bdf63fd210caf0163699199a30 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
-@@ -2861,6 +2861,7 @@ pub fn open(page_size: u64, host_memory_limit: Option<u64>) -> Result<RtObj<RtDe
+@@ -3019,6 +3019,7 @@ pub fn open(page_size: u64, host_memory_limit: Option<u64>) -> Result<RtObj<RtDe
      };
      let watch = super::fault::FaultWatch::new(allocations, known.clone(), recent);
      let loss = Arc::new(DeviceLoss::watching(gpu, watch).on_adapter(host_gpu.luid));
@@ -135,7 +135,7 @@ index 4d4cfe87180263c1cf96ec53906081088e6a4972..00a401544230f1566fca50b22aea19c0
      let stage_fills = Arc::new(super::stage::fills(device.clone(), uuid));
      Ok(RtObj::new(RtDevice {
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/fault.rs b/crates/reims-vgpu-vulkan/src/rt_platform/fault.rs
-index 175f412233e2c0d52bd21c96e713ac0600d41ca3..cc1487ac2af4d720a1fc96e78be4317df32912c5 100644
+index ce71ebc16e1d190e3d3c131d8b276a52b18715aa..0f340926b72f4f07cde8542ee69a1724459373ee 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/fault.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/fault.rs
 @@ -744,12 +744,18 @@ impl Named {
@@ -157,7 +157,7 @@ index 175f412233e2c0d52bd21c96e713ac0600d41ca3..cc1487ac2af4d720a1fc96e78be4317d
  }
  
  /// Tells `texture` the guest's id `id`, under which a decoder's table stores it ([`Named`]).
-@@ -1184,6 +1190,9 @@ pub struct Operands {
+@@ -1201,6 +1207,9 @@ pub struct Operands {
  pub struct EncoderNames {
      /// Its kind.
      pub kind: EncoderKind,
@@ -167,7 +167,7 @@ index 175f412233e2c0d52bd21c96e713ac0600d41ca3..cc1487ac2af4d720a1fc96e78be4317d
      /// A render encoder's pass's attachments: each one's point and its texture's name.
      pub attachments: Vec<(Point, Name)>,
      /// The heaps its `useHeap:` calls declare.
-@@ -1204,6 +1213,7 @@ impl EncoderNames {
+@@ -1221,6 +1230,7 @@ impl EncoderNames {
      pub fn new(kind: EncoderKind) -> EncoderNames {
          EncoderNames {
              kind,
@@ -175,7 +175,7 @@ index 175f412233e2c0d52bd21c96e713ac0600d41ca3..cc1487ac2af4d720a1fc96e78be4317d
              attachments: Vec::new(),
              heaps: Ids::default(),
              declared_buffers: Ids::default(),
-@@ -1213,6 +1223,23 @@ impl EncoderNames {
+@@ -1230,6 +1240,23 @@ impl EncoderNames {
          }
      }
  
@@ -199,7 +199,7 @@ index 175f412233e2c0d52bd21c96e713ac0600d41ca3..cc1487ac2af4d720a1fc96e78be4317d
      /// It, naming its operands from now on where `operands`: an encoder of a command buffer of
      /// the host's own.
      pub fn naming_operands(mut self, operands: bool) -> EncoderNames {
-@@ -1275,17 +1302,57 @@ fn attachments_text(attachments: &[(Point, Name)]) -> String {
+@@ -1292,17 +1319,57 @@ fn attachments_text(attachments: &[(Point, Name)]) -> String {
  /// ([`Naming`]), and the commit takes them ([`Flight`]). A handle: its clones, which its encoders
  /// hold, are the same list.
  #[derive(Clone, Default)]
@@ -260,7 +260,7 @@ index 175f412233e2c0d52bd21c96e713ac0600d41ca3..cc1487ac2af4d720a1fc96e78be4317d
      }
  }
  
-@@ -1512,6 +1579,8 @@ impl Flight {
+@@ -1529,6 +1596,8 @@ impl Flight {
  /// refused its commit ([`Flights::settled`]), which a settle waits for ([`Flights::settle`]).
  #[derive(Default)]
  pub struct Flights {
@@ -269,7 +269,7 @@ index 175f412233e2c0d52bd21c96e713ac0600d41ca3..cc1487ac2af4d720a1fc96e78be4317d
      /// The number of the last command buffer committed, and those committed and not complete.
      list: Mutex<(u64, BTreeMap<u64, Flight>)>,
      /// The platform's command buffers committed and not settled, by number.
-@@ -1709,6 +1778,52 @@ impl Flights {
+@@ -1726,6 +1795,52 @@ impl Flights {
          self.len() == 0
      }
  
@@ -322,7 +322,7 @@ index 175f412233e2c0d52bd21c96e713ac0600d41ca3..cc1487ac2af4d720a1fc96e78be4317d
      /// The lines of the device on `gpu` lost at `loss`, on the wall clock, each with its own `\n`
      /// (the module's docs, "The command buffers in flight"): the command buffers committed and
      /// not complete, the oldest first, and then, where there is one, what the oldest's encoders
-@@ -3059,6 +3174,55 @@ mod tests {
+@@ -3076,6 +3191,55 @@ mod tests {
          assert!(encoded.take().is_empty());
      }
  
@@ -379,7 +379,7 @@ index 175f412233e2c0d52bd21c96e713ac0600d41ca3..cc1487ac2af4d720a1fc96e78be4317d
      /// by the guest's id and its context, or as the host's own, with its commit's time against the
      /// loss and its encoders' kinds in order; the oldest's line names its passes' attachments by
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/gauge_log.rs b/crates/reims-vgpu-vulkan/src/rt_platform/gauge_log.rs
-index 3e2aa360083f7ac15acd45ebef15926d8f3ed5d8..f0ddfe388c35eb18d859e3faff87a402202d9193 100644
+index 3db9ef1a07849c9e766511b13c541c1a1ea9fac2..99adf189fd761d98f1105b826a9da2ff15623d94 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/gauge_log.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/gauge_log.rs
 @@ -71,11 +71,20 @@
@@ -427,38 +427,27 @@ index 3e2aa360083f7ac15acd45ebef15926d8f3ed5d8..f0ddfe388c35eb18d859e3faff87a402
      static STARTED: Once = Once::new();
      STARTED.call_once(|| {
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/render.rs b/crates/reims-vgpu-vulkan/src/rt_platform/render.rs
-index d208b2d3304092c2b9dc466db7163a33574503ac..f04e72992b8f08f80404155a0061c88b7f1a60e2 100644
+index 20d13b67063c5d0cd1eed1ab11dd3d4432ee5548..7b8f0bb3ebea9a38712822616aac8611cc854af1 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/render.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/render.rs
-@@ -857,6 +857,9 @@ impl RtRenderEncoder {
-                 // The encoder keeps its tile dispatches' state beside its draws', as Metal's does.
-                 if let Some(tile) = state.tile() {
-                     e.set_tile_render_pipeline_state(tile)?;
-+                    if let Some(names) = open.naming.names() {
-+                        names.pipelines[2] = tile.tag();
-+                    }
-                     seen.tile = Some(state.clone_ref());
-                     self.kept.keep(state.id(), || Box::new(state.clone_ref()));
-                     return Ok(());
-@@ -865,6 +868,9 @@ impl RtRenderEncoder {
+@@ -960,6 +960,7 @@ impl RtRenderEncoder {
                      return Ok(());
                  };
-                 e.set_render_pipeline_state(drawn)?;
-+                if let Some(names) = open.naming.names() {
-+                    names.pipeline(drawn.tag());
-+                }
-                 let id = state.id();
-                 if *pipeline != Some(id) {
-                     // The first copied buffer may be created after the pipeline was set.
-@@ -1701,6 +1707,7 @@ impl RtObj<RtRenderEncoder> {
-                 draw.vertex_count,
-             ) {
-                 let sel = draw.primitives().selector();
-+                self.kept.encoded().refused(names, &stop);
-                 let (ran, primitive) = (seen.state.as_ref(), Some(draw.primitive_type));
-                 let functions = self.refusal_functions(seen, sel, &stop, ran, primitive, None);
-                 drop(open);
-@@ -1739,6 +1746,11 @@ impl RenderEncoder<RtPlatform> for RtObj<RtRenderEncoder> {
+                 self.set_pipeline(e, pipeline, copied_buffers, seen, state)?;
++                if let Some(names) = open.naming.names() { if let Some(tile) = state.tile() { names.pipelines[2] = tile.tag(); } else if let Some(drawn) = state.rt() { names.pipeline(drawn.tag()); } }
+             }
+             RenderCmd::SetScissorRect { rect } => e.set_scissor_rect(scissor(rect)),
+             RenderCmd::SetScissorRects { scissor_rects } => {
+@@ -1843,7 +1844,7 @@ impl RtObj<RtRenderEncoder> {
+                     set(*pipeline).and_then(|()| draw(encoder, primitive_type, vertices, instances))
+                 }
+                 RunCmd::Pipeline(state) => {
+-                    self.set_pipeline(encoder, pipeline, copied_buffers, seen, state)
++                    self.set_pipeline(encoder, pipeline, copied_buffers, seen, state).map(|()| { if let Some(drawn) = state.rt() { names.pipeline(drawn.tag()); } })
+                 }
+                 RunCmd::VertexBuffer {
+                     buffer,
+@@ -2010,6 +2011,11 @@ impl RenderEncoder<RtPlatform> for RtObj<RtRenderEncoder> {
              }
              let refused = (self.command(&mut open, cmd).err())
                  .map(|stop| (self.refusal(&open.seen, &cmd, &stop), stop));

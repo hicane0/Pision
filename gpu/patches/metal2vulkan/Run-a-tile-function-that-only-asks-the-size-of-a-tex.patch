@@ -19,7 +19,7 @@ Checked against an Apple M6: the new pass stores through the implicit
 imageblock while it asks the size of its own attachment, and the test
 holds the records and the texels Metal left.
 
-RUNTIME_VERSION 2648 -> 2649.
+RUNTIME_VERSION 2723 -> 2724.
 
 Upstream-Status: Pending
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
@@ -39,10 +39,10 @@ Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
  11 files changed, 595 insertions(+), 284 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/encoder.rs b/crates/metal2vulkan-runtime/src/encoder.rs
-index c41754f77b294214766a934697d38abf8d485dad..c80d23a089b9f7416b0f74af0d7cc3002c3759a7 100644
+index 048d633b8da4a10a16eafa80dd97efa46690d872..0674dd4d132b691e4432a41ba3e36b87c878dcab 100644
 --- a/crates/metal2vulkan-runtime/src/encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/encoder.rs
-@@ -632,14 +632,17 @@ impl ComputeCommandEncoder {
+@@ -700,14 +700,17 @@ impl ComputeCommandEncoder {
          self.pipeline.as_deref()
      }
  
@@ -69,10 +69,10 @@ index c41754f77b294214766a934697d38abf8d485dad..c80d23a089b9f7416b0f74af0d7cc300
  
      /// Records one layer's tiles of a tile dispatch, `run`: a threadgroup of `size` threads for
 diff --git a/crates/metal2vulkan-runtime/src/error.rs b/crates/metal2vulkan-runtime/src/error.rs
-index 48432ae2c621b4b61e3018189fce8a0d7a4ece36..b0292d6f71441e2fd76219aa30a82c6e50a339a8 100644
+index 3c33692c021a27fd0ece69fc1caeb78ca0666d23..267253c1ea906ecdcfb29c645bd62d0229d44afa 100644
 --- a/crates/metal2vulkan-runtime/src/error.rs
 +++ b/crates/metal2vulkan-runtime/src/error.rs
-@@ -2396,10 +2396,15 @@ pub enum DrawKind {
+@@ -2743,10 +2743,15 @@ pub enum DrawKind {
      /// one the pass renders in a stand-in, as `AttachmentRead` says, or one whose image does not
      /// hold its pixel format's own bytes. Metal reads what the tile holds.
      TileAttachment,
@@ -93,10 +93,10 @@ index 48432ae2c621b4b61e3018189fce8a0d7a4ece36..b0292d6f71441e2fd76219aa30a82c6e
      /// its threads lie in the threadgroup and its state was made with
      /// `threadgroupSizeMatchesTileSize`: the threadgroup Metal answers is the tile then, which the
 diff --git a/crates/metal2vulkan-runtime/src/pipeline.rs b/crates/metal2vulkan-runtime/src/pipeline.rs
-index d3d8b43c3fc6c29519a86c140024b837dc46b12e..58ce3848b2615adaa28f391845ada6ac463ee3d9 100644
+index 38e4fe03778c1cbea716403bcea0a07ab111fe98..8afbab35dc7c0f09e650e157c1a46a09caee10bd 100644
 --- a/crates/metal2vulkan-runtime/src/pipeline.rs
 +++ b/crates/metal2vulkan-runtime/src/pipeline.rs
-@@ -824,6 +824,9 @@ pub(crate) struct Interface {
+@@ -895,6 +895,9 @@ pub(crate) struct Interface {
      /// `read_write` slot it reads), which takes no swizzle: a swizzled texture bound there is
      /// `Gap::SwizzledReadWrite`.
      pub(crate) storage_reads: Vec<u32>,
@@ -106,15 +106,15 @@ index d3d8b43c3fc6c29519a86c140024b837dc46b12e..58ce3848b2615adaa28f391845ada6ac
      /// Whether the kernel is of OpenCL mode (`RuntimeFact::OpenClMode`), which reads each 1D image
      /// as the 2D texture Apple's OpenCL binds for it: a 1D or 1D array texture bound at any of its
      /// texture slots, which Apple's OpenCL never binds, is `Gap::OpenClLineTexture`.
-@@ -2106,6 +2109,7 @@ pub(crate) fn interface(
+@@ -2252,6 +2255,7 @@ pub(crate) fn interface(
      let mut textures = Vec::new();
      let mut usages = Vec::new();
      let mut storage_reads = Vec::new();
 +    let mut queried = Vec::new();
      let mut formatless = Vec::new();
      let mut texel_buffers = Vec::new();
-     let (mut rows, mut storage) = (0u128, 0u128);
-@@ -2126,6 +2130,9 @@ pub(crate) fn interface(
+     let (mut rows, mut storage, mut extended_slots) = (0u128, 0u128, 0u128);
+@@ -2273,6 +2277,9 @@ pub(crate) fn interface(
                  if texture.storage && texture.access.read {
                      storage_reads.push(slot.index);
                  }
@@ -124,10 +124,10 @@ index d3d8b43c3fc6c29519a86c140024b837dc46b12e..58ce3848b2615adaa28f391845ada6ac
                  if texture.storage && !texture.declared_format {
                      formatless.push(slot.index);
                  }
-@@ -2377,6 +2384,7 @@ pub(crate) fn interface(
-         textures,
+@@ -2526,6 +2533,7 @@ pub(crate) fn interface(
          usages,
          storage_reads,
+         extended_slots,
 +        queried,
          open_cl_mode,
          formatless,
@@ -148,12 +148,12 @@ index a7fea1312fafa3fb951d268522f0a85aa1cbb68a..09ca4adb316d407467890162e45d57f9
          // The tiles the region overlaps, `[first, end)` along each axis: a region of no pixels
          // inside a tile reaches it still, and one on a tile's edge none.
 diff --git a/crates/metal2vulkan-runtime/src/tests/compute.rs b/crates/metal2vulkan-runtime/src/tests/compute.rs
-index 437a797453c3f1d5a622b755070beafdea3c8efd..559103f94902385d94156f9e6cff8c47f26f6a9c 100644
+index f05e1885281834e58b3bc8f0063ca20ed9d90b81..6ce12d41e1e39f7ad96f733a0742ff88db878b27 100644
 --- a/crates/metal2vulkan-runtime/src/tests/compute.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/compute.rs
-@@ -54,6 +54,7 @@ pub(crate) mod on_device {
-             textures: Vec::new(),
+@@ -61,6 +61,7 @@ pub(crate) mod on_device {
              usages: Vec::new(),
+             extended_slots: 0,
              storage_reads: Vec::new(),
 +            queried: Vec::new(),
              open_cl_mode: false,
@@ -1602,23 +1602,23 @@ index a0a0c223f37c41fdff9343556a49559a99b0f2f5..9eb419f3dc6e4e98ab23b8c665606e07
 +    tile_record(sized, records, arguments, cell, position, tile, threads, layer);
 +}
 diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
-index d8c320fed6869d0e21a61ebdb520836cad07679e..e37b9fbec649d9534995f41a4c97c592d5aedef7 100644
+index c9fff5915e826ffd7129c8e2194fc5163429ed7f..e58dba9a947920e47aae902f93559979f06faeb4 100644
 --- a/crates/metal2vulkan/src/cache/mod.rs
 +++ b/crates/metal2vulkan/src/cache/mod.rs
-@@ -93,7 +93,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 643;
+@@ -93,7 +93,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 650;
  /// changes no behaviour, and then updates that hash alone with the commit saying why, or changes
  /// behaviour and also bumps this version. The commit that bumps it says what changed; this comment
  /// keeps no history.
--pub const RUNTIME_VERSION: u32 = 2667;
-+pub const RUNTIME_VERSION: u32 = 2668;
+-pub const RUNTIME_VERSION: u32 = 2723;
++pub const RUNTIME_VERSION: u32 = 2724;
  
  /// Writes a digest as lowercase hex.
  pub(crate) fn write_hex(f: &mut fmt::Formatter<'_>, name: &str, hash: &Hash256) -> fmt::Result {
 diff --git a/crates/metal2vulkan/tests/api_signatures.tsv b/crates/metal2vulkan/tests/api_signatures.tsv
-index 7f793d11fd95b98520110ac93dcc37f4d66dcd47..de532e4d21cf2c3eeb9c81c9dd99b2d208431d79 100644
+index 5ea7ebaab745b0399bdb0f7b8712c58a6677e0cf..be49563a6825e4ccc7777d88c78acf0d750afc6d 100644
 --- a/crates/metal2vulkan/tests/api_signatures.tsv
 +++ b/crates/metal2vulkan/tests/api_signatures.tsv
-@@ -8953,7 +8953,7 @@ variant	metal2vulkan-runtime::DrawKind::SamplePositions	SamplePositions
+@@ -8989,7 +8989,7 @@ variant	metal2vulkan-runtime::DrawKind::SamplePositions	SamplePositions
  variant	metal2vulkan-runtime::DrawKind::StencilOutput	StencilOutput
  variant	metal2vulkan-runtime::DrawKind::TileAttachment	TileAttachment
  variant	metal2vulkan-runtime::DrawKind::TileSamples	TileSamples

@@ -101,10 +101,10 @@ index b72bc122a189cdc4270657abd7506806c808d8fa..9f7f14609e0bd4670734cf53a721b1f8
      pub(crate) fn all(&self) -> Vec<Charge> {
          (self.lock().iter())
 diff --git a/crates/metal2vulkan-runtime/src/counters.rs b/crates/metal2vulkan-runtime/src/counters.rs
-index 36f14650cdcecfa83ccbb1a52efb49a49c87f26e..638f241cf15bc820bf74765816d87f22eb242410 100644
+index 6460397da9e2e2e1fc0c4c46f38143aea2010729..0ee1862f9eb9d802cbe0c09a35a4fa1aa165ff98 100644
 --- a/crates/metal2vulkan-runtime/src/counters.rs
 +++ b/crates/metal2vulkan-runtime/src/counters.rs
-@@ -1533,6 +1533,15 @@ impl Counters {
+@@ -1623,6 +1623,15 @@ impl Counters {
          self.atomics.charges.all()
      }
  
@@ -142,10 +142,10 @@ index 8f4b49e35c70246a284c5be5e86cee53bfb37edb..28941c130ac88c9a76ffccc66545389a
              assert_eq!(Some(private.memory_key()), block.memory_key(), "{name}");
              assert_eq!((of(10), of(11)), (None, None), "{name}: one name a block");
 diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
-index 18bbdbc677bb46f678d5dc54a43b8b29c4872f29..6defa60f0ec4592ac10d88c6f866854d37ba4901 100644
+index aaeb2d418d0c0a6f265ee7fe03fe265dfc3f890f..8a1c214f46fe33c4bd08abb5a4b5b481065cc2ae 100644
 --- a/crates/metal2vulkan-runtime/src/texture.rs
 +++ b/crates/metal2vulkan-runtime/src/texture.rs
-@@ -1787,8 +1787,9 @@ impl Image {
+@@ -2009,8 +2009,9 @@ impl Image {
  
  impl Image {
      /// Names its memory as `to`'s, a tag and a note, where nobody's yet: its own, with its second
@@ -157,7 +157,7 @@ index 18bbdbc677bb46f678d5dc54a43b8b29c4872f29..6defa60f0ec4592ac10d88c6f866854d
          let class = match self.backing {
              Backing::Placed(_) | Backing::Own(..) => ChargeClass::Private,
              Backing::Import(..) => ChargeClass::Import,
-@@ -1810,7 +1811,7 @@ impl Image {
+@@ -2032,7 +2033,7 @@ impl Image {
          if !self.charged.swap(true, Ordering::Relaxed) {
              let bytes = self.bytes + self.plane.as_ref().map_or(0, |plane| plane.bytes);
              let counters = &self.core.counters;
@@ -166,7 +166,7 @@ index 18bbdbc677bb46f678d5dc54a43b8b29c4872f29..6defa60f0ec4592ac10d88c6f866854d
          }
      }
  
-@@ -12548,7 +12549,7 @@ impl Texture {
+@@ -13594,7 +13595,7 @@ impl Texture {
      /// A texture buffer names nothing, its bytes being its buffer's.
      pub fn charge(&self, tag: u64, note: u8) {
          if let Some(image) = self.inner.image_of() {

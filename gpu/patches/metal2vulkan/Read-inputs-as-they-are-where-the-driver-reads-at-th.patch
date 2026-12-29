@@ -23,7 +23,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
 ---
  crates/metal2vulkan-runtime/src/device.rs     | 13 ++++++
- crates/metal2vulkan-runtime/src/render.rs     | 13 ++++--
+ crates/metal2vulkan-runtime/src/render.rs     |  7 +++
  .../metal2vulkan-runtime/src/tests/labels.rs  |  2 +
  .../src/tests/shader_runs.rs                  | 46 ++++++++++++++++++-
  crates/metal2vulkan/src/cache/mod.rs          |  6 +++
@@ -34,13 +34,13 @@ Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
  .../src/pipeline/compile/tests.rs             |  1 +
  .../metal2vulkan/src/pipeline/fade_fetch.rs   | 30 +++++++++++-
  .../metal2vulkan/src/pipeline/lower_inputs.rs |  7 +++
- 12 files changed, 122 insertions(+), 7 deletions(-)
+ 12 files changed, 119 insertions(+), 4 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
-index 8d12bc7f3c3c61577afcb2c14800d49c734b9cd4..92158db021005b6d61a281e662bc36716cb41ae2 100644
+index 9f0ee39dd50a2c035a67ddaca5a9cf77db4d7fb8..6f1bd61c80748d55d6e13f288a95ae62ecadeaad 100644
 --- a/crates/metal2vulkan-runtime/src/device.rs
 +++ b/crates/metal2vulkan-runtime/src/device.rs
-@@ -337,6 +337,9 @@ pub(crate) struct Core {
+@@ -339,6 +339,9 @@ pub(crate) struct Core {
      /// factor it fades by reads one sample, once per pixel
      /// ([`one_sample_fetches`](Self::one_sample_fetches)).
      pub(crate) fades_by_a_sample: AtomicBool,
@@ -50,7 +50,7 @@ index 8d12bc7f3c3c61577afcb2c14800d49c734b9cd4..92158db021005b6d61a281e662bc3671
      /// Device creation enabled the pipeline statistics the pass trace counts shader runs with
      /// (`crate::pass_trace::counts_runs`).
      pub(crate) statistics: bool,
-@@ -1445,6 +1448,9 @@ impl Device {
+@@ -1620,6 +1623,9 @@ impl Device {
              tile_image_color_read: capabilities.tile_image_color_read,
              blends_fetches: AtomicBool::new(true),
              fades_by_a_sample: AtomicBool::new(true),
@@ -60,7 +60,7 @@ index 8d12bc7f3c3c61577afcb2c14800d49c734b9cd4..92158db021005b6d61a281e662bc3671
              statistics: capabilities.features.core.pipeline_statistics_query == vk::TRUE,
              avoid_multisample_tile_read,
              secondary_in_dynamic_rendering: !(capabilities.driver_bugs)
-@@ -2560,6 +2566,13 @@ impl Core {
+@@ -2913,6 +2919,13 @@ impl Core {
          self.fades_by_a_sample.load(Ordering::Relaxed)
      }
  
@@ -75,36 +75,23 @@ index 8d12bc7f3c3c61577afcb2c14800d49c734b9cd4..92158db021005b6d61a281e662bc3671
      pub(crate) fn tile_reads(&self, samples: u32) -> bool {
          self.tile_image_color_read && (samples == 1 || !self.avoid_multisample_tile_read)
 diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
-index 5785aea99210ae8132aceb74dd5f8741872fe978..9c6e707b0b28abeaa4edad79b941bd0a85c2eae3 100644
+index f3a1ba85b33d24f696159fe4cfbfd9449d9a5ebd..ea5ac45d0f40d7b17ce34fa1b6213c0f4cc5656b 100644
 --- a/crates/metal2vulkan-runtime/src/render.rs
 +++ b/crates/metal2vulkan-runtime/src/render.rs
-@@ -1898,9 +1898,10 @@ impl crate::Device {
-                         digest
-                     };
-                     // One device's cache may hold contents made with and without the device's
--                    // blend for a fetch (`Core::fetch_blends`), and one sample for a
--                    // fade (`Core::one_sample_fetches`).
--                    let kept: [&[u8]; 2] = [
-+                    // blend for a fetch (`Core::fetch_blends`), one sample for a fade
-+                    // (`Core::one_sample_fetches`) and inputs read as they are
-+                    // (`Core::direct_varyings`).
-+                    let kept: [&[u8]; 3] = [
-                         if core.fetch_blends() {
-                             b""
-                         } else {
-@@ -1911,6 +1912,11 @@ impl crate::Device {
-                         } else {
-                             b"kept-samples"
-                         },
-+                        if core.direct_varyings() {
-+                            b"direct-varyings"
-+                        } else {
-+                            b""
-+                        },
-                     ];
-                     let apart: Hash256;
-                     let content = if kept.concat().is_empty() {
-@@ -2994,6 +3000,7 @@ fn lowered_content(
+@@ -2071,6 +2071,12 @@ fn render_pipeline_state(
+                     samples = Sha256::new().chain_update(b"kept-samples").chain_update(base).finalize().into();
+                     &samples
+                 };
++                let varyings: Hash256;
++                let base = if !core.direct_varyings() { base } else {
++                    use sha2::{Digest, Sha256};
++                    varyings = Sha256::new().chain_update(b"direct-varyings").chain_update(base).finalize().into();
++                    &varyings
++                };
+                 let zeroed_digest: Hash256;
+                 let base = if let Some(at) = zeroed {
+                     use sha2::{Digest, Sha256};
+@@ -3326,6 +3332,7 @@ fn lowered_content(
      variant.tile_image_attachments = core.tile_reads(descriptor.raster_sample_count);
      variant.fetch_blends = core.fetch_blends();
      variant.one_sample_fetches = core.one_sample_fetches();
@@ -113,11 +100,11 @@ index 5785aea99210ae8132aceb74dd5f8741872fe978..9c6e707b0b28abeaa4edad79b941bd0a
      let mut own = std::borrow::Cow::Borrowed(descriptor);
      let mut lacking = own.clone();
 diff --git a/crates/metal2vulkan-runtime/src/tests/labels.rs b/crates/metal2vulkan-runtime/src/tests/labels.rs
-index fc2fd70221931743203fa724300423cd9f448f90..270291c67d7eb108cd12b8b60ab9ee2d454b63b3 100644
+index cc92162f7f1bee28b25ab3bd2af1caca6d758b9a..a1d9548f4812359207e5d900d8fd701a832590cd 100644
 --- a/crates/metal2vulkan-runtime/src/tests/labels.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
-@@ -702,6 +702,8 @@ labels! {
-     ImportViewDmaBufsTime = "import_view_dma_bufs_time",
+@@ -848,6 +848,8 @@ labels! {
+     ImportTexture = "import_texture",
      ImportedAliases = "imported_aliases",
      InPlaceReads = "in_place_reads",
 +    InputsAsTheyAre = "inputs_as_they_are",
@@ -188,10 +175,10 @@ index 5f63de7d0ff024758cd6ee786dc11dbfc8529896..9e4c6c6c7ccc100c949390615dc6d930
 +    }
  }
 diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
-index daeba03fd6c354c5986c332a46c7caac1df267c1..1517a85b1506ac37063dce7205168010281eef8f 100644
+index d8a449c04f8a0282cadd7344825222c1eb799066..9eefa8768cb8870f006c87b1c55d32342be7ec75 100644
 --- a/crates/metal2vulkan/src/cache/mod.rs
 +++ b/crates/metal2vulkan/src/cache/mod.rs
-@@ -292,6 +292,11 @@ pub struct VariantKey {
+@@ -222,6 +222,11 @@ pub struct VariantKey {
      /// (`LoweringInputs::one_sample_fetches`): it too then runs once per pixel.
      #[cfg_attr(feature = "serde", serde(default))]
      pub one_sample_fetches: bool,
@@ -203,19 +190,19 @@ index daeba03fd6c354c5986c332a46c7caac1df267c1..1517a85b1506ac37063dce7205168010
  }
  
  impl VariantKey {
-@@ -326,6 +331,7 @@ impl VariantKey {
+@@ -247,6 +252,7 @@ impl VariantKey {
              && !self.tile_image_attachments
              && !self.fetch_blends
              && !self.one_sample_fetches
 +            && !self.direct_varyings
      }
  
-     /// The lowering inputs of the function of `stage` under this key: its storage-image choices,
+     /// The lowering inputs of the function of `stage` under this key. For every function: its
 diff --git a/crates/metal2vulkan/src/lower/stage_io/plan.rs b/crates/metal2vulkan/src/lower/stage_io/plan.rs
-index d74be72e3736491520a8f8611f97dffdb689849e..55da3a419693cd1e8e596857d1a5b7adc9a3bc1e 100644
+index b065d2eee597afd8ae0bea0d7de92c6ca3cb64ae..c888e41c1f0bbb65add62d02ad79cc2331b85770 100644
 --- a/crates/metal2vulkan/src/lower/stage_io/plan.rs
 +++ b/crates/metal2vulkan/src/lower/stage_io/plan.rs
-@@ -742,8 +742,8 @@ pub fn param(cx: &mut SelectCx<'_>, b: &ParamBinding) -> Result<(), Error> {
+@@ -746,8 +746,8 @@ pub fn param(cx: &mut SelectCx<'_>, b: &ParamBinding) -> Result<(), Error> {
                      }
                  );
              // A center varying's pixel form is `InterpolateAtOffset` at offset 0 where that reads
@@ -227,10 +214,10 @@ index d74be72e3736491520a8f8611f97dffdb689849e..55da3a419693cd1e8e596857d1a5b7ad
              sp.interface.varyings_at_pixel |= at_pixel;
              let object = user(sp, key.clone(), IoDir::Input, io_type(f), deco)?;
 diff --git a/crates/metal2vulkan/src/pipeline/api_tests.rs b/crates/metal2vulkan/src/pipeline/api_tests.rs
-index 12b0c65554641fe0a627875f77f577b0fec9bc54..8ac54ffc42c221de4aa140bbc281da7850956668 100644
+index a841ed84b4962dcc2fe01c978a3a268fa1717dd8..b37875e27ab01d3ef70674ab6010a3d861bc7eb9 100644
 --- a/crates/metal2vulkan/src/pipeline/api_tests.rs
 +++ b/crates/metal2vulkan/src/pipeline/api_tests.rs
-@@ -123,6 +123,7 @@ mod serde_round_trips {
+@@ -113,6 +113,7 @@ mod serde_round_trips {
              tile_image_attachments: true,
              fetch_blends: true,
              one_sample_fetches: true,
@@ -238,7 +225,7 @@ index 12b0c65554641fe0a627875f77f577b0fec9bc54..8ac54ffc42c221de4aa140bbc281da78
          });
          round_trip(&SpecializationKey {
              data: vec![1, 0, 0, 0],
-@@ -290,6 +291,7 @@ mod serde_round_trips {
+@@ -280,6 +281,7 @@ mod serde_round_trips {
              kept_colors: BTreeSet::from([0]),
              fetch_blends: BTreeSet::from([0]),
              one_sample_fetches: true,
@@ -247,10 +234,10 @@ index 12b0c65554641fe0a627875f77f577b0fec9bc54..8ac54ffc42c221de4aa140bbc281da78
          });
      }
 diff --git a/crates/metal2vulkan/src/pipeline/compile.rs b/crates/metal2vulkan/src/pipeline/compile.rs
-index 0d7ebb2a19f6bbe06b093aa03444011f15d8cf06..8400013c01216532d501433b28f624f885382689 100644
+index 913f70a0a608fa261771e1ab44c8494a99660504..9a2c014897dbbc319e6b95631d98b3e1a6d24f8f 100644
 --- a/crates/metal2vulkan/src/pipeline/compile.rs
 +++ b/crates/metal2vulkan/src/pipeline/compile.rs
-@@ -2922,6 +2922,8 @@ fn lower_inputs_with(
+@@ -2951,6 +2951,8 @@ fn lower_inputs_with(
                      && !whole
                      && !blended
                      && fade_fetch::found(spec, &d, m)?;
@@ -260,10 +247,10 @@ index 0d7ebb2a19f6bbe06b093aa03444011f15d8cf06..8400013c01216532d501433b28f624f8
              out.signed_color_attachments = signed_colors_written(spec, d.color_attachments);
              (out.signed_color_attachments).extend(signed_colors_fetched(spec, d.color_attachments));
 diff --git a/crates/metal2vulkan/src/pipeline/compile/key.rs b/crates/metal2vulkan/src/pipeline/compile/key.rs
-index 71124cbedffbfdda9e3bd23a0fdaecb48a3b3adf..92d4647302587727d65d4c6ba79419613debd765 100644
+index 1f7fee34864124035acf1b602772826240d07f51..a1ff62f764b95ee85ad1683ea1d8aa7d8a4f047e 100644
 --- a/crates/metal2vulkan/src/pipeline/compile/key.rs
 +++ b/crates/metal2vulkan/src/pipeline/compile/key.rs
-@@ -492,6 +492,9 @@ pub fn function_key(
+@@ -475,6 +475,9 @@ pub fn function_key(
      if inputs.one_sample_fetches {
          h.bytes(b"one-sample-fetches");
      }
@@ -274,10 +261,10 @@ index 71124cbedffbfdda9e3bd23a0fdaecb48a3b3adf..92d4647302587727d65d4c6ba7941961
      if inputs.texture_rows {
          h.bytes(b"texture-rows");
 diff --git a/crates/metal2vulkan/src/pipeline/compile/tests.rs b/crates/metal2vulkan/src/pipeline/compile/tests.rs
-index 2a10b604f83493ea93d9d02c6d96e4d8b2e6d9de..f0ed7108d69904d4448cf041b578486e9be57c43 100644
+index 6d0146c80d85c866c1fe02c08f14304ece4e8cf9..9f095ce75eabc6c67b487767f6996098a61eebf2 100644
 --- a/crates/metal2vulkan/src/pipeline/compile/tests.rs
 +++ b/crates/metal2vulkan/src/pipeline/compile/tests.rs
-@@ -685,6 +685,7 @@ fn the_inputs_encoding_is_the_earlier_derived_debug() {
+@@ -781,6 +781,7 @@ fn the_inputs_encoding_is_the_earlier_derived_debug() {
                  .replace(", kept_colors: {}", "")
                  .replace(", fetch_blends: {}", "")
                  .replace(", one_sample_fetches: false", "")
@@ -335,10 +322,10 @@ index c70d79b5f68c407fa34584c2a28b7c194476ef89..90d2e1a3d8142dbd09dd38a5f3e89b8c
 +        })
 +}
 diff --git a/crates/metal2vulkan/src/pipeline/lower_inputs.rs b/crates/metal2vulkan/src/pipeline/lower_inputs.rs
-index bdd3afc451400a79fde010368ac40929e2fe15a9..bcc8cc23808a03a3e9cd50627b9e6089de5a9ad3 100644
+index 7efac6df9b95ed5ffc32dd943acb815b0a2393b6..08f4815d60c335675608a55a0228f8770314267d 100644
 --- a/crates/metal2vulkan/src/pipeline/lower_inputs.rs
 +++ b/crates/metal2vulkan/src/pipeline/lower_inputs.rs
-@@ -848,6 +848,13 @@ pub struct LoweringInputs {
+@@ -847,6 +847,13 @@ pub struct LoweringInputs {
      /// `Function` fragment stage under `VariantKey::one_sample_fetches`, where the function is one.
      #[cfg_attr(feature = "serde", serde(default))]
      pub one_sample_fetches: bool,

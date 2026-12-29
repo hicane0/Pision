@@ -18,16 +18,16 @@ Upstream-Status: Pending
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
 ---
- crates/metal2vulkan-runtime/src/memory.rs     | 35 +++++++++--
+ crates/metal2vulkan-runtime/src/memory.rs     | 39 ++++++++++---
  crates/metal2vulkan-runtime/src/tests/idle.rs | 58 +++++++++++++++++++
  .../metal2vulkan-runtime/src/tests/labels.rs  |  1 +
- 3 files changed, 88 insertions(+), 6 deletions(-)
+ 3 files changed, 91 insertions(+), 7 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/memory.rs b/crates/metal2vulkan-runtime/src/memory.rs
-index 2307aa4d75e645ad34e86bbd708359fb4a42cd43..af18c2c6ea2c18bbdcaa33ee6a770205cef3f02c 100644
+index 3c3bc9cb827a2d49c060f0f308fa9db22440173e..d9d280924eeeaae129afa62797179b74a80a5a0c 100644
 --- a/crates/metal2vulkan-runtime/src/memory.rs
 +++ b/crates/metal2vulkan-runtime/src/memory.rs
-@@ -128,7 +128,9 @@ pub(crate) const IDLE_LONG_BYTES: u64 = 256 << 20;
+@@ -145,7 +145,9 @@ pub(crate) const IDLE_LONG_BYTES: u64 = 256 << 20;
  /// The long bound of a device made where the environment's `M2V_IDLE_LONG_MIB` is `asked`: that
  /// many MiB, and [`IDLE_LONG_BYTES`] where it is absent, no number or more. For a host whose
  /// system ends programs when memory is short: such a device keeps less for the next take, and
@@ -38,7 +38,24 @@ index 2307aa4d75e645ad34e86bbd708359fb4a42cd43..af18c2c6ea2c18bbdcaa33ee6a770205
  pub(crate) fn idle_long_bytes(asked: Option<&str>) -> u64 {
      (asked.and_then(|mib| mib.trim().parse::<u64>().ok()))
          .and_then(|mib| mib.checked_mul(1 << 20))
-@@ -2616,9 +2618,10 @@ impl Pool {
+@@ -1591,6 +1593,8 @@ enum Maker {
+ }
+ 
+ struct State {
++    /// Free Private units to hold while the class is active, within the host budget.
++    private_reserve: usize,
+     /// Per class, its allocations in the order they were made.
+     allocations: [Vec<Allocation>; 2],
+     /// Imported and exported blocks given back, with the imports' releases, for the block-maker
+@@ -1856,6 +1860,7 @@ impl Pool {
+         Pool {
+             compact: idle_long <= PRIVATE_ALLOCATION_LEN,
+             state: Mutex::new(State {
++                private_reserve: (idle_long / PRIVATE_ALLOCATION_LEN).clamp(1, PRIVATE_RESERVE_UNITS as u64) as usize,
+                 allocations: [Vec::new(), Vec::new()],
+                 owned: VecDeque::new(),
+                 loose: VecDeque::new(),
+@@ -3034,9 +3039,10 @@ impl Pool {
      /// spilled one that emptied, so the next allocation tries device-local memory again; else,
      /// while the device is in use, the oldest idle long allocation but the newest where the
      /// class's idle long allocations hold more than the long bound ([`State::over_bound`]),
@@ -52,8 +69,8 @@ index 2307aa4d75e645ad34e86bbd708359fb4a42cd43..af18c2c6ea2c18bbdcaa33ee6a770205
      fn rule(&self, state: &State, class: MemoryClass, pass: Pass) -> Rule {
          let allocations = &state.allocations[class.index()];
          if let Some(retiring) = (allocations.iter()).find(|allocation| allocation.retiring) {
-@@ -2627,14 +2630,16 @@ impl Pool {
-         let Some((since, memory)) = state.aging(class, pass == Pass::Quiet).0 else {
+@@ -3045,14 +3051,16 @@ impl Pool {
+         let Some((since, memory)) = state.aging(class, pass).0 else {
              return Rule::Keep;
          };
 +        let idle_long = self.idle_long.load(Ordering::Relaxed);
@@ -71,7 +88,16 @@ index 2307aa4d75e645ad34e86bbd708359fb4a42cd43..af18c2c6ea2c18bbdcaa33ee6a770205
                  (None, Due::Now) => Rule::Free(memory, Cause::PassedOver),
                  (None, due) => match state.large(class) {
                      Some((at, large)) if now.at >= at => Rule::Free(large, Cause::PassedOver),
-@@ -2982,6 +2987,24 @@ impl State {
+@@ -3579,7 +3587,7 @@ impl State {
+     /// free units while it holds live blocks (and 1 unit while empty), while `Shared` keeps 1.
+     fn reserve_units(&self, class: MemoryClass) -> usize {
+         match class {
+-            MemoryClass::Private if self.shares[class.index()].in_use > 0 => PRIVATE_RESERVE_UNITS,
++            MemoryClass::Private if self.shares[class.index()].in_use > 0 => self.private_reserve,
+             _ => 1,
+         }
+     }
+@@ -3798,6 +3806,23 @@ impl State {
          (oldest.memory != newest.memory).then_some(oldest.memory)
      }
  
@@ -84,11 +110,10 @@ index 2307aa4d75e645ad34e86bbd708359fb4a42cd43..af18c2c6ea2c18bbdcaa33ee6a770205
 +        }
 +        let idle = (self.allocations[class.index()].iter())
 +            .filter(|allocation| allocation.live == 0 && !allocation.retiring && allocation.unit());
-+        if idle.clone().count() as u64 * ALLOCATION_LEN <= bound {
++        if idle.clone().count() as u64 * class.block_len() <= bound {
 +            return None;
 +        }
-+        let reserve = idle.clone().next_back()?.memory;
-+        idle.filter(|allocation| allocation.memory != reserve)
++        idle.rev().skip(self.reserve_units(class))
 +            .min_by_key(|allocation| (allocation.idle_since.at, allocation.idle_since.events))
 +            .map(|allocation| allocation.memory)
 +    }
@@ -97,10 +122,10 @@ index 2307aa4d75e645ad34e86bbd708359fb4a42cd43..af18c2c6ea2c18bbdcaa33ee6a770205
      /// it is due at ([`IDLE_LARGE_NANOS`]).
      fn large(&self, class: MemoryClass) -> Option<(u64, vk::DeviceMemory)> {
 diff --git a/crates/metal2vulkan-runtime/src/tests/idle.rs b/crates/metal2vulkan-runtime/src/tests/idle.rs
-index cd5758d960b5ee608b38e2af88418c544c15e6f9..8fb0620f166995dbdaf5154e499ae6cd4343012b 100644
+index 0dc5ec30ab1fbca82e4e4ed9d5749695741c7134..ab3d0bdffc5080fd109ccb17bc652a5233fcb264 100644
 --- a/crates/metal2vulkan-runtime/src/tests/idle.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/idle.rs
-@@ -237,6 +237,64 @@ mod on_device {
+@@ -243,6 +243,64 @@ mod on_device {
          });
      }
  
@@ -166,13 +191,13 @@ index cd5758d960b5ee608b38e2af88418c544c15e6f9..8fb0620f166995dbdaf5154e499ae6cd
      /// back stays through twice the idle events with the idle clock held, and a nanosecond short
      /// of the idle age; it goes at the idle age, counted passed over. A rule of events alone
 diff --git a/crates/metal2vulkan-runtime/src/tests/labels.rs b/crates/metal2vulkan-runtime/src/tests/labels.rs
-index 270291c67d7eb108cd12b8b60ab9ee2d454b63b3..c5ed6ba4f356c058a74dfc1dadb4223038e79f21 100644
+index a1d9548f4812359207e5d900d8fd701a832590cd..57874a5f1fed07ffb89327ca58dc7ebf131ed0a1 100644
 --- a/crates/metal2vulkan-runtime/src/tests/labels.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
-@@ -669,6 +669,7 @@ labels! {
-     IdleQuietKeepsReserve = "idle_quiet_keeps_reserve",
+@@ -818,6 +818,7 @@ labels! {
      IdleQuietReserveBound = "idle_quiet_reserve_bound",
      IdleQuietSeenLate = "idle_quiet_seen_late",
+     IdleStocked = "idle_stocked",
 +    IdleUnitBound = "idle_unit_bound",
      ImageReadsOutOfRange = "image_reads_out_of_range",
      ImageblockNeverSized = "imageblock_never_sized",

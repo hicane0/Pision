@@ -14,25 +14,25 @@ Upstream-Status: Pending
 Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
 ---
  crates/metal2vulkan-runtime/src/command.rs    |  11 +-
- crates/metal2vulkan-runtime/src/encoder.rs    |  30 ++--
+ crates/metal2vulkan-runtime/src/encoder.rs    |  35 +++--
  crates/metal2vulkan-runtime/src/pass_trace.rs | 133 +++++++++++++++++-
  crates/metal2vulkan-runtime/src/submit.rs     |  21 ++-
- 4 files changed, 179 insertions(+), 16 deletions(-)
+ 4 files changed, 180 insertions(+), 20 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/command.rs b/crates/metal2vulkan-runtime/src/command.rs
-index e89728c1a9b4c3d7743e99a35321452640a37fe3..5d120f2c003132fa1f39a6bf1bed8af93e761b91 100644
+index d01d6c39f832c652f6a1b4e7d505bd3f98a6e56e..548d83312fe153248e48138d6ca29899a5c30d9c 100644
 --- a/crates/metal2vulkan-runtime/src/command.rs
 +++ b/crates/metal2vulkan-runtime/src/command.rs
-@@ -481,7 +481,7 @@ impl Pushed {
- 
- /// What the GPU uses: the recorder, the segments, and the blocks kept until retirement.
+@@ -616,7 +616,7 @@ impl LastDraw {
+ /// one per command buffer it holds at once, allocate one.
+ #[derive(Default)]
  pub(crate) struct Gpu {
 -    trace: Option<Box<crate::pass_trace::Trace>>,
 +    pub(crate) trace: Option<Box<crate::pass_trace::Trace>>,
      pub(crate) recorder: Option<Recorder>,
      pub(crate) segments: Vec<Segment>,
      /// Each heap's block the commands use (`useHeap:`), once: a block released meanwhile is
-@@ -2232,9 +2232,16 @@ impl Building {
+@@ -2749,9 +2749,16 @@ impl Building {
      }
  
      /// Marks the current segment as having executed a compute dispatch that writes buffer memory.
@@ -51,24 +51,28 @@ index e89728c1a9b4c3d7743e99a35321452640a37fe3..5d120f2c003132fa1f39a6bf1bed8af9
      }
  
 diff --git a/crates/metal2vulkan-runtime/src/encoder.rs b/crates/metal2vulkan-runtime/src/encoder.rs
-index 0ada759ae001c0f273508c523843b8ce35a0b193..acd034f6798d71c7396d05431ec1d4df1725cf48 100644
+index dad6ab7f829c441e6f2e3bb9187a6f0baf434e86..93e44b61e26937214c5f621b2980deea38d67aa8 100644
 --- a/crates/metal2vulkan-runtime/src/encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/encoder.rs
-@@ -3080,17 +3080,25 @@ impl Building {
-             // stores) can race with subsequent BDA vertex reads on Qualcomm proprietary drivers.
-             // Texture-only compute passes (e.g. CoreAnimation blur/backdrop/compositing) do not
-             // need a full vkQueueWaitIdle drain.
--            let wrote_buffer = interface.writes_unbound
--                || interface.buffers.iter().any(|&(slot, access)| {
--                    access.writes()
--                        && matches!(accesses.slots.get(slot as usize), Some(Slot::Buffer { .. }))
--                })
--                || accesses
--                    .declared
--                    .iter()
--                    .any(|(_, access, texture, ..)| access.writes() && texture.is_none());
--            if wrote_buffer {
--                self.note_compute_write();
+@@ -2177,21 +2177,26 @@ impl ComputeCommandEncoder {
+                 // stores) can race with subsequent BDA vertex reads on Qualcomm proprietary drivers.
+                 // Texture-only compute passes (e.g. CoreAnimation blur/backdrop/compositing) do not
+                 // need a full vkQueueWaitIdle drain.
+-                let wrote_buffer = interface.writes_unbound
+-                    || interface.buffers.iter().any(|&(slot, access)| {
+-                        access.writes()
+-                            && matches!(
+-                                accesses.slots.get(slot as usize),
+-                                Some(Slot::Buffer { .. })
+-                            )
+-                    })
+-                    || accesses
+-                        .declared
+-                        .iter()
+-                        .any(|(_, access, texture, ..)| access.writes() && texture.is_none());
+-                if wrote_buffer {
+-                    building.note_compute_write();
+-                }
 +            use crate::pass_trace::WriteReason;
 +            let reason = if interface.writes_unbound {
 +                Some(WriteReason::Unbound)
@@ -87,12 +91,13 @@ index 0ada759ae001c0f273508c523843b8ce35a0b193..acd034f6798d71c7396d05431ec1d4df
 +                None
 +            };
 +            if let Some(reason) = reason {
-+                self.note_compute_write(interface.tile.is_some(), reason);
++                building.note_compute_write(interface.tile.is_some(), reason);
++            }
              }
-         }
-         wrote
+             building.overs_after_again(
+                 || accesses.overs(interface, true, true),
 diff --git a/crates/metal2vulkan-runtime/src/pass_trace.rs b/crates/metal2vulkan-runtime/src/pass_trace.rs
-index cdef3f36c5ede8e44e0506974348aa4e926471dc..ba665e3fe4e4e6b06ed5905db8794bcd112398dd 100644
+index 9d045d9235b1921d8b69a150f186c678e736a3f9..51a47e2ce6677f705cbc0bb9d8f1c7ca07cd1bcf 100644
 --- a/crates/metal2vulkan-runtime/src/pass_trace.rs
 +++ b/crates/metal2vulkan-runtime/src/pass_trace.rs
 @@ -9,7 +9,7 @@ use ash::vk;
@@ -169,7 +174,7 @@ index cdef3f36c5ede8e44e0506974348aa4e926471dc..ba665e3fe4e4e6b06ed5905db8794bcd
          }))
      }
  
-@@ -192,12 +236,40 @@ impl Trace {
+@@ -202,12 +246,40 @@ impl Trace {
          self.spans.get_mut(at as usize)
      }
  
@@ -210,7 +215,7 @@ index cdef3f36c5ede8e44e0506974348aa4e926471dc..ba665e3fe4e4e6b06ed5905db8794bcd
          self.start(device, command, || match groups {
              Some([x, y, z]) => format!("C{x}x{y}x{z}"),
              None => "Cindirect".into(),
-@@ -297,6 +369,11 @@ impl Trace {
+@@ -307,6 +379,11 @@ impl Trace {
          }) {
              let _ = writeln!(std::io::stderr().lock(), "{line}");
          }
@@ -222,7 +227,7 @@ index cdef3f36c5ede8e44e0506974348aa4e926471dc..ba665e3fe4e4e6b06ed5905db8794bcd
          // SAFETY: only this recording used the pool. It has retired, or was never submitted.
          unsafe { core.device.destroy_query_pool(self.pool, None) };
      }
-@@ -332,6 +409,8 @@ fn completed_passes_do_not_need_calibration() {
+@@ -342,6 +419,8 @@ fn completed_passes_do_not_need_calibration() {
          ],
          open: Vec::new(),
          truncated: false,
@@ -231,7 +236,7 @@ index cdef3f36c5ede8e44e0506974348aa4e926471dc..ba665e3fe4e4e6b06ed5905db8794bcd
      };
      let duration = |first| match first {
          0 => Some(42),
-@@ -361,6 +440,8 @@ fn a_dispatch_inside_a_render_encoder_leaves_the_encoder_open() {
+@@ -371,6 +450,8 @@ fn a_dispatch_inside_a_render_encoder_leaves_the_encoder_open() {
          spans: vec![span("R"), span("T")],
          open: vec![0, 1],
          truncated: false,
@@ -240,7 +245,7 @@ index cdef3f36c5ede8e44e0506974348aa4e926471dc..ba665e3fe4e4e6b06ed5905db8794bcd
      };
      trace.draw("tile", 1, None);
      assert_eq!(trace.open.pop(), Some(1));
-@@ -436,8 +517,58 @@ fn discard_label_reports_colour_depth_and_stencil_bits() {
+@@ -446,8 +527,58 @@ fn discard_label_reports_colour_depth_and_stencil_bits() {
              }],
              open: vec![0],
              truncated: false,
@@ -300,10 +305,10 @@ index cdef3f36c5ede8e44e0506974348aa4e926471dc..ba665e3fe4e4e6b06ed5905db8794bcd
 +    assert!(trace.drain(4).unwrap().line(1, 2).is_none());
 +}
 diff --git a/crates/metal2vulkan-runtime/src/submit.rs b/crates/metal2vulkan-runtime/src/submit.rs
-index ab95a3d9ef6de1b114b7debacff42f78d2f81313..dc50c1452eac170f11f525a96c473ff103ce499c 100644
+index 530a3d742451b11496aaebf07de898d777cd5e0c..bf7bb7c3c2947fc91f453a5773049c16c996d4f6 100644
 --- a/crates/metal2vulkan-runtime/src/submit.rs
 +++ b/crates/metal2vulkan-runtime/src/submit.rs
-@@ -979,9 +979,21 @@ pub(crate) struct Staged {
+@@ -985,9 +985,21 @@ pub(crate) struct Staged {
      pub(crate) binary_waits: Option<(Arc<CbInner>, Vec<vk::Semaphore>)>,
      /// Drain the queue after submitting this segment (Qualcomm Adreno compute->vertex BDA sync).
      pub(crate) drain_after: bool,
@@ -325,7 +330,7 @@ index ab95a3d9ef6de1b114b7debacff42f78d2f81313..dc50c1452eac170f11f525a96c473ff1
      /// Clears the guest command buffer, originating guest segment identity, and drain marker when
      /// withdrawing this segment after OOM, returning its command buffer's commit number if it was a
      /// guest segment. Any replacement runtime layout-transition command attached afterwards leaves
-@@ -991,6 +1003,7 @@ impl Staged {
+@@ -997,6 +1009,7 @@ impl Staged {
          self.command = None;
          self.segment = None;
          self.drain_after = false;
@@ -333,9 +338,9 @@ index ab95a3d9ef6de1b114b7debacff42f78d2f81313..dc50c1452eac170f11f525a96c473ff1
          Some(seq)
      }
  }
-@@ -2896,6 +2909,9 @@ impl WorkState {
-             }
-         }
+@@ -3028,6 +3041,9 @@ impl WorkState {
+         // texture made while the segment waited (`crate::either`).
+         either::settle(counters, &segment.either);
          let mut staged = stage(segment, at, &mut group.watch);
 +        if staged.drain_after {
 +            staged.drain_trace = pending.gpu.trace.as_ref().and_then(|t| t.drain(at.1));
@@ -343,7 +348,7 @@ index ab95a3d9ef6de1b114b7debacff42f78d2f81313..dc50c1452eac170f11f525a96c473ff1
          if !segment.binary_waits.is_empty() {
              let waits = segment.binary_waits.iter().map(|&(wait, _)| wait).collect();
              staged.binary_waits = Some((Arc::clone(&entry.cb), waits));
-@@ -4346,9 +4362,10 @@ fn calls(
+@@ -4510,9 +4526,10 @@ fn calls(
          let last = at + 1 == parts.len();
          sync_used = call(core, queue, part, last)
              .map_err(|(result, timed)| (at, CallError::Submit(result, timed)))?;

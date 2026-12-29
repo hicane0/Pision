@@ -11,24 +11,24 @@ Upstream-Status: Pending
 Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
 ---
  crates/metal2vulkan-runtime/README.md         |  4 ++
- crates/metal2vulkan-runtime/src/buffer.rs     |  9 +++-
- crates/metal2vulkan-runtime/src/encoder.rs    | 39 +++++++++++++----
- crates/metal2vulkan-runtime/src/error.rs      | 18 ++++++++
+ crates/metal2vulkan-runtime/src/buffer.rs     |  9 ++++-
+ crates/metal2vulkan-runtime/src/encoder.rs    | 39 +++++++++++++++----
+ crates/metal2vulkan-runtime/src/error.rs      | 18 +++++++++
  .../metal2vulkan-runtime/src/error/basis.rs   |  1 +
- .../src/render_encoder.rs                     | 42 ++++++++++++++-----
- .../metal2vulkan-runtime/src/tests/compute.rs | 24 +++++++++++
- crates/metal2vulkan-runtime/src/tests/draw.rs |  9 ++++
+ .../src/render_encoder.rs                     | 32 +++++++++++++--
+ .../metal2vulkan-runtime/src/tests/compute.rs | 24 ++++++++++++
+ crates/metal2vulkan-runtime/src/tests/draw.rs |  9 +++++
  crates/metal2vulkan-runtime/src/tile.rs       |  5 +++
- docs/REFUSALS.md                              |  6 ++-
- 10 files changed, 136 insertions(+), 21 deletions(-)
+ docs/REFUSALS.md                              |  2 +
+ 10 files changed, 132 insertions(+), 11 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/README.md b/crates/metal2vulkan-runtime/README.md
-index d80eb7cb1614f6e4f196338b05cf425885f71af2..b9505de8c0e9ec9a62b39ddcdad82744a0ae5704 100644
+index b6570144fa52cb82f1ec99571e124cabea3e4582..69e594fabe1c152e20820c359adff6b7d57b9855 100644
 --- a/crates/metal2vulkan-runtime/README.md
 +++ b/crates/metal2vulkan-runtime/README.md
-@@ -4957,6 +4957,10 @@ while the driver's exit handler waited on a lock, with every runtime thread alre
-   before indirect argument reads gets one that does, in either kind of encoder. The other
-   commands a segment records that touch memory, blit copies, order themselves against everything
+@@ -5844,6 +5844,10 @@ while the driver's exit handler waited on a lock, with every runtime thread alre
+   dispatch after it. The
+   other commands a segment records that touch memory, blit copies, order themselves against everything
    before and after them; the barrier at a segment's end takes every command and the host.
 +- Draws and dispatches refuse a shader buffer argument with a null base or a bind offset
 +  that wraps its device address (`Refusal::InvalidBufferAddress`). The error identifies the
@@ -38,19 +38,19 @@ index d80eb7cb1614f6e4f196338b05cf425885f71af2..b9505de8c0e9ec9a62b39ddcdad82744
    offset, is not a multiple of the kernel argument's alignment (`air.arg_type_align_size`, at
    most 16) is refused (`Refusal::BufferOffsetAlignment`) before anything is recorded, as Metal's
 diff --git a/crates/metal2vulkan-runtime/src/buffer.rs b/crates/metal2vulkan-runtime/src/buffer.rs
-index 5e687f4c3c12ca8fd870a84624e7a39b0d0af498..a8383639dcd81e83530b0a239bbebe9fa8818891 100644
+index f5b4b9c42fe46faafb0db0236c613a47f85dd2de..3e613c9caee7b665cb7e4ac2916f5ab3590efa47 100644
 --- a/crates/metal2vulkan-runtime/src/buffer.rs
 +++ b/crates/metal2vulkan-runtime/src/buffer.rs
 @@ -13,7 +13,7 @@ use crate::submit::Held;
  use crate::texture::{HeapRange, SizeAndAlign};
  use ash::vk;
  use std::ptr::NonNull;
--use std::sync::atomic::Ordering;
-+use std::sync::atomic::{AtomicU64, Ordering};
+-use std::sync::atomic::{AtomicBool, Ordering};
++use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
  use std::sync::Arc;
  
  /// The longest buffer [`Device::new_buffer`] makes: 2 GiB. A shader reaches a buffer argument's
-@@ -64,6 +64,7 @@ pub struct Buffer {
+@@ -69,6 +69,7 @@ pub struct Buffer {
  
  /// The buffer itself: what a handle, a command buffer that uses it and a texture over it hold.
  pub(crate) struct BufferInner {
@@ -58,7 +58,7 @@ index 5e687f4c3c12ca8fd870a84624e7a39b0d0af498..a8383639dcd81e83530b0a239bbebe9f
      core: Arc<Core>,
      /// Its resource id, for the hazard sets.
      id: u32,
-@@ -523,6 +524,7 @@ impl BufferInner {
+@@ -722,6 +723,7 @@ impl BufferInner {
          let place = (heap.as_ref())
              .map(|heap| Placement::new(heap, offset, offset.saturating_add(length), None));
          Arc::new(BufferInner {
@@ -66,7 +66,7 @@ index 5e687f4c3c12ca8fd870a84624e7a39b0d0af498..a8383639dcd81e83530b0a239bbebe9f
              core: Arc::clone(core),
              id: core.ids.take(),
              heap,
-@@ -551,6 +553,11 @@ impl crate::kept::Handle for Buffer {
+@@ -750,6 +752,11 @@ impl crate::kept::Handle for Buffer {
  }
  
  impl Buffer {
@@ -79,19 +79,19 @@ index 5e687f4c3c12ca8fd870a84624e7a39b0d0af498..a8383639dcd81e83530b0a239bbebe9f
      /// a device copy, the copy block's device address plus the copy's offset. The first call that
      /// answers an address in an exported block counts in
 diff --git a/crates/metal2vulkan-runtime/src/encoder.rs b/crates/metal2vulkan-runtime/src/encoder.rs
-index 0aa8df4a0e35d41393adf0b2eb81d02041075f05..0ada759ae001c0f273508c523843b8ce35a0b193 100644
+index 5a0c15a5e0ccf720f42c53330a1174026c720d01..dad6ab7f829c441e6f2e3bb9187a6f0baf434e86 100644
 --- a/crates/metal2vulkan-runtime/src/encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/encoder.rs
-@@ -3,7 +3,7 @@
- use crate::alias::Placement;
+@@ -4,7 +4,7 @@ use crate::alias::{Placement, Use};
  use crate::arena;
+ use crate::away::{self, Away};
  use crate::bound::{null, Descriptor};
 -use crate::buffer::{Buffer, BufferInner, BufferObject};
 +use crate::buffer::{Buffer, BufferObject};
- use crate::command::{Building, CommandBuffer, Owed, Unbound};
- use crate::counters::{Gauge, Metric};
+ use crate::command::{Again, Building, CommandBuffer, Owed, Unbound};
+ use crate::counters::Metric;
  use crate::device::Core;
-@@ -154,18 +154,40 @@ pub(crate) fn check_usage(
+@@ -158,18 +158,40 @@ pub(crate) fn check_usage(
      }
  }
  
@@ -136,7 +136,7 @@ index 0aa8df4a0e35d41393adf0b2eb81d02041075f05..0ada759ae001c0f273508c523843b8ce
          return Err(Error::Refused(Refusal::BufferOffsetAlignment {
              index: slot,
              offset,
-@@ -2339,11 +2361,14 @@ fn check_alignments(
+@@ -2634,11 +2656,14 @@ fn check_alignments(
      let mut check = |slot: u32, mask: u64| -> Result<(), Error> {
          match slots.get(slot as usize) {
              Some(Slot::Buffer { buffer, offset, .. }) => {
@@ -154,10 +154,10 @@ index 0aa8df4a0e35d41393adf0b2eb81d02041075f05..0ada759ae001c0f273508c523843b8ce
              }
              Some(Slot::Bytes(..)) => {}
 diff --git a/crates/metal2vulkan-runtime/src/error.rs b/crates/metal2vulkan-runtime/src/error.rs
-index b43755e9c12c0b1c32c55ba6ecfc8c5da2a7ffdc..a3d704e975ad15f09cadc78e1a20aa1270f7147d 100644
+index 2bef2a9373729ad21488af904fbea0384af17c28..9078030c9a5d27b359927ec604e9587ddd9c3e62 100644
 --- a/crates/metal2vulkan-runtime/src/error.rs
 +++ b/crates/metal2vulkan-runtime/src/error.rs
-@@ -554,6 +554,21 @@ pub enum Refusal {
+@@ -714,6 +714,21 @@ pub enum Refusal {
          /// The arguments' bytes.
          needed: u64,
      },
@@ -179,7 +179,7 @@ index b43755e9c12c0b1c32c55ba6ecfc8c5da2a7ffdc..a3d704e975ad15f09cadc78e1a20aa12
      /// A dispatch whose kernel, or a draw whose vertex or fragment function, reaches a buffer
      /// bound where its address, the buffer's `gpuAddress` plus the bind offset, is not a multiple
      /// of the alignment the function holds it to: the argument's (`air.arg_type_align_size`, at
-@@ -3548,6 +3563,9 @@ impl fmt::Display for Refusal {
+@@ -4113,6 +4128,9 @@ impl fmt::Display for Refusal {
                  f,
                  "{needed} bytes of indirect arguments at offset {offset} run past a {length}-byte buffer's end"
              ),
@@ -190,10 +190,10 @@ index b43755e9c12c0b1c32c55ba6ecfc8c5da2a7ffdc..a3d704e975ad15f09cadc78e1a20aa12
                  index,
                  offset,
 diff --git a/crates/metal2vulkan-runtime/src/error/basis.rs b/crates/metal2vulkan-runtime/src/error/basis.rs
-index 84ab206914a0d49ab5797faa4c286ef9944dbb89..fb31f7240420b8e56aa7f7804fec2b2a50c68a52 100644
+index c8ed848b7e67d9a69533cb83663e624dd83d87fd..7c4ec2b382edf64d435a3187d3f93634461167f6 100644
 --- a/crates/metal2vulkan-runtime/src/error/basis.rs
 +++ b/crates/metal2vulkan-runtime/src/error/basis.rs
-@@ -48,6 +48,7 @@ impl Refusal {
+@@ -61,6 +61,7 @@ impl Refusal {
              Refusal::ImageblockSize { .. } => RefusalBasis::MetalMeasured,
              Refusal::IndirectOffset { .. } => RefusalBasis::MetalDocumented,
              Refusal::IndirectArgumentsPastEnd { .. } => RefusalBasis::Ours,
@@ -202,36 +202,19 @@ index 84ab206914a0d49ab5797faa4c286ef9944dbb89..fb31f7240420b8e56aa7f7804fec2b2a
              Refusal::IndicesGranted { .. } => RefusalBasis::Ours,
              Refusal::IndicesNotGranted { .. } => RefusalBasis::Ours,
 diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
-index 9c4200b632016f622f76d47a67ae98478fb150c8..3d49e656ac2c4528e02ddb689b6cffe34071974f 100644
+index 9cc5d5b785e1c0a9c60feed8b469b84d4e0f807c..60e7d98226c826d86de4525769fa91bdafabeed4 100644
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
-@@ -140,8 +140,8 @@ use crate::counters::{home_moves, Gauge, Metric};
- use crate::depth_stencil::{BitDraws, DepthStencilState, Face, Tests, EVERY_FRAGMENT};
+@@ -156,7 +156,7 @@ use crate::depth_stencil::{BitDraws, DepthStencilState, Face, Tests, EVERY_FRAGM
  use crate::device::Core;
+ use crate::dynamic::{needed, MAX_VIEWPORTS};
  use crate::encoder::{
--    check_alignment, check_usage, merge, ComputeCommandEncoder, Declared, Resource, ResourceUsage,
--    BUFFER_SLOTS, SAMPLER_SLOTS, TEXTURE_SLOTS,
-+    check_alignment, check_usage, checked_address, merge, ComputeCommandEncoder, Declared,
-+    Resource, ResourceUsage, BUFFER_SLOTS, SAMPLER_SLOTS, TEXTURE_SLOTS,
+-    check_alignment, check_usage, merge, recording, ComputeCommandEncoder, Declared, Resource, ResourceUsage,
++    check_alignment, checked_address, check_usage, merge, recording, ComputeCommandEncoder, Declared, Resource, ResourceUsage,
+     BUFFER_SLOTS, SAMPLER_SLOTS, TEXTURE_SLOTS,
  };
  use crate::error::{
-     AttachmentReadCause, ChromaPairsGap, DrawKind, Error, Gap, IndirectCommandsKind, Limit,
-@@ -539,13 +539,7 @@ impl Facts {
-         // Each texture the functions' slots reach, of the usage their access there asks.
-         for &(table, slot, asked) in &draws.usages {
-             if let Some(texture) = tables[table].texture(slot) {
--                let stage = match table {
--                    VERTEX => Stage::Vertex,
--                    OBJECT => Stage::Object,
--                    MESH => Stage::Mesh,
--                    _ => Stage::Fragment,
--                };
--                check_usage(stage, slot, asked, texture.metal_usage())?;
-+                check_usage(table_stage(table), slot, asked, texture.metal_usage())?;
-             }
-         }
-         // A bicubic sample's texture, of a format the filter's treatment is known for; a content
-@@ -712,6 +706,32 @@ impl ShadowRead {
+@@ -812,6 +812,32 @@ impl ShadowRead {
      }
  }
  
@@ -264,31 +247,31 @@ index 9c4200b632016f622f76d47a67ae98478fb150c8..3d49e656ac2c4528e02ddb689b6cffe3
  fn vertex_range(
      index: u32,
      buffer: &Arc<BufferInner>,
-@@ -878,7 +898,7 @@ fn update_offsets(
-             for &used in layout.uses(stage, slot) {
+@@ -1135,7 +1161,7 @@ fn update_offsets(
                  match used {
                      OffsetUse::Address { at, mask } => {
--                        if check_alignment(slot, mask, buffer, *offset).is_err() {
-+                        if check_slot(stage, slot, mask, buffer, *offset).is_err() {
-                             return false;
-                         }
-                         write_buffer_address(push, at, table, slot, 0);
-@@ -5440,7 +5460,7 @@ impl RenderCommandEncoder {
-                     FieldValue::BufferAddress { slot, mask } => {
-                         match self.tables[table].buffers.get(slot as usize) {
-                             Some(Bound::Buffer { buffer, offset, .. }) if !executes => {
--                                check_alignment(slot, mask, buffer, *offset)?
-+                                check_slot(table, slot, mask, buffer, *offset)?
+                         if let Bound::Buffer { buffer, offset, .. } = held {
+-                            if check_alignment(slot, mask, buffer, *offset).is_err() {
++                            if check_slot(stage, slot, mask, buffer, *offset).is_err() {
+                                 return false;
                              }
-                             Some(Bound::Buffer { .. } | Bound::Bytes(..)) => {}
-                             Some(Bound::Empty) | None => nil = self.core.ring.nil(&self.core)?,
+                         }
+@@ -6454,7 +6480,7 @@ impl RenderCommandEncoder {
+             for &(table, slot, mask) in &addresses.slots {
+                 match self.tables[table].buffers.get(slot as usize) {
+                     Some(Bound::Buffer { buffer, offset, .. }) if !binds => {
+-                        check_alignment(slot, mask, buffer, *offset)?
++                        check_slot(table, slot, mask, buffer, *offset)?
+                     }
+                     Some(Bound::Buffer { .. } | Bound::Bytes(..)) => {}
+                     Some(Bound::Empty) | None => nil = self.core.ring.nil(&self.core)?,
 diff --git a/crates/metal2vulkan-runtime/src/tests/compute.rs b/crates/metal2vulkan-runtime/src/tests/compute.rs
-index 559103f94902385d94156f9e6cff8c47f26f6a9c..6332d6a37e1420717809b30c40f4d23502f8bae9 100644
+index 6ce12d41e1e39f7ad96f733a0742ff88db878b27..21fcb46db7a38d9400f29029ee98ccffd5dcfa05 100644
 --- a/crates/metal2vulkan-runtime/src/tests/compute.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/compute.rs
-@@ -13,6 +13,18 @@
- //! budget and, past a dispatch of one buffer, within its buffer form's bar, a dispatch with its own
- //! `set_bytes` before it within the address form's instruction budget, and Metal's refusals.
+@@ -14,6 +14,18 @@
+ //! `set_bytes` before it within the address form's instruction budget, a command buffer's
+ //! first dispatch in a serial encoder at what it costs in a concurrent one, and Metal's refusals.
  
 +#[test]
 +fn a_buffer_address_must_have_a_base_and_not_wrap() {
@@ -304,8 +287,8 @@ index 559103f94902385d94156f9e6cff8c47f26f6a9c..6332d6a37e1420717809b30c40f4d235
 +
  #[cfg(any(m2v_gpu, m2v_cpu_icd))]
  pub(crate) mod on_device {
-     use crate::hazard::Access;
-@@ -1160,6 +1172,18 @@ entry:
+     use crate::hazard::{Access, SPANS};
+@@ -1593,6 +1605,18 @@ entry:
                      .compute_command_encoder(DispatchType::Serial)
                      .expect("an encoder");
                  encoder.set_compute_pipeline_state(&state).expect("a state");
@@ -325,10 +308,10 @@ index 559103f94902385d94156f9e6cff8c47f26f6a9c..6332d6a37e1420717809b30c40f4d235
                      if at % align == 0 {
                          continue;
 diff --git a/crates/metal2vulkan-runtime/src/tests/draw.rs b/crates/metal2vulkan-runtime/src/tests/draw.rs
-index 62ebcf48812f3f9671cbe85c8685fb33d4c45adf..f1d3ffa577f0485365779827688be5793e2461c9 100644
+index bb8508b7b1f138d7820979915e7ae58ddf3159f1..e0cdeadb4a4f3fb5727324c50a56ba74bcffe30b 100644
 --- a/crates/metal2vulkan-runtime/src/tests/draw.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/draw.rs
-@@ -3870,6 +3870,15 @@ define internal void @_GLOBAL__sub_I_() section "air.static_init" {
+@@ -4155,6 +4155,15 @@ define internal void @_GLOBAL__sub_I_() section "air.static_init" {
              }
              draw(encoder.set_vertex_buffer(Some(&colors), 16, 1));
              draw(encoder.draw_primitives(PrimitiveType::Triangle, 0, 3, 1, 0));
@@ -361,28 +344,10 @@ index 2ab540900d0fc220026f5c87a7401a080cea4c2a..36d5ceb97d9abdca975adb61e194e4c1
      pub(crate) fn interface(kernel: &ComputePipelineState) -> Option<&TileInterface> {
          kernel.inner.compiled.whole.interface.tile.as_ref()
 diff --git a/docs/REFUSALS.md b/docs/REFUSALS.md
-index ac64677ee4a2b82b3ba4965b6550ce79c4790f6e..ac3f2480441c53a73d3bd8c72c3bbc5fa908e6e8 100644
+index b4b2443bdfa63b4c3db25fd62ce454a41dbe03ee..a93f2234ca06a541284771252cc618095c1e587b 100644
 --- a/docs/REFUSALS.md
 +++ b/docs/REFUSALS.md
-@@ -31,7 +31,7 @@ Columns:
- | Rate maps the compile layer does not compile | 5 | 5 | 0 | 0 | 4 | 1 | 0 |
- | The translation deadline | 1 | 1 | 0 | 0 | 0 | 1 | 0 |
- | Devices below the runtime's floor | 7 | 7 | 0 | 0 | 0 | 0 | 0 |
--| The runtime's `Refusal` | 103 | 103 | 0 | 0 | 0 | 0 | 0 |
-+| The runtime's `Refusal` | 104 | 104 | 0 | 0 | 0 | 0 | 0 |
- | The runtime's `Limit` | 23 | 23 | 0 | 0 | 0 | 0 | 0 |
- | The runtime's `Gap` | 32 | 32 | 0 | 0 | 0 | 0 | 0 |
- 
-@@ -44,7 +44,7 @@ Columns:
- | Rate maps the compile layer does not compile | 0 | 0 | 0 | 0 | 5 | 0 | 0 | 0 |
- | The translation deadline | 0 | 0 | 0 | 0 | 1 | 0 | 0 | 0 |
- | Devices below the runtime's floor | 0 | 0 | 0 | 7 | 0 | 0 | 0 | 0 |
--| The runtime's `Refusal` | 36 | 27 | 0 | 0 | 40 | 0 | 0 | 0 |
-+| The runtime's `Refusal` | 36 | 27 | 0 | 0 | 41 | 0 | 0 | 0 |
- | The runtime's `Limit` | 0 | 0 | 0 | 17 | 6 | 0 | 0 | 0 |
- | The runtime's `Gap` | 0 | 0 | 0 | 2 | 30 | 0 | 0 | 0 |
- 
-@@ -255,6 +255,7 @@ Columns:
+@@ -266,6 +266,7 @@ Columns:
  | `ImageblockSize` | An imageblock size (`ComputeCommandEncoder::set_imageblock_size`) whose width or height is not a power of two, 0 included, or whose cells are more... | every device (a public call's own check of its arguments) | `metal-measured`: an Apple M3 Max, macOS 27.0.1, probe `imageblock_size_rules.m` in the conformance crate: Metal's validation layer stops each at the call, `width(24) must be a power of 2.`, `height(12) must be a power of 2.`, `width(0) must be a power of 2.` and `width(64)*height(32) must be less than or equal to 1024`; it takes 16 by 16, 1024 by 1, 1 by 1024, 16 by 16 for a state of 64 threads, and a size set before the pipeline state | 1: `crates/metal2vulkan-runtime/src/encoder.rs (imageblock_checked)` | `-` |
  | `IndirectOffset` | An indirect dispatch's or draw's argument offset that is not a multiple of 4, which Metal's `indirectBufferOffset` must be... | every device (a public call's own check of its arguments) | `metal-documented`: MTLComputeCommandEncoder.h for `dispatchThreadgroupsWithIndirectBuffer:indirectBufferOffset:threadsPerThreadgroup:`, and MTLRenderCommandEncoder.h for the indirect `drawPrimitives` and `drawIndexedPrimitives`: "indirectBufferOffset must be a multiple of 4"; Apple's page for the indirect `drawPatches` sends its offset to the feature set tables, whose minimum constant buffer offset alignment is 4 bytes | 2: `crates/metal2vulkan-runtime/src/encoder.rs (dispatch_threadgroups_with_indirect_buffer)`, `crates/metal2vulkan-runtime/src/render_encoder.rs (arguments_checked)` | `-` |
  | `IndirectArgumentsPastEnd` | An indirect dispatch's or draw's arguments, at an offset that is a multiple of 4, that run past the buffer's end | every device (a public call's own check of its arguments) | `ours`: `vkCmdDispatchIndirect`, `vkCmdDrawIndirect` and `vkCmdDrawIndexedIndirect` read their arguments inside the buffer, `VUID-vkCmdDispatchIndirect-offset-00407`, `VUID-vkCmdDrawIndirect-drawCount-00487` and `VUID-vkCmdDrawIndexedIndirect-drawCount-00539` | 2: `crates/metal2vulkan-runtime/src/encoder.rs (dispatch_threadgroups_with_indirect_buffer)`, `crates/metal2vulkan-runtime/src/render_encoder.rs (arguments_checked)` | `-` |
@@ -390,7 +355,7 @@ index ac64677ee4a2b82b3ba4965b6550ce79c4790f6e..ac3f2480441c53a73d3bd8c72c3bbc5f
  | `BufferOffsetAlignment` | A dispatch whose kernel, or a draw whose vertex or fragment function, reaches a buffer bound where its address, the buffer's `gpuAddress` plus the... | every device (a public call's own check of its arguments) | `metal-documented`: Metal's API validation refuses the bind offset: "must be a multiple of 4 but was set to 2" for a `uint *` argument bound at offset 2, an Apple M3 Max, macOS 27.0.1, `probes/vector_access_placement.m` in the conformance crate | 1: `crates/metal2vulkan-runtime/src/encoder.rs (check_alignment)` | `-` |
  | `IndicesGranted` | A grant of an index already granted (`Device::grant_indices`) | every device (a public call's own check of its arguments) | `ours`: each index has one grant, so each resource ID names one object | 1: `crates/metal2vulkan-runtime/src/arrays.rs (grant)` | `-` |
  | `IndicesNotGranted` | A texture, a sampler state or a pipeline state's constexpr sampler at an index no grant of its class holds (`Device::new_texture`,... | every device (a public call's own check of its arguments) | `ours`: an object takes an index the consumer was granted | 1: `crates/metal2vulkan-runtime/src/arrays.rs (place)` | `-` |
-@@ -566,6 +567,7 @@ Each refusal's sites, with the function that builds it.
+@@ -598,6 +599,7 @@ Each refusal's sites, with the function that builds it.
  - `rt:Refusal::ImageblockSize`: `crates/metal2vulkan-runtime/src/encoder.rs (imageblock_checked)`
  - `rt:Refusal::IndirectOffset`: `crates/metal2vulkan-runtime/src/encoder.rs (dispatch_threadgroups_with_indirect_buffer)`; `crates/metal2vulkan-runtime/src/render_encoder.rs (arguments_checked)`
  - `rt:Refusal::IndirectArgumentsPastEnd`: `crates/metal2vulkan-runtime/src/encoder.rs (dispatch_threadgroups_with_indirect_buffer)`; `crates/metal2vulkan-runtime/src/render_encoder.rs (arguments_checked)`

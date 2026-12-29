@@ -32,17 +32,17 @@ Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
  .../src/core/testkit/impls/resource.rs        |  22 +
  .../src/rt_platform/descriptor.rs             |   8 +
  .../src/rt_platform/render_pipeline.rs        |   4 +
- .../reims-vgpu/src/graphics/decode/cmdbuf.rs  | 394 +++++++++++++++++-
+ .../reims-vgpu/src/graphics/decode/cmdbuf.rs  | 388 +++++++++++++++++-
  .../reims-vgpu/src/graphics/decode/managed.rs |   2 +-
  crates/reims-vgpu/src/graphics/decode/mod.rs  |   4 +
  docs/accuracy-ledger.md                       |   5 +-
- 10 files changed, 432 insertions(+), 23 deletions(-)
+ 10 files changed, 429 insertions(+), 20 deletions(-)
 
 diff --git a/crates/reims-vgpu-vulkan/src/core/platform/descriptor.rs b/crates/reims-vgpu-vulkan/src/core/platform/descriptor.rs
-index 3a6ebd5835413e315c353feb5746bcd13477fd73..b366dded24e4df56f17dbbb2cf07373dd9509709 100644
+index 13929aedef807f8bbbf4c073e9306acca7e03136..cb72c372df6293788580295faf61ca9a7b0ad8de 100644
 --- a/crates/reims-vgpu-vulkan/src/core/platform/descriptor.rs
 +++ b/crates/reims-vgpu-vulkan/src/core/platform/descriptor.rs
-@@ -89,4 +89,8 @@ pub trait RenderPassDescriptor<P: Platform>: Handle {
+@@ -74,4 +74,8 @@ pub trait RenderPassDescriptor<P: Platform>: Handle {
      /// (`[[color(n)]]`), so a Vulkan backend that defers two-subpass own-inputs setup can open
      /// directly in its own-inputs form without a mid-pass upgrade.
      fn set_prefer_own_inputs(&self, _prefer: bool) {}
@@ -52,10 +52,10 @@ index 3a6ebd5835413e315c353feb5746bcd13477fd73..b366dded24e4df56f17dbbb2cf07373d
 +    fn set_drawn_layer(&self, layer: [u32; 2]);
  }
 diff --git a/crates/reims-vgpu-vulkan/src/core/platform/resource.rs b/crates/reims-vgpu-vulkan/src/core/platform/resource.rs
-index 8fa0985c1226faeae1afcdfe570ffefb24a1917c..6b26f1880732e6bb9f2d9abf2f56b098092bd185 100644
+index 85ab379ad5b017d34340864fc96deea0430bf0f2..474b13fddab6841c800cf3a3605501759c9c3020 100644
 --- a/crates/reims-vgpu-vulkan/src/core/platform/resource.rs
 +++ b/crates/reims-vgpu-vulkan/src/core/platform/resource.rs
-@@ -711,6 +711,12 @@ pub trait RenderPipeline<P: Platform>: Handle {
+@@ -778,6 +778,12 @@ pub trait RenderPipeline<P: Platform>: Handle {
      fn uses_own_inputs(&self) -> bool {
          false
      }
@@ -69,10 +69,10 @@ index 8fa0985c1226faeae1afcdfe570ffefb24a1917c..6b26f1880732e6bb9f2d9abf2f56b098
      /// [`ComputePipeline::finish`] is a compute state's, run once on the thread that made it
      /// before the state is stored for the guest's draws, or kept for the display's
 diff --git a/crates/reims-vgpu-vulkan/src/core/testkit/impls/descriptor.rs b/crates/reims-vgpu-vulkan/src/core/testkit/impls/descriptor.rs
-index 75c902cbac7473c5f2fcd0be2b399a6cf03af180..63e58f97c06ffe51cc0b4cf761c79c70e18d28fd 100644
+index 0e16793bb1ab6579ddab31fddf0870fe96299463..582ae6d94ed5931277f936deb977ce1c76849a0e 100644
 --- a/crates/reims-vgpu-vulkan/src/core/testkit/impls/descriptor.rs
 +++ b/crates/reims-vgpu-vulkan/src/core/testkit/impls/descriptor.rs
-@@ -275,6 +275,8 @@ pub struct PassModel {
+@@ -237,6 +237,8 @@ pub struct PassModel {
      pub tile_height: Option<u64>,
      /// `setSamplePositions:count:`'s positions.
      pub sample_positions: Option<Vec<MtlSamplePosition>>,
@@ -81,7 +81,7 @@ index 75c902cbac7473c5f2fcd0be2b399a6cf03af180..63e58f97c06ffe51cc0b4cf761c79c70
      /// The colour attachments set, by index.
      pub colors: BTreeMap<u64, AttachmentModel>,
      /// The depth attachment.
-@@ -331,6 +333,10 @@ impl RenderPassDescriptor<FakePlatform> for Fk<kind::RenderPassDescriptor> {
+@@ -293,6 +295,10 @@ impl RenderPassDescriptor<FakePlatform> for Fk<kind::RenderPassDescriptor> {
          Ok(())
      }
  
@@ -93,10 +93,10 @@ index 75c902cbac7473c5f2fcd0be2b399a6cf03af180..63e58f97c06ffe51cc0b4cf761c79c70
          let s = set;
          self.with_model_mut(|p: &mut PassModel| {
 diff --git a/crates/reims-vgpu-vulkan/src/core/testkit/impls/resource.rs b/crates/reims-vgpu-vulkan/src/core/testkit/impls/resource.rs
-index 72969c6fc7c12841801767f8d2a4cb115c1cb331..b1d410f2e2a19c09bc8be4a6a290ff8a7eda226a 100644
+index 2d3efc7193d5eb46ad453d5f44430045e23557b7..a62cc9c0bea7fbc6046befc541c984f3e15b4aaa 100644
 --- a/crates/reims-vgpu-vulkan/src/core/testkit/impls/resource.rs
 +++ b/crates/reims-vgpu-vulkan/src/core/testkit/impls/resource.rs
-@@ -1067,6 +1067,14 @@ impl RenderPipeline<FakePlatform> for Fk<kind::RenderPipeline> {
+@@ -1233,6 +1233,14 @@ impl RenderPipeline<FakePlatform> for Fk<kind::RenderPipeline> {
          )
      }
  
@@ -111,7 +111,7 @@ index 72969c6fc7c12841801767f8d2a4cb115c1cb331..b1d410f2e2a19c09bc8be4a6a290ff8a
      fn imageblock_sample_length(&self) -> u64 {
          0
      }
-@@ -1244,6 +1252,20 @@ pub struct PipelineModel {
+@@ -1428,6 +1436,20 @@ pub struct PipelineModel {
      /// A mesh render pipeline's answers, in the order of [`MeshLimits`]'s fields (all 0 for any
      /// other pipeline).
      pub mesh: MeshLimits,
@@ -133,10 +133,10 @@ index 72969c6fc7c12841801767f8d2a4cb115c1cb331..b1d410f2e2a19c09bc8be4a6a290ff8a
  
  /// What a fake mesh render pipeline answers for its stages' limits.
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/descriptor.rs b/crates/reims-vgpu-vulkan/src/rt_platform/descriptor.rs
-index 2fde85b8e906b28450cadca336e60687d737da72..3c769abe9753833493730b128ac98df0436d3189 100644
+index 98cf1b991c704ecb3b1f92f991ab13562792b7ef..e42ccc184b7efbacf85324007f88b8c5d36688db 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/descriptor.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/descriptor.rs
-@@ -417,6 +417,8 @@ struct Pass {
+@@ -374,6 +374,8 @@ struct Pass {
      render_area_hint: Option<[u32; 4]>,
      /// Optional Vulkan hint that a draw in this pass reads a colour attachment in place.
      prefer_own_inputs: bool,
@@ -145,7 +145,7 @@ index 2fde85b8e906b28450cadca336e60687d737da72..3c769abe9753833493730b128ac98df0
  }
  
  impl Default for Pass {
-@@ -447,6 +449,7 @@ impl Default for Pass {
+@@ -405,6 +407,7 @@ impl Default for Pass {
              visibility_result_type: VISIBILITY_RESET,
              render_area_hint: None,
              prefer_own_inputs: false,
@@ -153,7 +153,7 @@ index 2fde85b8e906b28450cadca336e60687d737da72..3c769abe9753833493730b128ac98df0
          }
      }
  }
-@@ -542,6 +545,7 @@ impl PassFields {
+@@ -504,6 +507,7 @@ impl PassFields {
          };
          out.render_area_hint = pass.render_area_hint;
          out.prefer_own_inputs = pass.prefer_own_inputs;
@@ -161,7 +161,7 @@ index 2fde85b8e906b28450cadca336e60687d737da72..3c769abe9753833493730b128ac98df0
          Ok(out)
      }
  
-@@ -809,6 +813,10 @@ impl RenderPassDescriptor<RtPlatform> for RtObj<PassFields> {
+@@ -772,6 +776,10 @@ impl RenderPassDescriptor<RtPlatform> for RtObj<PassFields> {
      fn set_prefer_own_inputs(&self, prefer: bool) {
          self.lock().prefer_own_inputs = prefer;
      }
@@ -173,10 +173,10 @@ index 2fde85b8e906b28450cadca336e60687d737da72..3c769abe9753833493730b128ac98df0
  
  /// `MTLRasterizationRateMapDescriptor`, unbuilt ([`Unbuilt::RateMap`]): no layer exists to set
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/render_pipeline.rs b/crates/reims-vgpu-vulkan/src/rt_platform/render_pipeline.rs
-index 9556ea9b73e8ba7d94139b64cf99764487200d6c..faa8d98b092c58723910c8b736b88b291fd4a8da 100644
+index 8b06008522a9a3c73a76bdf8453f2fab8cdb869f..fcc08f47d639bb75574d80e18dcc268571cfeeda 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/render_pipeline.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/render_pipeline.rs
-@@ -791,6 +791,10 @@ impl RenderPipeline<RtPlatform> for RtObj<RtRenderPipeline> {
+@@ -1025,6 +1025,10 @@ impl RenderPipeline<RtPlatform> for RtObj<RtRenderPipeline> {
          (self.rt()).is_some_and(|state| state.uses_own_inputs())
      }
  
@@ -188,24 +188,18 @@ index 9556ea9b73e8ba7d94139b64cf99764487200d6c..faa8d98b092c58723910c8b736b88b29
      /// class, and the line or point class its `inputPrimitiveTopology` names), which rt's make of
      /// the state (`make`) leaves to `RenderPipelineState::finish_pipeline`, on this thread, as a
 diff --git a/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs b/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
-index a91e95f3ec3dc33e8ec322be1c2fb74391c44041..8c807fe0780db2df3e4b26afb41eb16fb7c1ed3e 100644
+index afb59b7cd7814e7db81f5f2c882324fee070a273..d0967f996a6e66f982ce14fd228edcf190ebb0db 100644
 --- a/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
 +++ b/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
-@@ -124,9 +124,10 @@ use reims_vgpu_graphics::ops::compute::{
+@@ -134,6 +134,7 @@ use reims_vgpu_graphics::ops::compute::{
+     RGFX_OP_COMPUTE_UPDATE_FENCE, RGFX_OP_COMPUTE_WAIT_FOR_FENCE,
  };
  use reims_vgpu_graphics::ops::render::{
-     RGFX_OP_RENDER_DRAW_PRIMITIVES, RGFX_OP_RENDER_EXECUTE_COMMANDS_IN_BUFFER,
--    RGFX_OP_RENDER_EXECUTE_COMMANDS_INDIRECT, RGFX_OP_RENDER_SET_VERTEX_BUFFER,
--    RGFX_OP_RENDER_UPDATE_FENCE, RGFX_OP_RENDER_USE_RESOURCES, RGFX_OP_RENDER_USE_RESOURCES_STAGES,
--    RGFX_OP_RENDER_WAIT_FOR_FENCE, RgfxOpDrawPrimitives, RgfxOpSetVertexBuffer,
-+    RGFX_OP_RENDER_EXECUTE_COMMANDS_INDIRECT, RGFX_OP_RENDER_MEMORY_BARRIER_WITH_SCOPE,
-+    RGFX_OP_RENDER_SET_VERTEX_BUFFER, RGFX_OP_RENDER_UPDATE_FENCE, RGFX_OP_RENDER_USE_RESOURCES,
-+    RGFX_OP_RENDER_USE_RESOURCES_STAGES, RGFX_OP_RENDER_WAIT_FOR_FENCE, RgfxOpDrawPrimitives,
-+    RgfxOpSetVertexBuffer,
- };
- use reims_vgpu_graphics::ops::{
-     RGFX_COMMAND_BUFFER_OPS_OFFSET, RGFX_COMPUTE_PASS_FLAG_DISPATCH_TYPE, RGFX_OP_BODY_OFFSET,
-@@ -4304,6 +4305,26 @@ impl<P: Platform> GraphicsDecoder<P> {
++    RGFX_OP_RENDER_MEMORY_BARRIER_WITH_SCOPE,
+     RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES, RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES_BASE,
+     RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES_INSTANCES, RGFX_OP_RENDER_DRAW_PRIMITIVES,
+     RGFX_OP_RENDER_DRAW_PRIMITIVES_BASE, RGFX_OP_RENDER_DRAW_PRIMITIVES_INSTANCES,
+@@ -4510,6 +4511,26 @@ impl<P: Platform> GraphicsDecoder<P> {
              let Some((tag, body, len)) = next_op(ops) else {
                  return Ok(Err(DecodeError::Malformed));
              };
@@ -232,7 +226,7 @@ index a91e95f3ec3dc33e8ec322be1c2fb74391c44041..8c807fe0780db2df3e4b26afb41eb16f
              match op_group(tag) {
                  RGFX_OP_GROUP_FRAMING => {
                      let event = matches!(tag, RGFX_OP_SIGNAL_EVENT | RGFX_OP_WAIT_EVENT);
-@@ -4318,7 +4339,9 @@ impl<P: Platform> GraphicsDecoder<P> {
+@@ -4524,7 +4545,9 @@ impl<P: Platform> GraphicsDecoder<P> {
                          self.events_walked.set(self.events_walked.get() + 1);
                      }
                      self.framing_op((tag, body, &ops[len..]), cb, encoder, events)?;
@@ -243,7 +237,7 @@ index a91e95f3ec3dc33e8ec322be1c2fb74391c44041..8c807fe0780db2df3e4b26afb41eb16f
                          self.reconcile_laid(cb)?;
                          self.reconcile_shapes(cb)?;
                      }
-@@ -4404,6 +4427,47 @@ impl<P: Platform> GraphicsDecoder<P> {
+@@ -4610,6 +4633,47 @@ impl<P: Platform> GraphicsDecoder<P> {
          Ok(Ok(()))
      }
  
@@ -291,7 +285,7 @@ index a91e95f3ec3dc33e8ec322be1c2fb74391c44041..8c807fe0780db2df3e4b26afb41eb16f
      /// The render ops at the start of `ops`, on `enc`, whose pass `pass` describes, up to the
      /// first op of another group or the stream's end: what is left of `ops`, or a malformed op's
      /// error, each as [`Self::walk`] answers it at that op.
-@@ -4752,8 +4816,27 @@ impl<P: Platform> GraphicsDecoder<P> {
+@@ -5152,8 +5216,27 @@ impl<P: Platform> GraphicsDecoder<P> {
          })?;
          let pass = self.platform.new_render_pass_descriptor();
  
@@ -320,7 +314,7 @@ index a91e95f3ec3dc33e8ec322be1c2fb74391c44041..8c807fe0780db2df3e4b26afb41eb16f
              set.render_target_array_length = Some(desc.render_target_array_length as u64);
          }
          if desc.flags & RGFX_PASS_FLAG_RT_SIZE != 0 {
-@@ -4792,19 +4875,22 @@ impl<P: Platform> GraphicsDecoder<P> {
+@@ -5192,19 +5275,22 @@ impl<P: Platform> GraphicsDecoder<P> {
                      attached.colour(self.video_plane(a.resolve_texture_obj_id), true);
                  }
              }
@@ -348,7 +342,7 @@ index a91e95f3ec3dc33e8ec322be1c2fb74391c44041..8c807fe0780db2df3e4b26afb41eb16f
              };
              pass.set_color_attachment(ON, i as u64, &aset)?;
          }
-@@ -4854,7 +4940,12 @@ impl<P: Platform> GraphicsDecoder<P> {
+@@ -5254,7 +5340,12 @@ impl<P: Platform> GraphicsDecoder<P> {
              facts.visibility_length = Some(buffer.length());
              pass.set_pass(&PassSet {
                  visibility_result_buffer: Some(Some(buffer)),
@@ -362,7 +356,7 @@ index a91e95f3ec3dc33e8ec322be1c2fb74391c44041..8c807fe0780db2df3e4b26afb41eb16f
                  ..PassSet::default()
              });
              off += size_of::<RgfxRenderPassVisibility>();
-@@ -4892,20 +4983,23 @@ impl<P: Platform> GraphicsDecoder<P> {
+@@ -5292,20 +5383,23 @@ impl<P: Platform> GraphicsDecoder<P> {
              self.texture_written(d.texture_obj_id);
              self.texture_written(d.resolve_texture_obj_id);
              attached.depth_or_stencil(self.video_plane(d.resolve_texture_obj_id));
@@ -391,7 +385,7 @@ index a91e95f3ec3dc33e8ec322be1c2fb74391c44041..8c807fe0780db2df3e4b26afb41eb16f
              };
              pass.set_depth_attachment(&dset);
          }
-@@ -4917,20 +5011,23 @@ impl<P: Platform> GraphicsDecoder<P> {
+@@ -5317,20 +5411,23 @@ impl<P: Platform> GraphicsDecoder<P> {
              self.texture_written(s.texture_obj_id);
              self.texture_written(s.resolve_texture_obj_id);
              attached.depth_or_stencil(self.video_plane(s.resolve_texture_obj_id));
@@ -420,7 +414,7 @@ index a91e95f3ec3dc33e8ec322be1c2fb74391c44041..8c807fe0780db2df3e4b26afb41eb16f
              };
              pass.set_stencil_attachment(&sset);
          }
-@@ -5097,6 +5194,74 @@ fn render_pass_hints(
+@@ -5497,6 +5594,74 @@ fn render_pass_hints(
      }
  }
  
@@ -495,7 +489,7 @@ index a91e95f3ec3dc33e8ec322be1c2fb74391c44041..8c807fe0780db2df3e4b26afb41eb16f
  #[cfg(test)]
  fn render_scissor_bounds(ops: &[u8]) -> Option<[u32; 4]> {
      render_pass_hints(ops, |_| false).render_area
-@@ -12591,6 +12756,193 @@ mod tests {
+@@ -13848,6 +14013,193 @@ mod tests {
          );
      }
  
@@ -690,10 +684,10 @@ index a91e95f3ec3dc33e8ec322be1c2fb74391c44041..8c807fe0780db2df3e4b26afb41eb16f
      /// visibility result buffer, is set on the platform's pass; a pass whose flag says so but
      /// carries no whole record faults, and so does one naming no map the host holds.
 diff --git a/crates/reims-vgpu/src/graphics/decode/managed.rs b/crates/reims-vgpu/src/graphics/decode/managed.rs
-index b025c786797a415ff0c35d82285cd3845839aca3..ec86c55970b1b6785a9f128e53180a6b9d18a9c3 100644
+index dc1101cee1300b30e19d34192c06e5b943f229d6..60301429068af497be26fb8ed90348f801e0f311 100644
 --- a/crates/reims-vgpu/src/graphics/decode/managed.rs
 +++ b/crates/reims-vgpu/src/graphics/decode/managed.rs
-@@ -155,7 +155,7 @@ const TEXTURE_TYPE_2D_ARRAY: u32 = 3;
+@@ -175,7 +175,7 @@ const TEXTURE_TYPE_2D_ARRAY: u32 = 3;
  // copy's slices are where every row is a multiple of 128 ([`in_place_shape`]).
  const _: () = assert!(reims_vgpu_graphics::wire::RGFX_MANAGED_ROW_ALIGN.is_multiple_of(128));
  /// `MTLTextureType3D`.
@@ -703,10 +697,10 @@ index b025c786797a415ff0c35d82285cd3845839aca3..ec86c55970b1b6785a9f128e53180a6b
  /// The storage mode `options` (`MTLResourceOptions`) name.
  pub(super) fn storage_mode(options: u64) -> u64 {
 diff --git a/crates/reims-vgpu/src/graphics/decode/mod.rs b/crates/reims-vgpu/src/graphics/decode/mod.rs
-index 9f48a023739739b02c6b7332681200c6a7da6567..449dac2b4c59172d85884c315a16b5e6cfaf508b 100644
+index 56931d9b2909f23fc9071c094258f81324b95c5f..9726231718413dde2246882a7165589c2629f9b9 100644
 --- a/crates/reims-vgpu/src/graphics/decode/mod.rs
 +++ b/crates/reims-vgpu/src/graphics/decode/mod.rs
-@@ -1753,6 +1753,9 @@ pub struct GraphicsDecoder<P: Platform> {
+@@ -1904,6 +1904,9 @@ pub struct GraphicsDecoder<P: Platform> {
      /// The encoder being walked is a blit encoder, which writes only the destinations its ops
      /// name ([`Self::texture_written`]), whatever its textures' usage.
      laid_blit: Cell<bool>,
@@ -716,7 +710,7 @@ index 9f48a023739739b02c6b7332681200c6a7da6567..449dac2b4c59172d85884c315a16b5e6
      /// The names of the work of the command buffer the message walks, from its begin, which a
      /// lost device gives where it loses it in flight ([`WorkNames`]); none on a twin, whose
      /// walk's chunks the message's walk notes in their order.
-@@ -2058,6 +2061,7 @@ impl<P: Platform> GraphicsDecoder<P> {
+@@ -2214,6 +2217,7 @@ impl<P: Platform> GraphicsDecoder<P> {
              slot_shapes: RefCell::new(Vec::new()),
              slot_pipeline: Cell::new(0),
              laid_blit: Cell::new(false),
@@ -725,12 +719,12 @@ index 9f48a023739739b02c6b7332681200c6a7da6567..449dac2b4c59172d85884c315a16b5e6
              firsts: Cell::new((0, 0)),
              untaken: RefCell::new(None),
 diff --git a/docs/accuracy-ledger.md b/docs/accuracy-ledger.md
-index 23e7357e28a274a38c0f441f48eccd7180355e98..87ac5f159a7b80178951ede394e0576ed11d0ec7 100644
+index 0fd534b4f6f65ec6b57dd9c5c31a220e472ab9d9..a46eb95fea845cadcd3154e9758f5ea5466ed65b 100644
 --- a/docs/accuracy-ledger.md
 +++ b/docs/accuracy-ledger.md
-@@ -153,7 +153,10 @@ as an M3 Max read it (measured: metal2vulkan's probe `dynamic_stride_plain_binds
- documents no answer. An indexed step is fetched
- at any step rate as an M3 Max reads it (measured: metal2vulkan's case `stage-in-region-clamps`).
+@@ -169,7 +169,10 @@ vertex can land in the last bit off Metal's place (rt's `VIEWPORT_NOTE`); under
+ vertex function that writes `[[viewport_array_index]]` while the viewports need different maps, it
+ is a gap (`Draw-Viewport`).
  An amplified draw is a draw for each amplification, at its view mapping's viewport and layer
 -(measured: metal2vulkan's `tests::amplification`, on an M6). An amplified mesh, patch or
 +(measured: metal2vulkan's `tests::amplification`, on an M6). A layered pass whose draws read their

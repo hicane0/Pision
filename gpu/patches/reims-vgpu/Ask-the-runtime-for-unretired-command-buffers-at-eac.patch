@@ -21,10 +21,10 @@ Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
  3 files changed, 78 insertions(+)
 
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/command.rs b/crates/reims-vgpu-vulkan/src/rt_platform/command.rs
-index 41665d9220d6257c5b006994fdc84578d26a9d59..88a080a38bcadac4737ee7e217b1bdfa7e0070ba 100644
+index 968d7f5b69758d11a312e49b0300c0b1eb919651..47e78c900c33895debcf5dcdcc82bd9ab818dd60 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/command.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/command.rs
-@@ -2494,6 +2494,62 @@ mod tests {
+@@ -2621,6 +2621,62 @@ mod tests {
          );
      }
  
@@ -88,10 +88,10 @@ index 41665d9220d6257c5b006994fdc84578d26a9d59..88a080a38bcadac4737ee7e217b1bdfa
      /// list of those in flight, by the guest's id and its context, with its encoders' kinds in
      /// order and the buffers they bind by guest id; once it completes, it is off the list.
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
-index 244a61ca75473210ba03ab8f9dec5df04d1db9a1..317e2eee4681c81c6579e815cfe2571969c75479 100644
+index 6d797d61aaba7f39c30b8cca30235176146a6b6c..b501b328728f6efacf37ea95f6a468bf90d468bb 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
-@@ -1570,6 +1570,19 @@ pub fn display_handoff(hold_ms: u32, drain_ms: u32) -> bool {
+@@ -1657,6 +1657,19 @@ pub fn display_handoff(hold_ms: u32, drain_ms: u32) -> bool {
      })
  }
  
@@ -112,7 +112,7 @@ index 244a61ca75473210ba03ab8f9dec5df04d1db9a1..317e2eee4681c81c6579e815cfe25719
  /// order logged: at most rt's 256 of each device.
  static OVER_COPY_KINDS_LOGGED: crate::core::sync::Mutex<Vec<rt::OverCopyKind>> =
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/gauge_log.rs b/crates/reims-vgpu-vulkan/src/rt_platform/gauge_log.rs
-index 8e6c9d625bd7c6d8ded60cddbe26142c4ae9bdc4..068775b898030ca3b07ec26410dca969880599a8 100644
+index 058ff578635664b521dedb521ca325bd54cea801..b6ab9bb41e2ca369be8716209d9be1dfb197a982 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/gauge_log.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/gauge_log.rs
 @@ -86,6 +86,11 @@ use std::time::Duration;

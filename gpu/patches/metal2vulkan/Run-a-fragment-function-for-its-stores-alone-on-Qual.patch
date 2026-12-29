@@ -23,7 +23,10 @@ metal2vulkan-devtools (three of its ten draws lose their stores, all three by
 address), and the new test, which passes there with this change. lavapipe runs
 the function in every form, and the new test runs both forms on it.
 
-RUNTIME_VERSION 2650 -> 2651.
+RUNTIME_VERSION 2725 -> 2726.
+
+Restore the zero-output translator variant removed by steelbrain/metal2vulkan
+40c489d04b62b7fb13a6b043d9ea647eac8bb9ba, keyed in persisted records.
 
 Upstream-Status: Pending
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
@@ -33,22 +36,36 @@ Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
  .../repros/dropped_stores/main.c              | 304 ++++++++++++++++++
  .../repros/dropped_stores/store.frag          |  22 ++
  crates/metal2vulkan-runtime/README.md         |  20 +-
- crates/metal2vulkan-runtime/src/device.rs     |  22 +-
+ crates/metal2vulkan-runtime/src/device.rs     |  24 +-
  .../metal2vulkan-runtime/src/driver_bugs.rs   |  16 +
  crates/metal2vulkan-runtime/src/floor.rs      |   6 +
  crates/metal2vulkan-runtime/src/kernel_map.rs |   4 +
- crates/metal2vulkan-runtime/src/render.rs     | 125 +++++--
+ crates/metal2vulkan-runtime/src/render.rs     | 118 +++++--
  .../src/tests/driver_bugs.rs                  |  14 +
  .../metal2vulkan-runtime/src/tests/labels.rs  |   2 +
  crates/metal2vulkan-runtime/src/tests/mod.rs  |   1 +
  .../src/tests/stores_alone.rs                 | 197 ++++++++++++
- crates/metal2vulkan/src/cache/mod.rs          |   2 +-
- crates/metal2vulkan/tests/api_signatures.tsv  |   1 +
- 15 files changed, 714 insertions(+), 28 deletions(-)
+ crates/metal2vulkan/src/cache/codec.rs        |   1 +
+ crates/metal2vulkan/src/cache/mod.rs          |   6 +-
+ crates/metal2vulkan/src/error/mod.rs          |   9 +
+ crates/metal2vulkan/src/lower/stage_io/mod.rs |   6 +
+ .../metal2vulkan/src/lower/stage_io/plan.rs   | 116 ++++++-
+ .../metal2vulkan/src/pipeline/compile/api.rs  |  52 ++-
+ .../metal2vulkan/src/pipeline/compile/key.rs  |   4 +
+ .../src/pipeline/compile/tests.rs             |   1 +
+ crates/metal2vulkan/src/pipeline/facts.rs     |   2 +
+ crates/metal2vulkan/src/pipeline/graphics.rs  |   4 +-
+ .../metal2vulkan/src/pipeline/lower_inputs.rs |   2 +
+ .../src/tests/engine_stage_io_causes.rs       |  38 ++-
+ .../src/tests/engine_zeroed_colors.rs         |  85 +++++
+ crates/metal2vulkan/src/tests/mod.rs          |   1 +
+ crates/metal2vulkan/tests/api_signatures.tsv  |   6 +
+ 28 files changed, 1032 insertions(+), 35 deletions(-)
  create mode 100644 crates/metal2vulkan-devtools/repros/dropped_stores/full.vert
  create mode 100644 crates/metal2vulkan-devtools/repros/dropped_stores/main.c
  create mode 100644 crates/metal2vulkan-devtools/repros/dropped_stores/store.frag
  create mode 100644 crates/metal2vulkan-runtime/src/tests/stores_alone.rs
+ create mode 100644 crates/metal2vulkan/src/tests/engine_zeroed_colors.rs
 
 diff --git a/crates/metal2vulkan-devtools/repros/dropped_stores/full.vert b/crates/metal2vulkan-devtools/repros/dropped_stores/full.vert
 new file mode 100644
@@ -401,10 +418,10 @@ index 0000000000000000000000000000000000000000..4b6a32920938e4705c2e94879775d251
 +#endif
 +}
 diff --git a/crates/metal2vulkan-runtime/README.md b/crates/metal2vulkan-runtime/README.md
-index 4d6528071320a9459a58634f9d978d5287320c76..fe36da3a80cfe9b01db610925cc532c8e6451acf 100644
+index b12bd61f64175d0db9a47bd67b411a6991e16717..2068b85427f721ca81958df48dbd933e4cfe2ad2 100644
 --- a/crates/metal2vulkan-runtime/README.md
 +++ b/crates/metal2vulkan-runtime/README.md
-@@ -8776,7 +8776,7 @@ Presenting runs on the runtime's own device; nothing is exported or imported.
+@@ -10166,7 +10166,7 @@ Presenting runs on the runtime's own device; nothing is exported or imported.
  | `VK_KHR_maintenance8` | device, where listed | a sample at a texel offset the shader computes, with the offset as the sample's own `Offset` operand, through the optional feature `maintenance8` below |
  | `VK_EXT_extended_dynamic_state` | device, where listed | no state and no form of the runtime's: every render pipeline's dynamic state is Vulkan 1.3's. Enabled, with the extended-dynamic-state feature below, for a driver that keys work of its own on it (Extended dynamic state, below) |
  | `VK_EXT_sample_locations` | device, where listed | a render pass's sample positions (`RenderPassDescriptor::sample_positions`), as the dynamic sample locations of pipelines made for them, where its properties hold what `Device::programmable_sample_positions_supported` asks; it has no feature |
@@ -413,9 +430,9 @@ index 4d6528071320a9459a58634f9d978d5287320c76..fe36da3a80cfe9b01db610925cc532c8
  | `VK_EXT_custom_border_color` | device, where reported from the image | Vulkan requires it of a device that enables the border swizzle below; none of its features is enabled |
  | `VK_EXT_border_color_swizzle` | device, where reported from the image | an opaque-black border sampled through a view whose component mapping is not the identity, defined and read through that mapping (Border swizzle, below) |
  | `VK_EXT_device_generated_commands` | device, with indirect command buffers | an indirect command buffer's execution, through `deviceGeneratedCommands`, enabled where the device reports it with the limits an execution needs (Indirect command buffers, above) |
-@@ -9617,6 +9617,24 @@ where the device reports it:
- |---|---|---|
- | `colorWriteEnable` | `VkPhysicalDeviceColorWriteEnableFeaturesEXT` | the colour writes of a content that states of a full and of an empty write mask share, set at each draw where they change |
+@@ -11043,6 +11043,24 @@ enables neither for them, and an indirect command buffer is refused
+ | `multiDrawIndirect` | `VkPhysicalDeviceFeatures` | an execution's commands as the draws of one `vkCmdDrawIndirect` over their records |
+ | `drawIndirectCount` | `VkPhysicalDeviceVulkan12Features` | the same over a range a buffer holds, each part's count the count kernel's (`vkCmdDrawIndirectCount`) |
  
 +### Fragment stores alone
 +
@@ -439,10 +456,10 @@ index 4d6528071320a9459a58634f9d978d5287320c76..fe36da3a80cfe9b01db610925cc532c8
  
  Where the device lists `VK_EXT_mesh_shader` and reports all three features below, device creation
 diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
-index 8954e50ef0890bcca913ccb3b0d77d89ba2609bd..f8662b604bb52cbd6e9133aca580ddac86161245 100644
+index 4fdedf35a5deabb6f0e7c48e0f17d74f8a4e11cc..3b048981f13f65fe11b80286141eb8139ef7e815 100644
 --- a/crates/metal2vulkan-runtime/src/device.rs
 +++ b/crates/metal2vulkan-runtime/src/device.rs
-@@ -379,6 +379,10 @@ pub(crate) struct Core {
+@@ -401,6 +401,10 @@ pub(crate) struct Core {
      /// `A2R10G10B10_UNORM_PACK32` with views of another format is made without its format list
      /// (`crate::texture`).
      pub(crate) unlists_bgr10: bool,
@@ -453,10 +470,10 @@ index 8954e50ef0890bcca913ccb3b0d77d89ba2609bd..f8662b604bb52cbd6e9133aca580ddac
      /// `DriverBug::DeclaredSharedHeapCoherence` applies to this device's driver: keep full cache
      /// maintenance for runtime-allocated Shared heaps declared via `use_heap`.
      pub(crate) keep_declared_shared_heap_coherence: bool,
-@@ -836,6 +840,10 @@ pub struct DeviceOptions {
-     /// For the device tests: caps set 1's optional fetch tail (e.g. `Some(0)` or `Some(1)`).
+@@ -950,6 +954,10 @@ pub struct DeviceOptions {
+     /// buffer's records (`floor::IndirectCommandForm::Draws`), so that an execution takes several.
      #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
-     pub(crate) fetch_elements_cap: Option<u32>,
+     pub(crate) record_draws_cap: Option<u32>,
 +    /// For the device tests: the view of a device whose driver has `DriverBug::DroppedStores`, so
 +    /// that every device runs the form that works around it. The Vulkan device is the same.
 +    #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
@@ -464,13 +481,15 @@ index 8954e50ef0890bcca913ccb3b0d77d89ba2609bd..f8662b604bb52cbd6e9133aca580ddac
  }
  
  /// Takes a lock. A panic while another thread held it leaves what it guards usable (a queue, the
-@@ -885,7 +893,16 @@ impl Device {
-         let capabilities = physical.check().map_err(Error::BelowFloor)?;
-         // The view of a device that lists none of `options.without` (`DeviceOptions::without`).
+@@ -1010,9 +1018,16 @@ impl Device {
+         // The view of a device that lists none of `options.without` (`DeviceOptions::without`) and
+         // reports its features as `options.reported` leaves them (`DeviceOptions::reported`).
          #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
--        let capabilities = (physical.check_without(options.without)).map_err(Error::BelowFloor)?;
+-        let capabilities = physical
+-            .check_without(options.without, options.reported)
+-            .map_err(Error::BelowFloor)?;
 +        let mut capabilities =
-+            (physical.check_without(options.without)).map_err(Error::BelowFloor)?;
++            (physical.check_without(options.without, options.reported)).map_err(Error::BelowFloor)?;
 +        #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
 +        if options.drops_lone_stores
 +            && !(capabilities.driver_bugs).contains(&floor::DriverBug::DroppedStores)
@@ -482,7 +501,7 @@ index 8954e50ef0890bcca913ccb3b0d77d89ba2609bd..f8662b604bb52cbd6e9133aca580ddac
          #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
          let capabilities = match options.memory {
              Some(view) => {
-@@ -1423,6 +1440,9 @@ impl Device {
+@@ -1608,6 +1623,9 @@ impl Device {
              unlists_bgr10: capabilities
                  .driver_bugs
                  .contains(&floor::DriverBug::ListedViewChannels),
@@ -493,10 +512,10 @@ index 8954e50ef0890bcca913ccb3b0d77d89ba2609bd..f8662b604bb52cbd6e9133aca580ddac
                  .driver_bugs
                  .contains(&floor::DriverBug::DeclaredSharedHeapCoherence),
 diff --git a/crates/metal2vulkan-runtime/src/driver_bugs.rs b/crates/metal2vulkan-runtime/src/driver_bugs.rs
-index 11d9fdec665deb2dc01f0b2ba8a29b1ceb2a2159..c3d7762b8d5f1c0440245a5c7fc41e6a1f1c66a2 100644
+index 1881f8054149b33d290cec3d286eebd013040454..740d236511f451ebebe8df71aa98df3bf497dfdc 100644
 --- a/crates/metal2vulkan-runtime/src/driver_bugs.rs
 +++ b/crates/metal2vulkan-runtime/src/driver_bugs.rs
-@@ -211,6 +211,22 @@ const ROWS: &[Row] = rows! {
+@@ -380,6 +380,22 @@ const ROWS: &[Row] = rows! {
          versions: 0x8035_7000..,
          repro: "crates/metal2vulkan-devtools/repros/listed_view_channels/main.c",
      },
@@ -520,10 +539,10 @@ index 11d9fdec665deb2dc01f0b2ba8a29b1ceb2a2159..c3d7762b8d5f1c0440245a5c7fc41e6a
  
  /// The bugs of the rows that apply to a driver of ID `driver` at version `version` and
 diff --git a/crates/metal2vulkan-runtime/src/floor.rs b/crates/metal2vulkan-runtime/src/floor.rs
-index 828ed6ccd42a334a0ac4796b3a4a42381eca8e8c..0b31ca9e9f4692bcbad28391405538e7690e7b09 100644
+index 37fa28a22543ca4e9537d893a747716ad7725cd2..7b92972a7231e2ed34ebab4dc514817690f73b1e 100644
 --- a/crates/metal2vulkan-runtime/src/floor.rs
 +++ b/crates/metal2vulkan-runtime/src/floor.rs
-@@ -1386,6 +1386,12 @@ pub enum DriverBug {
+@@ -1493,6 +1493,12 @@ pub enum DriverBug {
      /// `BGR10_XR`, stores blue where red belongs. The image is made mutable without the list, and
      /// each view then sees the format's bits.
      ListedViewChannels,
@@ -537,10 +556,10 @@ index 828ed6ccd42a334a0ac4796b3a4a42381eca8e8c..0b31ca9e9f4692bcbad28391405538e7
      /// maintenance during rapid compositing/scrolling; direct host-pointer imports keep
      /// declaration tracking unchanged.
 diff --git a/crates/metal2vulkan-runtime/src/kernel_map.rs b/crates/metal2vulkan-runtime/src/kernel_map.rs
-index 7b849eee12fc43c295404ab3b09830014832cc92..0f69b02fdb46cd856423e455ea9d5461f4664d2d 100644
+index 51eb24211192b34bb2521817bcd7835d5ddcbca8..67fc0e606134a0c4936a271541e70e79e9a91edb 100644
 --- a/crates/metal2vulkan-runtime/src/kernel_map.rs
 +++ b/crates/metal2vulkan-runtime/src/kernel_map.rs
-@@ -64,6 +64,9 @@ pub(crate) struct KernelKey {
+@@ -70,6 +70,9 @@ pub(crate) struct KernelKey {
      /// content. A consumer's kernel lowered under the descriptor's inputs and the runtime's
      /// lowering of the same function so have two keys.
      pub(crate) constant_views: bool,
@@ -550,7 +569,7 @@ index 7b849eee12fc43c295404ab3b09830014832cc92..0f69b02fdb46cd856423e455ea9d5461
  }
  
  impl KernelKey {
-@@ -80,6 +83,7 @@ impl KernelKey {
+@@ -88,6 +91,7 @@ impl KernelKey {
              amplified: None,
              constant_views: core.constant_views
                  && matches!(descriptor.kernel, crate::StageSource::Function(_)),
@@ -559,10 +578,10 @@ index 7b849eee12fc43c295404ab3b09830014832cc92..0f69b02fdb46cd856423e455ea9d5461
      }
  }
 diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
-index a0e8adf310224642d266cab66c77bf6f312db747..7c4ef3d409d5c444fcf226fc8028c432d37e64f6 100644
+index 40f3fc5fee261c40049dcea944183648556a9405..25e69ff567a6879272350335f912ad1d61c18722 100644
 --- a/crates/metal2vulkan-runtime/src/render.rs
 +++ b/crates/metal2vulkan-runtime/src/render.rs
-@@ -156,10 +156,16 @@ impl RenderPipelineState {
+@@ -158,10 +158,16 @@ impl RenderPipelineState {
          let Some(descriptor) = &self.inner.descriptor else {
              return "?";
          };
@@ -583,16 +602,16 @@ index a0e8adf310224642d266cab66c77bf6f312db747..7c4ef3d409d5c444fcf226fc8028c432
      }
  }
  
-@@ -247,7 +253,7 @@ pub(crate) struct RenderInner {
- #[derive(PartialEq)]
+@@ -257,7 +263,7 @@ struct Asked {
  enum Taken {
      Pass(u8, u8),
+     Unrasterized(crate::render_pass::Form),
 -    Draws(MadeFor),
 +    Draws((u8, u64, Aliases, Chroma, Option<Amplified>)),
  }
  
  /// The vertex function's index in a draw's tables, and the fragment function's.
-@@ -570,6 +576,9 @@ pub(crate) struct RenderCompiled {
+@@ -768,6 +774,9 @@ pub(crate) struct RenderCompiled {
      stages: Vec<Module>,
      /// The fixed-function state every `VkPipeline` of the content takes.
      fixed: Fixed,
@@ -602,7 +621,7 @@ index a0e8adf310224642d266cab66c77bf6f312db747..7c4ef3d409d5c444fcf226fc8028c432
      /// The content's `VkPipeline`s of [`stages`](Self::stages).
      cells: Cells,
      /// The graphics pipeline libraries every `VkPipeline` of the content links, its words twin's
-@@ -659,8 +668,10 @@ pub(crate) struct RenderCompiled {
+@@ -860,8 +869,10 @@ pub(crate) struct RenderCompiled {
  /// colour `i`), the buffer slots it holds to what their accesses need (bit `i` the vertex
  /// function's slot `i`, bit `32 + i` the fragment function's), the texture slots it declares as
  /// their bound textures' storage aliases, and the 4:2:2 textures and those held in two planes it
@@ -615,25 +634,73 @@ index a0e8adf310224642d266cab66c77bf6f312db747..7c4ef3d409d5c444fcf226fc8028c432
  
  /// Metal's `maxTotalThreadgroupsPerMeshGrid` of a mesh descriptor that states 0, as an M3 Max
  /// answers it (macOS 27.0.1, the conformance probe `mesh_pipeline_limits.m`, `plain`).
-@@ -1616,12 +1627,30 @@ impl crate::Device {
-         // driver drop the function; so does one whose written form the translator refuses.
-         let shared = (core.color_writes.as_ref())
-             .and_then(|_| unwritten(descriptor))
--            .and_then(|written| self.render_content(&written, made_for).ok())
-+            .and_then(|written| self.render_content(&written, made_for, None).ok())
-             .filter(|compiled| compiled.sets_color_writes());
--        let (compiled, unwritten) = match shared {
-+        let (mut compiled, mut unwritten) = match shared {
-             Some(compiled) => (compiled, true),
--            None => (self.render_content(descriptor, made_for)?, false),
-+            None => (self.render_content(descriptor, made_for, None)?, false),
-         };
+@@ -1841,7 +1852,7 @@ fn render_pipeline_state(
+     if asked.encode {
+         core.counters.count(Metric::ContentLookupsAtEncode);
+     }
+-    let content = |descriptor: &RenderPipelineDescriptor| -> Result<Arc<RenderCompiled>, Error> {
++    let content = |descriptor: &RenderPipelineDescriptor, zeroed: Option<u8>| -> Result<Arc<RenderCompiled>, Error> {
+     let key = KernelKey {
+         pipeline: core.translator.queried_render_descriptor_key(descriptor),
+         required: None,
+@@ -1850,6 +1861,7 @@ fn render_pipeline_state(
+         arrays,
+         chroma,
+         amplified,
++        zeroed,
+         rows: false,
+         constant_views: false,
+     };
+@@ -1886,6 +1898,12 @@ fn render_pipeline_state(
+                 // extended-range flag); a content for 2D arrays, draw bindings, chroma/two-plane
+                 // decoding, or indirect records hashes those inputs with a separate domain tag so
+                 // it never collides with an own record and still skips encode-time specialization.
++                let zeroed_digest: Hash256;
++                let base = if let Some(at) = zeroed {
++                    use sha2::{Digest, Sha256};
++                    zeroed_digest = Sha256::new().chain_update(b"zeroed-color").chain_update(base).chain_update([at]).finalize().into();
++                    &zeroed_digest
++                } else { base };
+                 let amplified_digest: Hash256;
+                 let base = if let Some(form) = amplified {
+                     use sha2::{Digest, Sha256};
+@@ -1899,7 +1917,7 @@ fn render_pipeline_state(
+                 } else { base };
+                 let indirect_records = reads_records(core, descriptor);
+                 let own = (arrays, words, aliases.any(), chroma.any()) == (0, 0, false, false)
+-                    && !indirect_records && amplified.is_none();
++                    && !indirect_records && amplified.is_none() && zeroed.is_none();
+                 let variant_digest: Hash256;
+                 let content = if own {
+                     (base, chroma.kinds.maps())
+@@ -1915,7 +1933,7 @@ fn render_pipeline_state(
+                     (&variant_digest, false)
+                 };
+                 let record = recorded(core, descriptor, content);
+-                let made_for: MadeFor = (arrays, words, aliases.clone(), chroma, amplified);
++                let made_for: MadeFor = (arrays, words, aliases.clone(), chroma, amplified, zeroed);
+                 // The lowerings a record names, or those made now, kept in its record, its no
+                 // inputs form's fragment lowering with them where it needs one ([`Bare`]) and
+                 // reuses the lowered vertex module (`bare_vertex_untouched`).
+@@ -1976,12 +1994,31 @@ fn render_pipeline_state(
+     // Disable writes dynamically only if a static mask cannot eliminate the fragment stage.
+     let shared = core.color_writes.as_ref()
+         .and_then(|_| unwritten(descriptor))
+-        .and_then(|written| content(&written).ok())
++        .and_then(|written| content(&written, None).ok())
+         .filter(|compiled| compiled.sets_color_writes());
+-    let (compiled, unwritten) = match shared {
++    let (mut compiled, mut unwritten) = match shared {
+         Some(compiled) => (compiled, true),
+-        None => (content(descriptor)?, false),
++        None => (content(descriptor, None)?, false),
+     };
 +        // A driver that drops a function whose stores are all it does runs it for a colour it
 +        // writes: the first of the state's that takes one.
 +        if core.drops_lone_stores && compiled.stores_alone {
 +            let mut refused = Vec::new();
 +            let kept = (stores_kept_by(core, descriptor).into_iter()).find_map(|color| {
-+                (self.render_content(descriptor, made_for, Some(color)))
++                (content(descriptor, Some(color)))
 +                    .map_err(|error| refused.push(error.to_string()))
 +                    .ok()
 +            });
@@ -646,57 +713,11 @@ index a0e8adf310224642d266cab66c77bf6f312db747..7c4ef3d409d5c444fcf226fc8028c432
 +                ),
 +            }
 +        }
-         let numbered = number_samplers(
-             core,
-             compiled.numbered.clone(),
-@@ -1644,7 +1673,8 @@ impl crate::Device {
-     }
- 
-     /// The content of `descriptor` for what [`render_pipeline_state`](Self::render_pipeline_state)
--    /// states beside it: the device's map's, else made here and kept there.
-+    /// states beside it, and with `zeroed`, the content whose fragment function writes zero to
-+    /// that colour ([`stores_kept_by`]): the device's map's, else made here and kept there.
-     fn render_content(
-         &self,
-         descriptor: &RenderPipelineDescriptor,
-@@ -1656,6 +1686,7 @@ impl crate::Device {
-             Option<Amplified>,
-             bool,
-         ),
-+        zeroed: Option<u8>,
-     ) -> Result<Arc<RenderCompiled>, Error> {
-         let core = self.core();
-         let key = KernelKey {
-@@ -1668,6 +1699,7 @@ impl crate::Device {
-             rows: false,
-             amplified,
-             constant_views: false,
-+            zeroed,
-         };
-         let compiled = match core.kernels.find_render(&key) {
-             Some(compiled) => compiled,
-@@ -1699,14 +1731,17 @@ impl crate::Device {
-                         digest
-                     };
-                     // A content for a pass's 2D arrays or for its draws' bindings has no record of
--                    // its own.
-+                    // its own, nor has one that writes zero to a colour, which is lowered beside
-+                    // the descriptor's own.
-                     let own = (arrays, words, aliases.any(), chroma.any()) == (0, 0, false, false)
--                        && amplified.is_none();
-+                        && amplified.is_none()
-+                        && zeroed.is_none();
-                     let record = match own {
-                         true => recorded(core, descriptor, content),
-                         false => None,
-                     };
--                    let made_for: MadeFor = (arrays, words, aliases.clone(), chroma, amplified);
-+                    let made_for: MadeFor =
-+                        (arrays, words, aliases.clone(), chroma, amplified, zeroed);
-                     // The lowerings a record names, or those made now, which a content of its own
-                     // keeps in its record, its no inputs form's fragment lowering with them where
-                     // it needs one ([`Bare`]).
-@@ -1808,6 +1843,25 @@ fn writes_plainly(descriptor: &RenderPipelineDescriptor) -> bool {
++
+     let numbered = number_samplers(
+         core,
+         compiled.numbered.clone(),
+@@ -2052,6 +2089,25 @@ fn writes_plainly(descriptor: &RenderPipelineDescriptor) -> bool {
          )
  }
  
@@ -722,10 +743,10 @@ index a0e8adf310224642d266cab66c77bf6f312db747..7c4ef3d409d5c444fcf226fc8028c432
  /// Whether the fragment stage of `stages` decides more than its colours: it ends invocations
  /// (`OpKill`, `OpTerminateInvocation`, `OpDemoteToHelperInvocation`), or stores a coverage, a
  /// depth or a stencil reference. A driver keeps what those take of the function under an empty
-@@ -1963,6 +2017,10 @@ fn draws(
-             // A depth range twin's vertex function, which folds the range its push field holds
-             // (`FieldValue::DepthRangeFold`) into its position (`Fixed::fold`).
-             RuntimeFact::DepthRangeFold => {}
+@@ -2213,6 +2269,10 @@ fn draws(
+             // sets its own: refused at the draw while such a command lives
+             // (`Draws::copies_commands`).
+             RuntimeFact::CommandCopies => {}
 +            // A fragment function that writes zero to a colour, which its pipeline has attached:
 +            // the draw supplies nothing, and turns the colour writes off where the zero only
 +            // keeps the function ([`stores_kept_by`]).
@@ -733,7 +754,7 @@ index a0e8adf310224642d266cab66c77bf6f312db747..7c4ef3d409d5c444fcf226fc8028c432
              // An object or mesh function's threadgroups at the state's maximum: its workgroup of
              // that many threads in one row, a multiple of its subgroup size, within the stage's
              // device limits, which the state's creation specializes ([`MeshThreads`]), and each
-@@ -2670,13 +2728,14 @@ fn lower_stages(
+@@ -3023,13 +3083,14 @@ fn reads_records(core: &Core, descriptor: &RenderPipelineDescriptor) -> bool {
  /// object of the own inputs form (`VariantKey::input_attachments`, `crate::render_pass`), and
  /// else not, for the no inputs form ([`Bare`]); on a device with coherent tile-image reads
  /// (`Core::tile_reads`), the content's fragment function reading the colours it
@@ -749,11 +770,11 @@ index a0e8adf310224642d266cab66c77bf6f312db747..7c4ef3d409d5c444fcf226fc8028c432
      descriptor: &RenderPipelineDescriptor,
 -    (arrays, words, aliases, chroma, amplified): &MadeFor,
 +    (arrays, words, aliases, chroma, amplified, zeroed): &MadeFor,
-     (fold, inputs): (bool, bool),
+     (fold, inputs): (Fold, bool),
      budget: &Budget,
  ) -> Result<(RenderPipelineDescriptor, Lowerings), Error> {
-@@ -2689,8 +2748,19 @@ fn lowered_content(
-         amplified.map(|a| metal2vulkan::pipeline::AmplificationDraws::new(a.layered, false));
+@@ -3042,8 +3103,19 @@ fn lowered_content(
+     variant.indirect_records = reads_records(core, descriptor);
      variant.input_attachments = inputs && core.use_inputs(descriptor.raster_sample_count);
      variant.tile_image_attachments = core.tile_reads(descriptor.raster_sample_count);
 +    // The translator zeroes a colour its pipeline lacks, and links the function with it attached.
@@ -767,32 +788,29 @@ index a0e8adf310224642d266cab66c77bf6f312db747..7c4ef3d409d5c444fcf226fc8028c432
 +        }
 +    }
 +    let descriptor = &*own;
-     let mut keys = translating(core, TranslatorCall::Render, || {
--        (core.translator).render_variant_key(descriptor, &variant, budget, entries)
-+        (core.translator).render_variant_key(&lacking, &variant, budget, entries)
+     let mut stages = translating(core, TranslatorCall::Render, || {
+-        (core.translator).render_stage_inputs(descriptor, &variant, budget, entries)
++        (core.translator).render_stage_inputs(&lacking, &variant, budget, entries)
      })
      .map_err(Error::translation)?;
      let (arrays, words, chroma) = (*arrays, *words, *chroma);
-@@ -3026,7 +3096,7 @@ impl RenderCompiled {
+@@ -3382,7 +3454,7 @@ impl RenderCompiled {
              class: PrimitiveTopologyClass::Unspecified,
              indirect: d.support_indirect_command_buffers,
              writes_plainly: false,
--            made_for: (0, 0, Aliases::default(), Chroma::default(), None),
-+            made_for: (0, 0, Aliases::default(), Chroma::default(), None, None),
+-            made_for: (0, 0, Aliases::default(), Chroma::EXTENDED, None),
++            made_for: (0, 0, Aliases::default(), Chroma::EXTENDED, None, None),
              // A mesh state lowers no function apart from its compile, so a fragment function of
              // its AIR is taken to read it.
              reads_position_depth: match &d.fragment {
-@@ -3164,11 +3234,15 @@ impl RenderCompiled {
-         };
-         let fixed = Fixed {
-             planes: metal2vulkan::metal::format::second_plane_attachments(&content.colors).len(),
+@@ -3520,11 +3592,14 @@ impl RenderCompiled {
+             planes: planes.len(),
+             imageless: imageless_colors(&content.colors),
+             written: written_colors(pipeline, &planes),
 -            color_writes: core.color_writes.is_some()
--                && content.writes_plainly
--                && decides_coverage(&pipeline.stages),
-+            color_writes: content.made_for.5.is_some()
-+                || core.color_writes.is_some()
-+                    && content.writes_plainly
-+                    && decides_coverage(&pipeline.stages),
++            color_writes: content.made_for.5.is_some() || core.color_writes.is_some()
+                 && content.writes_plainly
+                 && decides_coverage(&pipeline.stages),
              ..Fixed::of(pipeline)
          };
 +        let stores_alone = pipeline.graphics.fragment_writes_memory
@@ -801,7 +819,7 @@ index a0e8adf310224642d266cab66c77bf6f312db747..7c4ef3d409d5c444fcf226fc8028c432
          let made = (|| {
              if !core.use_inputs(samples) {
                  return Ok((None, None));
-@@ -3218,6 +3292,7 @@ impl RenderCompiled {
+@@ -3576,6 +3651,7 @@ impl RenderCompiled {
              pass,
              stages,
              fixed,
@@ -809,19 +827,17 @@ index a0e8adf310224642d266cab66c77bf6f312db747..7c4ef3d409d5c444fcf226fc8028c432
              cells: Cells::default(),
              parts: Parts::default(),
              named,
-@@ -4354,8 +4429,8 @@ impl RenderPipelineState {
+@@ -4864,7 +4940,7 @@ impl RenderPipelineState {
+             return Err(refused());
          }
          let compiled = &self.inner.compiled;
-         // The twin is of the content's own descriptor, which writes the colours the state's draws
--        // turn off.
--        let written = (self.inner.unwritten)
-+        // turn off; a content that writes zero to one is made of the state's.
-+        let written = (self.inner.unwritten && compiled.content.5.is_none())
-             .then(|| unwritten(descriptor))
-             .flatten();
-         let twin = compiled.depth_range_twin(written.as_ref().unwrap_or(descriptor))?;
+-        let written = self.inner.unwritten.then(|| unwritten(descriptor)).flatten();
++        let written = (self.inner.unwritten && compiled.content.5.is_none()).then(|| unwritten(descriptor)).flatten();
+         let twin = compiled.twin(written.as_ref().unwrap_or(descriptor), fold)?;
+         let mapped = (twin.draws.fields.iter())
+             .any(|(_, _, value)| matches!(value, FieldValue::ViewportFold));
 diff --git a/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs b/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs
-index f043f6a3f79ffd3e442d68a7aa3f45a4485d3180..173e26e777523edf0913d8b0ff33350867aadb15 100644
+index d539712609c7c7cfabd5287ddd62089b179d6c77..ea32326826846c61d0c187dd3f2a0b3eb9df26d2 100644
 --- a/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs
 @@ -53,6 +53,20 @@ fn the_listed_view_channels_row_applies_to_qualcomm_alone() {
@@ -846,10 +862,10 @@ index f043f6a3f79ffd3e442d68a7aa3f45a4485d3180..173e26e777523edf0913d8b0ff333508
  /// (Mali-G925 MC11) and MediaTek MT6899 (Mali-G720 MC7).
  const MALI_R49P1_03BET0_VERIFIED: &[&[u8]] = &[
 diff --git a/crates/metal2vulkan-runtime/src/tests/labels.rs b/crates/metal2vulkan-runtime/src/tests/labels.rs
-index 9a0d6c1896677b76a6ddee51fbf227bfcde8f017..3b35c98da8f6bacb76a5f2951cbb767f702c40a4 100644
+index 41db57c46457340bf091989f653f391c0dbaf013..f5329f28ebfb97ef6d2ff7ae5b5be980124253f8 100644
 --- a/crates/metal2vulkan-runtime/src/tests/labels.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
-@@ -217,6 +217,7 @@ labels! {
+@@ -257,6 +257,7 @@ labels! {
      CoherentTexels = "coherent_texels",
      CoherentTexelsBetweenThreadgroups = "coherent_texels_between_threadgroups",
      ColorWrites = "color_writes",
@@ -857,19 +873,19 @@ index 9a0d6c1896677b76a6ddee51fbf227bfcde8f017..3b35c98da8f6bacb76a5f2951cbb767f
      CommandAbandon = "command_abandon",
      CommandBurst = "command_burst",
      CommandCalibration = "command_calibration",
-@@ -403,6 +404,7 @@ labels! {
+@@ -461,6 +462,7 @@ labels! {
+     DmaBufModifierPitches = "dma_buf_modifier_pitches",
      DmaBufModifierPlaneLayout = "dma_buf_modifier_plane_layout",
      DmaBufRule = "dma_buf_rule",
-     DmaBufsSubmitCost = "dma_bufs_submit_cost",
 +    DroppedStores = "dropped_stores",
      DrawAbsentRead = "draw_absent_read",
      DrawAfterSampleCopy = "draw_after_sample_copy",
-     DrawAmplificationCount = "draw_amplification_count",
+     DynamicStates = "dynamic_states",
 diff --git a/crates/metal2vulkan-runtime/src/tests/mod.rs b/crates/metal2vulkan-runtime/src/tests/mod.rs
-index e1a80ae7676018389957f7577fb9aa2f4ddbb8e7..24cb34158485a52be24fd82f4f5df94adaf8e1a2 100644
+index ef65255887f3e099bc9970bddc98397ed4c10d4e..f6e9a3a25aaf7f028c938cd7443c6758db4c9da7 100644
 --- a/crates/metal2vulkan-runtime/src/tests/mod.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/mod.rs
-@@ -245,6 +245,7 @@ mod storage_alias;
+@@ -276,6 +276,7 @@ mod storage_alias;
  mod storage_element;
  mod storage_levels;
  mod stored_slot_pointers;
@@ -1080,28 +1096,623 @@ index 0000000000000000000000000000000000000000..5f1836fc85929471a4c6b37de3dbab85
 +        });
 +    }
 +}
+diff --git a/crates/metal2vulkan/src/cache/codec.rs b/crates/metal2vulkan/src/cache/codec.rs
+index cc0533f13710f76cec74e9fc554b74e3d0285aae..dac6ca71a7a4d0e513b8550b769e616866b8ea8f 100644
+--- a/crates/metal2vulkan/src/cache/codec.rs
++++ b/crates/metal2vulkan/src/cache/codec.rs
+@@ -1219,6 +1219,7 @@ codec_enum! {
+         CallStackDepth { depth },
+         OpenClMode,
+         AmplificationDraws { layered, viewports },
++        ZeroedColor { color, format },
+         FoldedGroups,
+         TileThreadgroup { tile_sized },
+         ObjectThreadgroupArena { static_bytes, payload },
 diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
-index f5a45cc8c2881a9f4920099fc5e787ca22c477fb..109d7754f72b0df8abe5eb4eee6abfde921c7bf7 100644
+index 88239984a1c62b187bfc577d33ee5e7c79011b63..4c132cc50820bf43b2e180d834de55bc88252932 100644
 --- a/crates/metal2vulkan/src/cache/mod.rs
 +++ b/crates/metal2vulkan/src/cache/mod.rs
-@@ -93,7 +93,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 643;
+@@ -93,7 +93,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 650;
  /// changes no behaviour, and then updates that hash alone with the commit saying why, or changes
  /// behaviour and also bumps this version. The commit that bumps it says what changed; this comment
  /// keeps no history.
--pub const RUNTIME_VERSION: u32 = 2669;
-+pub const RUNTIME_VERSION: u32 = 2670;
+-pub const RUNTIME_VERSION: u32 = 2725;
++pub const RUNTIME_VERSION: u32 = 2726;
  
  /// Writes a digest as lowercase hex.
  pub(crate) fn write_hex(f: &mut fmt::Formatter<'_>, name: &str, hash: &Hash256) -> fmt::Result {
+@@ -181,6 +181,8 @@ pub struct VariantKey {
+     #[cfg_attr(feature = "serde", serde(default))]
+     pub viewport_fold: bool,
+     #[cfg_attr(feature = "serde", serde(default))]
++    pub zeroed_colors: BTreeMap<u32, crate::metal::PixelFormat>,
++    #[cfg_attr(feature = "serde", serde(default))]
+     pub amplification_draws: Option<crate::pipeline::AmplificationDraws>,
+     /// The vertex function fetches every attribute it reads in the shader (`VertexFetch::Pulled`),
+     /// as a state made for indirect command buffers does, with no execution range: the variant a
+@@ -227,6 +229,7 @@ impl VariantKey {
+             && !self.region_viewports
+             && !self.depth_range_fold
+             && self.amplification_draws.is_none()
++            && self.zeroed_colors.is_empty()
+             && !self.viewport_fold
+             && !self.pulled_attributes
+             && !self.indirect_records
+@@ -263,6 +266,7 @@ impl VariantKey {
+         out.depth_range_fold =
+             self.depth_range_fold && stage == crate::pipeline::sym::Stage::Vertex;
+         out.amplification_draws = self.amplification_draws.filter(|_| stage != crate::pipeline::sym::Stage::Kernel);
++        if stage == crate::pipeline::sym::Stage::Fragment { out.zeroed_colors = self.zeroed_colors.clone(); }
+         out.viewport_fold = self.viewport_fold && stage == crate::pipeline::sym::Stage::Vertex;
+         out.indirect_records =
+             self.indirect_records && stage == crate::pipeline::sym::Stage::Vertex;
+diff --git a/crates/metal2vulkan/src/error/mod.rs b/crates/metal2vulkan/src/error/mod.rs
+index 1a57f1cc2bed15db04ceec495b8fd0e8ec77b542..2609ece74087e77df6c953d46fc9a950994d26e3 100644
+--- a/crates/metal2vulkan/src/error/mod.rs
++++ b/crates/metal2vulkan/src/error/mod.rs
+@@ -1643,6 +1643,15 @@ pub enum StageIoCause {
+     /// (`LoweringInputs::rotated_factors`) whose factor takes a lane of a channel the first output
+     /// does not have.
+     RotatedFactorLane,
++    /// A colour the function writes zero to because its pipeline lacks the attachment
++    /// (`LoweringInputs::zeroed_colors`), of a pixel format with no colour class: a 64-bit format
++    /// read as one `ulong`, or no colour format.
++    ZeroedColorFormat,
++    /// A colour input (`[[color(n)]]`) at a colour the function writes zero to because its
++    /// pipeline lacks the attachment (`LoweringInputs::zeroed_colors`): plain Metal refuses such a
++    /// pipeline whether or not the body reads the input, so the function compiled under those
++    /// inputs is no pipeline's.
++    ZeroedColorInput,
+ }
+ 
+ /// How a fragment input differs from what its pipeline's vertex or mesh function writes
+diff --git a/crates/metal2vulkan/src/lower/stage_io/mod.rs b/crates/metal2vulkan/src/lower/stage_io/mod.rs
+index 264c56512a44ddd511f295ff1186cdbce166edd5..a07a672f45ed7a3c4b5e61cc1a09cb39fd3ad9f5 100644
+--- a/crates/metal2vulkan/src/lower/stage_io/mod.rs
++++ b/crates/metal2vulkan/src/lower/stage_io/mod.rs
+@@ -355,6 +355,7 @@ pub struct StageIoPlan {
+     /// beyond its own: `Layer` and `ViewportIndex` from the amplification's offsets where it
+     /// writes no such index.
+     pub amplified: Vec<AmplifiedOutput>,
++    pub zeroed: Vec<Link>,
+     /// A vertex function compiled under `LoweringInputs::region_viewports` that returns outputs:
+     /// its `DrawIndex` input, which it stores to its `ViewportIndex` output at every return.
+     pub region_viewport: Option<RegionViewport>,
+@@ -1880,6 +1881,11 @@ pub fn emit_return(
+         store_primitive_id(cx, fb, p)?;
+     }
+     // The indices a draw of one amplification stores though the function writes none.
++    let zeroed = cx.plan.families.stage_io.zeroed.clone();
++    for link in &zeroed {
++        let zero = ops::splat(fb, link.form, 0)?;
++        store(cx, fb, link, zero)?;
++    }
+     let amplified = cx.plan.families.stage_io.amplified.clone();
+     for o in &amplified {
+         let part = cx.push_field(fb, o.offset)?;
+diff --git a/crates/metal2vulkan/src/lower/stage_io/plan.rs b/crates/metal2vulkan/src/lower/stage_io/plan.rs
+index e919c077517e81bcbda61858f083bc159bd529b8..e6efc4c18675000796f34e817f987073784b3a8d 100644
+--- a/crates/metal2vulkan/src/lower/stage_io/plan.rs
++++ b/crates/metal2vulkan/src/lower/stage_io/plan.rs
+@@ -1115,6 +1115,111 @@ fn amplified_output(cx: &mut SelectCx<'_>, index: AmplifiedIndex) -> Result<(),
+     Ok(())
+ }
+ 
++/// Plan the zero a fragment function compiled under `LoweringInputs::zeroed_colors` writes to
++/// color attachment `color` of pixel format `format`, which its Metal pipeline lacks: an output
++/// variable at that color of the format's numeric class, four lanes, stored zero at every return
++/// (`StageIoPlan::zeroed`). Its interface lists it as the color's output, so link gives the
++/// attachment a write of every channel. Zero is every format's zero code, so no lane rounds; the
++/// map of the attachment's color writes is recorded as a written attachment's is. What the
++/// function writes to `color` itself is stored nowhere: plain Metal stores the zero there all the
++/// same (a Metal probe). A function that declares a color input at `color`, read or not, is no
++/// pipeline's: plain Metal refuses its pipeline whether or not the body reads the input
++/// (`pipeline::compile`'s `color_inputs_attached`), so compiled alone under such inputs it is not
++/// lowered.
++fn zeroed_output(
++    cx: &mut SelectCx<'_>,
++    color: u32,
++    format: crate::metal::PixelFormat,
++) -> Result<(), Error> {
++    let reads = cx.entry.ep.params.iter().any(|b| {
++        matches!(
++            b.role,
++            ParamRole::ColorInput {
++                index: AbiInt::Const(a),
++                ..
++            } if a == color
++        )
++    });
++    if reads {
++        return Err(refuse(StageIoCause::ZeroedColorInput));
++    }
++    // What Metal stores into an extended-range attachment the pipeline lacks is unmeasured (its
++    // tile holds decoded values, not the raw texel's bytes).
++    if crate::metal::format::ExtendedRange::of(format).is_some()
++        || crate::metal::format::extended_unorm(format)
++    {
++        return Err(Unsupported::not_implemented(Feature::Format).into());
++    }
++    cx.facts.insert(RuntimeFact::ZeroedColor { color, format });
++    let limits = &cx.profile.fields().limits;
++    if color >= limits.max_fragment_output_attachments {
++        return Err(limit(
++            Feature::InterfaceComponents,
++            VkLimit::MaxFragmentOutputAttachments,
++            u64::from(color) + 1,
++            limits.max_fragment_output_attachments,
++        ));
++    }
++    use crate::pipeline::sym::SampledType;
++    let (numeric, held) = match crate::metal::format::sampled_type(format) {
++        Some(SampledType::Float) => (
++            IoNumeric::Float,
++            Held::Float(crate::lower::arith::FloatFmt::F32),
++        ),
++        Some(SampledType::Uint) => (
++            IoNumeric::Uint,
++            Held::Int {
++                bits: 32,
++                container: 32,
++            },
++        ),
++        Some(SampledType::Sint) => (
++            IoNumeric::Sint,
++            Held::Int {
++                bits: 32,
++                container: 32,
++            },
++        ),
++        // A 64-bit color format (`RG32Uint` read as one `ulong`) is no attachment's.
++        Some(SampledType::Uint64) | None => return Err(refuse(StageIoCause::ZeroedColorFormat)),
++    };
++    let form = Form { held, lanes: 4 };
++    let io = IoType {
++        numeric,
++        components: 4,
++        source_bits: 32,
++        bfloat: false,
++    };
++    if let Some(rules) = cx.inputs.color_writes.get(&color).copied() {
++        cx.families
++            .stage_io
++            .interface
++            .color_writes
++            .insert(color, rules);
++    }
++    let key = VaryingKey::color(color, 0);
++    let sp = &mut cx.families.stage_io;
++    let object = user(sp, key.clone(), IoDir::Output, io, IoDecor::default())?;
++    push_var(
++        &mut sp.interface.outputs,
++        IoVariable {
++            key,
++            role: IoRole::Color {
++                attachment: color,
++                index: 0,
++            },
++            ty: io,
++        },
++    );
++    sp.zeroed.push(Link {
++        object,
++        place: Place::Whole,
++        form,
++    });
++    cx.descriptors.color_attachments = cx.descriptors.color_attachments.saturating_add(1);
++    Ok(())
++}
++
+ /// Plan the `ViewportIndex` of a vertex function with outputs `outputs`, returning `returned`,
+ /// compiled under `LoweringInputs::region_viewports`: its `DrawIndex`, "the zero-based index of
+ /// the draw" of a `vkCmdDrawMultiEXT` or `vkCmdDrawMultiIndexedEXT` (the specification's
+@@ -2069,10 +2174,11 @@ pub fn entry(cx: &mut SelectCx<'_>) -> Result<(), Error> {
+         }
+         // An output to a color the pipeline has no attachment for is stored nowhere.
+         if let OutputRole::RenderTarget { attachment, .. } = &o.role {
+-            if !unattached.is_empty() {
++            if !unattached.is_empty() || !cx.inputs.zeroed_colors.is_empty() {
+                 let AbiInt::Const(color) = attachment else {
+                     return Err(cx.invariant("an attachment canonicalization left unresolved"));
+                 };
++                if cx.inputs.zeroed_colors.contains_key(color) { continue; }
+                 if unattached.contains(color) {
+                     let listed = &mut cx.families.stage_io.interface.unattached_colors;
+                     if let Err(at) = listed.binary_search(color) {
+@@ -2334,6 +2440,14 @@ pub fn entry(cx: &mut SelectCx<'_>) -> Result<(), Error> {
+     if cx.inputs.indirect_records {
+         command_record(cx)?;
+     }
++    // The pass's colors the pipeline lacks, which plain Metal zeroes where a draw covers them.
++    if cx.stage == Stage::Fragment {
++        let zeroed = cx.inputs.zeroed_colors.clone();
++        for (color, format) in zeroed {
++            zeroed_output(cx, color, format)
++                .map_err(|e| e.at_attachment(Attachment::Color(color)))?;
++        }
++    }
+     match cx.entry.ep.stage {
+         // The tessellator emits triangles: no point size to default.
+         AirStage::Vertex { patch: Some(_) } => {}
+diff --git a/crates/metal2vulkan/src/pipeline/compile/api.rs b/crates/metal2vulkan/src/pipeline/compile/api.rs
+index 4f075b4627235e01c5a4428b0bc65d66f1b9f957..da3d70cbe37ff145a93550b9ec1b0d906210ffb0 100644
+--- a/crates/metal2vulkan/src/pipeline/compile/api.rs
++++ b/crates/metal2vulkan/src/pipeline/compile/api.rs
+@@ -158,11 +158,12 @@ fn vertex_inputs_from<'a>(
+     )
+ }
+ 
+-/// `keyed` of `d` as `Device::render_pipeline` compiles it: checked, the descriptor OpenGL mode
+-/// makes of a rasterizing `void` vertex function, and its attachments as the private logic
+-/// operation draws them.
++/// `keyed` of `d` as `Device::render_pipeline` compiles it under variant `v`: checked, the
++/// descriptor OpenGL mode makes of a rasterizing `void` vertex function, its attachments as the
++/// private logic operation draws them and with the variant's zeroed colors.
+ fn with_render_descriptor<T>(
+     d: &RenderPipelineDescriptor,
++    v: &VariantKey,
+     p: &DeviceProfile,
+     entries: &StageEntries,
+     b: &Budget,
+@@ -172,7 +173,8 @@ fn with_render_descriptor<T>(
+     private_state::check_render(d)?;
+     let unrasterized = private_state::unrasterized_void_vertex(d, entries, &mut Meter::new(b))?;
+     let (operated, _) = private_state::logic_operation(unrasterized.as_ref(), p)?;
+-    keyed(operated.as_ref())
++    let zeroed = with_zeroed_colors(operated.as_ref(), v)?;
++    keyed(zeroed.as_ref())
+ }
+ 
+ impl Device {
+@@ -417,7 +419,7 @@ impl Device {
+         entries: &StageEntries,
+     ) -> Result<RenderPipelineKeys, Error> {
+         guarded(|| {
+-            with_render_descriptor(d, self.profile(), entries, b, |d| {
++            with_render_descriptor(d, v, self.profile(), entries, b, |d| {
+                 let vertex = self.vertex_side(d, v, b, entries)?;
+                 let (vertex_key, end) = self.placed_vertex(d, v, b, entries, &vertex)?;
+                 let fragment_inputs = self.fragment_inputs(d, v, b, entries, (&vertex, end))?;
+@@ -464,7 +466,7 @@ impl Device {
+         entries: &StageEntries,
+     ) -> Result<RenderStageInputs, Error> {
+         guarded(|| {
+-            with_render_descriptor(d, self.profile(), entries, b, |d| {
++            with_render_descriptor(d, v, self.profile(), entries, b, |d| {
+                 let vertex = self.vertex_side(d, v, b, entries)?;
+                 let masked = matches!(d.fragment, Some(StageSource::Function(_)))
+                     && crate::pipeline::private_state::applied_masks(d).is_some();
+@@ -967,6 +969,8 @@ impl Device {
+         // needed.
+         let (operated, logic) = crate::pipeline::private_state::logic_operation(d, p)?;
+         let d = operated.as_ref();
++        let zeroed = with_zeroed_colors(d, v)?;
++        let d = zeroed.as_ref();
+         let pass = || FragmentPass::from(d);
+         // On a device without a fragment `PrimitiveId`, and behind a post-tessellation vertex
+         // function, whether the vertex function writes the primitive ID's varying: the fragment
+@@ -1978,3 +1982,39 @@ fn post_tessellation(src: &StageSource) -> bool {
+         StageSource::Compiled(c) => c.artifact().interface.tessellation.is_some(),
+     }
+ }
++
++/// `d` as variant `v` compiles it: with each color of `v.zeroed_colors`, which `d` has no
++/// attachment at, added in its pixel format, every channel written and blending off, so link
++/// gives the attachment the zero the fragment function writes to it
++/// (`LoweringInputs::zeroed_colors`). `d` itself where `v` zeroes none. A key zeroing a color `d`
++/// has, or zeroing any where `d` has no fragment function, is no plan's (an invariant).
++fn with_zeroed_colors<'a>(
++    d: &'a RenderPipelineDescriptor,
++    v: &VariantKey,
++) -> Result<std::borrow::Cow<'a, RenderPipelineDescriptor>, Error> {
++    if v.zeroed_colors.is_empty() {
++        return Ok(std::borrow::Cow::Borrowed(d));
++    }
++    if d.fragment.is_none() {
++        return Err(invariant(
++            "a variant zeroing colors of a pipeline without a fragment function",
++        ));
++    }
++    let mut out = d.clone();
++    for (&color, &format) in &v.zeroed_colors {
++        match out.color_attachments.get_mut(color as usize) {
++            Some(slot @ None) => {
++                *slot = Some(crate::pipeline::descriptor::ColorAttachmentDescriptor::new(
++                    format,
++                ));
++            }
++            _ => {
++                return Err(invariant(
++                    "a variant zeroing a color the pipeline has, or past its colors",
++                ))
++            }
++        }
++    }
++    Ok(std::borrow::Cow::Owned(out))
++}
++
+diff --git a/crates/metal2vulkan/src/pipeline/compile/key.rs b/crates/metal2vulkan/src/pipeline/compile/key.rs
+index 20bc0cbeb3ca11c6d33c3bbeb60b0253539f58af..6d74fe4dd8935329d10377ecc120571b8a9543cc 100644
+--- a/crates/metal2vulkan/src/pipeline/compile/key.rs
++++ b/crates/metal2vulkan/src/pipeline/compile/key.rs
+@@ -297,6 +297,10 @@ pub fn function_key(
+     }
+     // Appended only when set, in its derived `Debug` form (an ordered set of integers, a total
+     // encoding as `inputs_encoding`'s).
++    if !inputs.zeroed_colors.is_empty() {
++        h.bytes(b"zeroed-colors")
++            .bytes(format!("{:?}", inputs.zeroed_colors).as_bytes());
++    }
+     if !inputs.unattached_colors.is_empty() {
+         h.bytes(b"unattached-colors")
+             .bytes(format!("{:?}", inputs.unattached_colors).as_bytes());
+diff --git a/crates/metal2vulkan/src/pipeline/compile/tests.rs b/crates/metal2vulkan/src/pipeline/compile/tests.rs
+index addb59fa26b017e75c43cfb06eb8093a7c002577..7b4a960ff303ad948c4fd7e29e51cf1fe12e61d4 100644
+--- a/crates/metal2vulkan/src/pipeline/compile/tests.rs
++++ b/crates/metal2vulkan/src/pipeline/compile/tests.rs
+@@ -729,6 +729,7 @@ fn the_inputs_encoding_is_the_earlier_derived_debug() {
+                 .replace(", indirect_range: false", "")
+                 .replace(", indirect_records: false", "")
+                 .replace(", color_writes: {}", "")
++                .replace(", zeroed_colors: {}", "")
+                 .replace(", primitive_varyings: {}", "")
+                 .replace(", absent_varyings: {}", "")
+                 .replace(", partial_threadgroups: false", "")
+diff --git a/crates/metal2vulkan/src/pipeline/facts.rs b/crates/metal2vulkan/src/pipeline/facts.rs
+index 3cf32ab310e7b8516ebda3c24e254228bacb5093..97fba204cb45893fc495c0d1d739958fa70367ce 100644
+--- a/crates/metal2vulkan/src/pipeline/facts.rs
++++ b/crates/metal2vulkan/src/pipeline/facts.rs
+@@ -142,6 +142,7 @@ pub enum RuntimeFact {
+     /// as 0 there, reading the count from `PushField::ViewportCount`, which the consumer writes per
+     /// draw.
+     ViewportCount,
++    ZeroedColor { color: u32, format: crate::metal::PixelFormat },
+     /// The tile function aliases an explicit imageblock onto its implicit one
+     /// (`air.alias_implicit_imageblock`), of `data_size` bytes (`air.imageblock_data_size`): a
+     /// tile pipeline state's `imageblockSampleLength`, which Metal answers with that size
+@@ -330,6 +331,7 @@ impl RuntimeFact {
+             }
+             RuntimeFact::PredicationVote => "PredicationVote",
+             RuntimeFact::AmplificationDraws { .. } => "AmplificationDraws",
++            RuntimeFact::ZeroedColor { .. } => "ZeroedColor",
+             RuntimeFact::ViewportCount => "ViewportCount",
+             RuntimeFact::CallStackDepth { .. } => "CallStackDepth",
+             RuntimeFact::OpenClMode => "OpenClMode",
+diff --git a/crates/metal2vulkan/src/pipeline/graphics.rs b/crates/metal2vulkan/src/pipeline/graphics.rs
+index bffdbc6dc10e8b6347d49b430380703c37ba7f59..922259ba2f0389234573dfcad649cf67fc3e8f31 100644
+--- a/crates/metal2vulkan/src/pipeline/graphics.rs
++++ b/crates/metal2vulkan/src/pipeline/graphics.rs
+@@ -145,7 +145,9 @@ pub struct GraphicsState {
+     /// all the same. An index the pipeline has no attachment for is set where a first output
+     /// names it in a function compiled without that input, though Metal discards that write;
+     /// `Device::compile_render_pipeline` compiles every `Function` fragment stage with it, so only
+-    /// color 0 under alpha to coverage, whose alpha the coverage reads, stays set there. 0 for a
++    /// color 0 under alpha to coverage, whose alpha the coverage reads, stays set there. An
++    /// attachment the variant zeroes for a pass the pipeline lacks
++    /// (`LoweringInputs::zeroed_colors`) is set, since the stage writes zero to it. 0 for a
+     /// pipeline without a fragment function. The attachment's write mask is separate:
+     /// [`color_attachments`](GraphicsState::color_attachments) gives an attachment that no first
+     /// output names an empty mask.
+diff --git a/crates/metal2vulkan/src/pipeline/lower_inputs.rs b/crates/metal2vulkan/src/pipeline/lower_inputs.rs
+index 002f4d8b0a6bba364a6f959684704429fdabfd68..990e53335965691c3e7ac42e46bcc0c9506be383 100644
+--- a/crates/metal2vulkan/src/pipeline/lower_inputs.rs
++++ b/crates/metal2vulkan/src/pipeline/lower_inputs.rs
+@@ -410,6 +410,8 @@ pub struct LoweringInputs {
+     /// (`NeedsInput(ColorWrites)`). Any other function compiles as without it.
+     #[cfg_attr(feature = "serde", serde(default))]
+     pub unattached_colors: BTreeSet<u32>,
++    #[cfg_attr(feature = "serde", serde(default))]
++    pub zeroed_colors: BTreeMap<u32, metal::PixelFormat>,
+     /// The render pipeline's private sample mask, its bits below the pipeline's sample count,
+     /// ANDed with its private sample coverage's, by the window pixel's place in its 2x2 quad
+     /// (index `(x & 1) | (y & 1) << 1`), which the fragment function applies itself: each return
+diff --git a/crates/metal2vulkan/src/tests/engine_stage_io_causes.rs b/crates/metal2vulkan/src/tests/engine_stage_io_causes.rs
+index 005cb4a9dbc15f8b55df443d2dd5d3077200c825..498b03c2c68cae0a0b0d42f1c10680786d49e5ca 100644
+--- a/crates/metal2vulkan/src/tests/engine_stage_io_causes.rs
++++ b/crates/metal2vulkan/src/tests/engine_stage_io_causes.rs
+@@ -1,6 +1,9 @@
+ //! A stage-interface refusal names the structure it met (`Cause::StageIo`), over the owned
+-//! fixture `engine/stage_io` compiled under lowering inputs a pipeline would not give it, and over functions written here as text:
++//! fixtures `engine/stage_io` and `engine/color_groups_fetch` compiled under lowering inputs a
++//! pipeline would not give them, and over functions written here as text:
+ //!
++//! - a zeroed colour of a format with no colour class is `ZeroedColorFormat`, and one the function
++//!   reads as a colour input is `ZeroedColorInput`, each at its attachment;
+ //! - a rotated attachment's second output whose factor takes a lane the first output lacks is
+ //!   `RotatedFactorLane`;
+ //! - a `bool` vertex attribute is `InterfaceType`;
+@@ -13,6 +16,7 @@
+ use std::collections::{BTreeMap, BTreeSet};
+ 
+ use crate::error::{Attachment, Cause, Error, StageIoCause};
++use crate::metal::PixelFormat;
+ use crate::pipeline::lower_inputs::{FactorLane, LoweringInputs};
+ use crate::pipeline::testing::{
+     compile, compile_with, engine_dir, llvm_assemble, llvm_assemble_text, profile, AssembleError,
+@@ -59,6 +63,38 @@ fn assert_cause<T>(what: &str, r: Result<T, Error>, cause: StageIoCause, color:
+     }
+ }
+ 
++/// A zeroed colour (`LoweringInputs::zeroed_colors`) of a format with no colour class
++/// (`PixelFormat::Invalid`) is `ZeroedColorFormat`, and a zeroed colour the function reads as a
++/// colour input (`cg_fetch` reads colour 4) is `ZeroedColorInput`; each at its attachment.
++#[test]
++fn a_zeroed_color_names_why_it_is_not_lowered() {
++    let (Some(stage_io), Some(fetch)) = (fixture("stage_io"), fixture("color_groups_fetch")) else {
++        return;
++    };
++    let p = profile("lavapipe").expect("profile");
++    for (bc, entry, color, format, cause) in [
++        (
++            &stage_io,
++            "stage_io_fragment",
++            2,
++            PixelFormat::Invalid,
++            StageIoCause::ZeroedColorFormat,
++        ),
++        (
++            &fetch,
++            "cg_fetch",
++            4,
++            PixelFormat::RGBA8Unorm,
++            StageIoCause::ZeroedColorInput,
++        ),
++    ] {
++        let mut inputs = LoweringInputs::new();
++        inputs.zeroed_colors = BTreeMap::from([(color, format)]);
++        let r = compile_with(bc, entry, &p, &inputs);
++        assert_cause(entry, r, cause, Some(color));
++    }
++}
++
+ /// A rotated attachment's second output (`LoweringInputs::rotated_factors`) whose factor takes a
+ /// lane past the first output's four is `RotatedFactorLane`, at the attachment; its factors from
+ /// the output's own lanes compile.
+diff --git a/crates/metal2vulkan/src/tests/engine_zeroed_colors.rs b/crates/metal2vulkan/src/tests/engine_zeroed_colors.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..a01e92021d4f9d72093db6795f53d50867fcb0c3
+--- /dev/null
++++ b/crates/metal2vulkan/src/tests/engine_zeroed_colors.rs
+@@ -0,0 +1,85 @@
++// SPDX-License-Identifier: GPL-2.0-or-later OR LGPL-3.0-or-later
++
++//! A pass's color attachments its render pipeline lacks (`VariantKey::zeroed_colors`), over the
++//! owned fixture `engine/stage_io` (a fragment function writing colors 0 and 2): a function that
++//! writes a color it would zero stores the zero there in place of its own value, as plain Metal
++//! does (a Metal probe): its one output at that color is the zero's.
++//!
++//! `llvm-as` assembles the fixtures; a missing tool skips visibly. No GPU is used.
++
++use std::collections::BTreeMap;
++use std::path::Path;
++
++use crate::device::{Device, DeviceDescription};
++use crate::metal::PixelFormat;
++use crate::pipeline::lower_inputs::LoweringInputs;
++use crate::pipeline::stage_io::{IoNumeric, IoRole};
++use crate::pipeline::testing::{compile_with, engine_dir, llvm_assemble, AssembleError};
++
++/// The bitcode of the owned fixture `stem` (`engine/<stem>.ll`), or `None` (printed) where
++/// `llvm-as` is missing.
++fn fixture(stem: &str) -> Option<Vec<u8>> {
++    match llvm_assemble(&engine_dir().join(format!("{stem}.ll"))) {
++        Ok(b) => Some(b),
++        Err(AssembleError::Missing(why)) => {
++            eprintln!("SKIPPED: {why}");
++            None
++        }
++        Err(AssembleError::Rejected(why)) => panic!("llvm-as rejected {stem}.ll: {why}"),
++    }
++}
++
++fn description(stem: &str) -> DeviceDescription {
++    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
++        .join("../metal2vulkan-validation/profiles")
++        .join(format!("{stem}.json"));
++    let text = std::fs::read_to_string(path).expect("profile");
++    DeviceDescription::from_khronos_json(&text, None).expect("description")
++}
++
++/// A fragment function writing a color it would zero (`stage_io_fragment` writes colors 0 and
++/// 2, color 2 a `uint4`) stores the zero there in place of its own value, as plain Metal does: its
++/// one output at color 2 is the zero's, of the zeroed format's numeric class (a `float` one too,
++/// beside the `uint4` the function writes), and color 0 keeps its own output.
++#[test]
++fn a_function_writing_a_color_it_would_zero_stores_the_zero_there() {
++    let Some(bc) = fixture("stage_io") else {
++        return;
++    };
++    let dev = Device::from_queries(description("lavapipe")).expect("device");
++    let p = dev.profile();
++    for (format, numeric) in [
++        (PixelFormat::RGBA32Uint, IoNumeric::Uint),
++        (PixelFormat::RGBA8Unorm, IoNumeric::Float),
++    ] {
++        let mut inputs = LoweringInputs::new();
++        inputs.zeroed_colors = BTreeMap::from([(2, format)]);
++        let a = compile_with(&bc, "stage_io_fragment", p, &inputs)
++            .unwrap_or_else(|e| panic!("{format:?}: {e}"));
++        let at = |color| {
++            a.interface
++                .io
++                .outputs
++                .iter()
++                .filter(|o| {
++                    o.role
++                        == IoRole::Color {
++                            attachment: color,
++                            index: 0,
++                        }
++                })
++                .collect::<Vec<_>>()
++        };
++        let zero = at(2);
++        assert!(
++            matches!(zero.as_slice(), [o] if o.ty.numeric == numeric && o.ty.components == 4),
++            "{format:?}: {zero:?}"
++        );
++        let own = at(0);
++        assert!(
++            matches!(own.as_slice(), [o] if o.ty.numeric == IoNumeric::Float),
++            "{format:?}: {own:?}"
++        );
++        assert!(a.interface.io.unattached_colors.is_empty(), "{format:?}");
++    }
++}
+diff --git a/crates/metal2vulkan/src/tests/mod.rs b/crates/metal2vulkan/src/tests/mod.rs
+index 3a876d911cc8562849938675f06738b9b80d0d91..f94b5c045f119cc0a573b3a79f71e5386e623acf 100644
+--- a/crates/metal2vulkan/src/tests/mod.rs
++++ b/crates/metal2vulkan/src/tests/mod.rs
+@@ -235,6 +235,7 @@ mod engine_workgroup_layout;
+ mod engine_xr_srgb;
+ mod engine_ycbcr_planes;
+ mod engine_zero_factors;
++mod engine_zeroed_colors;
+ mod engine_zeroed_threadgroup;
+ mod env_registry;
+ mod format_2_2_libraries;
 diff --git a/crates/metal2vulkan/tests/api_signatures.tsv b/crates/metal2vulkan/tests/api_signatures.tsv
-index 1fdedf7872dca916ab9ec460523ac9d28746e1a1..28fe962925350c436f8be009a54a4801daa7e160 100644
+index 83379ca4c5b4eadb41f328dd5843dbaf9dd043b7..cf8013a41eb5d1719421dec08e2d9497fb2f1755 100644
 --- a/crates/metal2vulkan/tests/api_signatures.tsv
 +++ b/crates/metal2vulkan/tests/api_signatures.tsv
-@@ -9445,6 +9445,7 @@ variant	metal2vulkan-runtime::YCbCrRange::Video	Video
- variant	metal2vulkan-runtime::floor::DriverBug::BlockingSyncFdExport	BlockingSyncFdExport
- variant	metal2vulkan-runtime::floor::DriverBug::DeclaredSharedHeapCoherence	DeclaredSharedHeapCoherence
+@@ -2359,6 +2359,7 @@ field	metal2vulkan::cache::VariantKey.region_viewports	pub region_viewports: boo
+ field	metal2vulkan::cache::VariantKey.storage_images	pub storage_images: BTreeMap<SlotRef, StorageImageChoice>
+ field	metal2vulkan::cache::VariantKey.tile_image_attachments	pub tile_image_attachments: bool
+ field	metal2vulkan::cache::VariantKey.viewport_fold	pub viewport_fold: bool
++field	metal2vulkan::cache::VariantKey.zeroed_colors	pub zeroed_colors: BTreeMap<u32, crate::metal::PixelFormat>
+ field	metal2vulkan::device::AllocationLimits.max_buffer_size	pub max_buffer_size: u64
+ field	metal2vulkan::device::AllocationLimits.max_memory_allocation_size	pub max_memory_allocation_size: u64
+ field	metal2vulkan::device::ApiVersion.major	pub major: u32
+@@ -2890,6 +2891,7 @@ field	metal2vulkan::pipeline::LoweringInputs.word_colors	pub word_colors: BTreeM
+ field	metal2vulkan::pipeline::LoweringInputs.xr_srgb_handles	pub xr_srgb_handles: bool
+ field	metal2vulkan::pipeline::LoweringInputs.xr_srgb_slots	pub xr_srgb_slots: BTreeSet<SlotRef>
+ field	metal2vulkan::pipeline::LoweringInputs.xr_srgb_state	pub xr_srgb_state: XrSrgbState
++field	metal2vulkan::pipeline::LoweringInputs.zeroed_colors	pub zeroed_colors: BTreeMap<u32, metal::PixelFormat>
+ field	metal2vulkan::pipeline::MeshPipelineDescriptor.alpha_to_coverage	pub alpha_to_coverage: bool
+ field	metal2vulkan::pipeline::MeshPipelineDescriptor.alpha_to_one	pub alpha_to_one: bool
+ field	metal2vulkan::pipeline::MeshPipelineDescriptor.color_attachments	pub color_attachments: [Option<ColorAttachmentDescriptor>; 8]
+@@ -9549,6 +9551,7 @@ variant	metal2vulkan-runtime::floor::DriverBug::DrawlessResolve	DrawlessResolve
+ variant	metal2vulkan-runtime::floor::DriverBug::IndirectPatchInstances	IndirectPatchInstances
+ variant	metal2vulkan-runtime::floor::DriverBug::InputAttachmentReads	InputAttachmentReads
  variant	metal2vulkan-runtime::floor::DriverBug::LinearPlanePitch	LinearPlanePitch
 +variant	metal2vulkan-runtime::floor::DriverBug::DroppedStores	DroppedStores
  variant	metal2vulkan-runtime::floor::DriverBug::ListedViewChannels	ListedViewChannels
+ variant	metal2vulkan-runtime::floor::DriverBug::MultisampleStencilCopy	MultisampleStencilCopy
  variant	metal2vulkan-runtime::floor::DriverBug::MultisampleTileRead	MultisampleTileRead
- variant	metal2vulkan-runtime::floor::DriverBug::OptimalColorAfbc	OptimalColorAfbc
+@@ -10473,6 +10476,8 @@ variant	metal2vulkan::error::StageIoCause::InterfaceType	InterfaceType
+ variant	metal2vulkan::error::StageIoCause::NarrowSignedColor	NarrowSignedColor
+ variant	metal2vulkan::error::StageIoCause::PulledWindow	PulledWindow
+ variant	metal2vulkan::error::StageIoCause::RotatedFactorLane	RotatedFactorLane
++variant	metal2vulkan::error::StageIoCause::ZeroedColorFormat	ZeroedColorFormat
++variant	metal2vulkan::error::StageIoCause::ZeroedColorInput	ZeroedColorInput
+ variant	metal2vulkan::error::TessellationCause::AttributeStep	AttributeStep
+ variant	metal2vulkan::error::TessellationCause::Builtin	Builtin
+ variant	metal2vulkan::error::TessellationCause::ControlPointInput	ControlPointInput
+@@ -10834,6 +10839,7 @@ variant	metal2vulkan::pipeline::RuntimeFact::VertexBufferStride	VertexBufferStri
+ variant	metal2vulkan::pipeline::RuntimeFact::VertexFetch	VertexFetch { attr: u32 }
+ variant	metal2vulkan::pipeline::RuntimeFact::ViewportCount	ViewportCount
+ variant	metal2vulkan::pipeline::RuntimeFact::ViewportFold	ViewportFold
++variant	metal2vulkan::pipeline::RuntimeFact::ZeroedColor	ZeroedColor { color: u32, format: crate::metal::PixelFormat }
+ variant	metal2vulkan::pipeline::SampleAspect::Color	Color(TexelBytes)
+ variant	metal2vulkan::pipeline::SampleAspect::Depth16	Depth16
+ variant	metal2vulkan::pipeline::SampleAspect::Depth24	Depth24

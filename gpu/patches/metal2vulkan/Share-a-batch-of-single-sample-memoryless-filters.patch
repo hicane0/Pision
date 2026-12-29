@@ -26,10 +26,10 @@ Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
  4 files changed, 54 insertions(+), 23 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/README.md b/crates/metal2vulkan-runtime/README.md
-index c8d9df455cff8f964d73e086a6c8958dac7a081d..3a44047dc7b321abeb2ec74519f5709f197d254f 100644
+index de2421d09689bb448495c34d38924041129eabf5..f65b17aa1eacf55e74f1d3ce238d192eb122f411 100644
 --- a/crates/metal2vulkan-runtime/README.md
 +++ b/crates/metal2vulkan-runtime/README.md
-@@ -3220,8 +3220,9 @@ that may reach one through a handle (`Metrics::two_plane_contents`,
+@@ -3802,8 +3802,9 @@ same colour with the larger mantissas.
    `every_device_keeps_a_lazily_allocated_target_for_the_next_frame`). A multisampled colour target
    of 16 MiB or more takes the image another texture of its form still holds, once a submission has
    moved that home, so frames in flight share one: their passes follow each other and none reads what
@@ -42,10 +42,10 @@ index c8d9df455cff8f964d73e086a6c8958dac7a081d..3a44047dc7b321abeb2ec74519f5709f
    (`Targets::take`, test `every_device_shares_a_large_target_between_frames`). On
    devices without a lazily allocated memory type (lavapipe, the RX 550, the RX 7900
 diff --git a/crates/metal2vulkan-runtime/src/tests/memoryless.rs b/crates/metal2vulkan-runtime/src/tests/memoryless.rs
-index d1437ee25c93838d39513b558d79c5837fbefb10..8e632b35c3d69ec120681dbc3a9c693b29e8f8be 100644
+index b5c605967156c5ee42cf9c537080953466c790ea..62e5f6ccfb32766be5fb95af98e40d93b38e2717 100644
 --- a/crates/metal2vulkan-runtime/src/tests/memoryless.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/memoryless.rs
-@@ -696,7 +696,7 @@ mod on_device {
+@@ -698,7 +698,7 @@ mod on_device {
              let (_, shared) = core.transients.shared();
              assert_eq!(shared, 1, "{name}: the second takes the first's image");
              assert!(second.shares_target(&first), "{name}: one image");
@@ -54,7 +54,7 @@ index d1437ee25c93838d39513b558d79c5837fbefb10..8e632b35c3d69ec120681dbc3a9c693b
                  let a = made(side, samples);
                  // A pass that clears it carries its move home.
                  let mut pass = RenderPassDescriptor::default();
-@@ -796,8 +796,13 @@ mod on_device {
+@@ -798,8 +798,13 @@ mod on_device {
                  ended(name, "two memoryless resolve destinations", &cmd, true);
                  assert!(!made(side, 1).shares_target(&a));
              }
@@ -70,7 +70,7 @@ index d1437ee25c93838d39513b558d79c5837fbefb10..8e632b35c3d69ec120681dbc3a9c693b
                  td.usage = TextureUsage::RENDER_TARGET | TextureUsage::SHADER_READ;
                  td.storage_mode = StorageMode::Memoryless;
                  let filter = || device.new_texture_for_views(&td).unwrap();
-@@ -813,7 +818,21 @@ mod on_device {
+@@ -815,7 +820,21 @@ mod on_device {
                      cmd.render_command_encoder(&pass).unwrap().end_encoding();
                      run(name, &cmd);
                  };
@@ -93,10 +93,10 @@ index d1437ee25c93838d39513b558d79c5837fbefb10..8e632b35c3d69ec120681dbc3a9c693b
                  let b = filter();
                  assert!(b.shares_target(&a), "{name}: {format:?} across passes");
 diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
-index a4a4311547b7222682133b7a2a9958b53897080a..22224a29767fe8b03831b41d4b092dae2031c113 100644
+index 1e7023537df8b3e894789579481cb94f74479119..7ea94e40fbc8e4901916eec0fb88d7359ef1827e 100644
 --- a/crates/metal2vulkan-runtime/src/texture.rs
 +++ b/crates/metal2vulkan-runtime/src/texture.rs
-@@ -1556,7 +1556,9 @@ impl Image {
+@@ -1772,7 +1772,9 @@ impl Image {
          if self.surface() || self.homed.swap(true, Ordering::Relaxed) {
              return None;
          }
@@ -107,7 +107,7 @@ index a4a4311547b7222682133b7a2a9958b53897080a..22224a29767fe8b03831b41d4b092dae
          // A drawable's image moves home at each acquire: from the present layout after a present.
          // The consumer waited for the acquire's fence, so the presentation engine's reads are
          // done and nothing earlier needs waiting for.
-@@ -7304,10 +7306,6 @@ impl Made {
+@@ -7898,10 +7900,6 @@ impl Made {
              core.counters.rise_by(Gauge::SpilledBytes, spilled);
              core.counters
                  .rise_by(Gauge::TextureOwnBytes, requirements.size);
@@ -118,7 +118,7 @@ index a4a4311547b7222682133b7a2a9958b53897080a..22224a29767fe8b03831b41d4b092dae
              (Backing::Own(memory, requirements.size, spilled), memory, 0)
          };
          self.backing = Some(backing);
-@@ -7320,6 +7318,11 @@ impl Made {
+@@ -7914,6 +7912,11 @@ impl Made {
          // SAFETY: the image is bound, of the plan's format, and has `info`'s usage.
          let usage = info.usage;
          let (sampled, storage) = unsafe { self.views(core, image, shape, plan, usage) }?;

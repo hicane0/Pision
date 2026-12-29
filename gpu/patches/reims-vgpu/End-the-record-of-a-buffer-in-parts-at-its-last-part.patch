@@ -36,10 +36,10 @@ Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
  7 files changed, 143 insertions(+), 47 deletions(-)
 
 diff --git a/crates/reims-vgpu-graphics/include/reims_graphics_wire.h b/crates/reims-vgpu-graphics/include/reims_graphics_wire.h
-index e3fe8b2a25122577af4f5edf75bd408bd3d566ad..1ea5bb3d96378c7d6de0cd5ad79a3c672cf06d20 100644
+index 3e70fb285a51b1a699f564b61e588c8647b9539d..4a9f339f72a51f84741a71446a62db5ade40f8cd 100644
 --- a/crates/reims-vgpu-graphics/include/reims_graphics_wire.h
 +++ b/crates/reims-vgpu-graphics/include/reims_graphics_wire.h
-@@ -4872,14 +4872,15 @@ typedef struct {
+@@ -4994,14 +4994,15 @@ typedef struct {
    uint64_t cb_obj_id;
    // The host's monotonic clock when the GPU started the work, in nanoseconds;
    // 0 when unknown (e.g. a recovery victim). For a command buffer the host
@@ -62,10 +62,10 @@ index e3fe8b2a25122577af4f5edf75bd408bd3d566ad..1ea5bb3d96378c7d6de0cd5ad79a3c67
    // An `RGFX_CB_*`.
    uint32_t status;
 diff --git a/crates/reims-vgpu-graphics/src/wire.rs b/crates/reims-vgpu-graphics/src/wire.rs
-index 4700d7409d89a07556d6b962a8a6c54d3d03aff9..fd3d7210e4014709ded2e8a7baa1483a0b634e2c 100644
+index 588bc831d9f9cdaf84dc338b9bae069ca342f262..f446c08ab0c4597950e7f30b26ebca037d0bd891 100644
 --- a/crates/reims-vgpu-graphics/src/wire.rs
 +++ b/crates/reims-vgpu-graphics/src/wire.rs
-@@ -3995,14 +3995,15 @@ pub struct RgfxCbComplete {
+@@ -4142,14 +4142,15 @@ pub struct RgfxCbComplete {
      pub cb_obj_id: u64,
      /// The host's monotonic clock when the GPU started the work, in nanoseconds;
      /// 0 when unknown (e.g. a recovery victim). For a command buffer the host
@@ -88,10 +88,10 @@ index 4700d7409d89a07556d6b962a8a6c54d3d03aff9..fd3d7210e4014709ded2e8a7baa1483a
      /// An `RGFX_CB_*`.
      pub status: u32,
 diff --git a/crates/reims-vgpu/src/graphics.rs b/crates/reims-vgpu/src/graphics.rs
-index fbfdd053b4dd03e66d73b825a880aeb76fb199d8..3d4d0d889342aea38ddb599ebc6509705546b8dc 100644
+index e974cc473aef64b14041a537f5d06f47b83590bb..0cfcb1412761e363f4618948a701aaa943ea5969 100644
 --- a/crates/reims-vgpu/src/graphics.rs
 +++ b/crates/reims-vgpu/src/graphics.rs
-@@ -5192,6 +5192,10 @@ impl<P: ApiPlatform> GraphicsControl<P> {
+@@ -5823,6 +5823,10 @@ impl<P: ApiPlatform> GraphicsControl<P> {
              let seqno = record.header.seqno;
              let gpu = (record.gpu_start_ns, record.gpu_end_ns);
              let handled = present::handled();
@@ -103,10 +103,10 @@ index fbfdd053b4dd03e66d73b825a880aeb76fb199d8..3d4d0d889342aea38ddb599ebc650970
              let then: Then = Box::new(move || {
                  // Its completion written: the answer's stamp, where it is on (`cb_times`).
 diff --git a/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs b/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
-index 63f41cea13c0fd4d0259f2888617ff3dc5657bc1..a0e227314b2b6de1e307afcf92db19b302764059 100644
+index bc3dfea3ad1a8c366493ad27e82678ee417b4c7c..d37f2500767ff362997cff5816de2c6b78bab78e 100644
 --- a/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
 +++ b/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
-@@ -3152,22 +3152,18 @@ impl<P: Platform> GraphicsDecoder<P> {
+@@ -3327,22 +3327,18 @@ impl<P: Platform> GraphicsDecoder<P> {
                  .watch(cb_obj_id, seqno, context, events.waits)
          });
          Box::new(move |info: CompletedInfo| {
@@ -138,7 +138,7 @@ index 63f41cea13c0fd4d0259f2888617ff3dc5657bc1..a0e227314b2b6de1e307afcf92db19b3
              };
              // The trip's stamps (`super::super::trip`): rt's handler's entry, and this one's, and
              // the buffer's GPU end for its queue's next take.
-@@ -15094,6 +15090,54 @@ mod tests {
+@@ -16359,6 +16355,54 @@ mod tests {
          );
      }
  
@@ -194,7 +194,7 @@ index 63f41cea13c0fd4d0259f2888617ff3dc5657bc1..a0e227314b2b6de1e307afcf92db19b3
      /// not be committed when its encoders end: a ticket issued before its begin is out until its
      /// last op.
 diff --git a/crates/reims-vgpu/src/graphics/decode/split.rs b/crates/reims-vgpu/src/graphics/decode/split.rs
-index 19229b6a7e7197af9f425d558d284cfd21535ebc..f7fb3b027c7ddfca83fb7c9fc21714a4fc2025dd 100644
+index 194a031914f9cf953d46242dfdc44de0fcef8828..bb7c860d39b1c2d8fe73cb3b3801db218fe67388 100644
 --- a/crates/reims-vgpu/src/graphics/decode/split.rs
 +++ b/crates/reims-vgpu/src/graphics/decode/split.rs
 @@ -179,22 +179,26 @@
@@ -235,7 +235,7 @@ index 19229b6a7e7197af9f425d558d284cfd21535ebc..f7fb3b027c7ddfca83fb7c9fc21714a4
  //! **Its parts' completions.** Each part before the last is marked to join the next one's
  //! completion as it is committed (`CommandBuffer::set_completion_joins_next`), so the platform may
 diff --git a/crates/reims-vgpu/src/graphics/present.rs b/crates/reims-vgpu/src/graphics/present.rs
-index addc9efbc0d6ba22697d3aff316cc0f6c2b65a17..71115dd24f2135ce565eff47f574f4bb1746999a 100644
+index a65bb071ec58461fa4befb27afff28c75508fd4d..4d94bd4d1f0cf77098b6b2ac00c367399b6bfea8 100644
 --- a/crates/reims-vgpu/src/graphics/present.rs
 +++ b/crates/reims-vgpu/src/graphics/present.rs
 @@ -138,10 +138,11 @@
@@ -254,7 +254,7 @@ index addc9efbc0d6ba22697d3aff316cc0f6c2b65a17..71115dd24f2135ce565eff47f574f4bb
  //! what its `CB_COMPLETE`'s times are. And where the present waited for its
  //! surface's fill, when that fill was seen done and the size of the surface's block. What it needs
  //! is kept only where the line is on ([`Late`]). The guest's `CB_SUBMITTED` is no stamp of the
-@@ -1075,6 +1076,24 @@ impl Handled {
+@@ -1130,6 +1131,24 @@ impl Handled {
          entered: 0,
          cut: Cut::Unknown,
      };
@@ -279,7 +279,7 @@ index addc9efbc0d6ba22697d3aff316cc0f6c2b65a17..71115dd24f2135ce565eff47f574f4bb
  }
  
  thread_local! {
-@@ -2282,6 +2301,26 @@ mod tests {
+@@ -2415,6 +2434,26 @@ mod tests {
          assert_eq!(Ran::before(10_000_000, 7_000_000, 4_000_000, whole), None);
      }
  
@@ -307,10 +307,10 @@ index addc9efbc0d6ba22697d3aff316cc0f6c2b65a17..71115dd24f2135ce565eff47f574f4bb
      /// thread runs it, and nothing outside it
      #[test]
 diff --git a/docs/graphics-kext/design.md b/docs/graphics-kext/design.md
-index 96c8cc8205bf86b936f027f2a454e426f3efdfef..fe99172a9c4388dfb3f312b82063c7acba40866b 100644
+index 12e55eb9b866f573228c329f0289f3bcaa744e17..bbf11460088a53593b759e2549b5ff55be49a809 100644
 --- a/docs/graphics-kext/design.md
 +++ b/docs/graphics-kext/design.md
-@@ -7270,8 +7270,8 @@ guest's own clock as it takes the record, and `GPUStartTime` with the record's
+@@ -7662,8 +7662,8 @@ guest's own clock as it takes the record, and `GPUStartTime` with the record's
  end less its start before that, no earlier than the buffer's post
  (`rgfxNoteGPUTimes:`, held by `test_reply_reader_completion`); a buffer with
  no times (a failed one) starts as it ends. A buffer committed in parts sends
@@ -321,7 +321,7 @@ index 96c8cc8205bf86b936f027f2a454e426f3efdfef..fe99172a9c4388dfb3f312b82063c7ac
  places the platform's GPU times on the device's clock as it writes the record
  (`reims-vgpu-graphics`'s `clock::runtime`), both by one paired read of the
  two clocks, so the run's length stays the GPU's: unchanged while the platform
-@@ -8399,13 +8399,16 @@ commit. Each outcome the new design allows is one of those two:
+@@ -8814,13 +8814,16 @@ commit. Each outcome the new design allows is one of those two:
    times": the GPU's waits between parts are for the host's walk, which a
    Mac's GPU, handed the whole buffer at its commit, never has; one buffer on
    both x86 Macs spans its encoders' GPU time summed, and macOS's compositor

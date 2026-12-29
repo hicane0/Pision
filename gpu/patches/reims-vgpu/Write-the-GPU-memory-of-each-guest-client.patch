@@ -35,10 +35,10 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  create mode 100644 crates/reims-vgpu-vulkan/src/rt_platform/clients.rs
 
 diff --git a/crates/reims-vgpu-c/include/reims_vgpu.h b/crates/reims-vgpu-c/include/reims_vgpu.h
-index ddb04ec98ce25cd87ab49e6e7bc14eaf60888881..04cb4a653dc246308992f047dbd0ff6af2d756b1 100644
+index ddbeb8f2fa34b809b6c0d4ea17915709c818ef7e..44d8d9c14f1bb6f0a26f9f666d3e735455bad1cc 100644
 --- a/crates/reims-vgpu-c/include/reims_vgpu.h
 +++ b/crates/reims-vgpu-c/include/reims_vgpu.h
-@@ -1232,6 +1232,17 @@ bool rvg_quiesce_for_exit(uint64_t timeout_ms);
+@@ -1310,6 +1310,17 @@ bool rvg_quiesce_for_exit(uint64_t timeout_ms);
  // back: never.
  void rvg_write_counts(void);
  
@@ -57,10 +57,10 @@ index ddb04ec98ce25cd87ab49e6e7bc14eaf60888881..04cb4a653dc246308992f047dbd0ff6a
  // its size, a power of two. The host maps it into the guest as BAR 2, once; it is memory of the
  // host's process (on Linux a shared mapping of a memfd of the library's, on macOS private
 diff --git a/crates/reims-vgpu-c/src/graphics.rs b/crates/reims-vgpu-c/src/graphics.rs
-index 10bc67d2e99556192730aff6973d651506bb8e34..1924767ec669c3fb784576c7b1523b4a9fa978c9 100644
+index e49c309d8d49bbb51a8600dccf37d9a7896d4dea..d08373e638ac1b465a7f6f72965b6740f5966ebc 100644
 --- a/crates/reims-vgpu-c/src/graphics.rs
 +++ b/crates/reims-vgpu-c/src/graphics.rs
-@@ -1033,6 +1033,27 @@ pub extern "C" fn rvg_write_counts() {
+@@ -1116,6 +1116,27 @@ pub extern "C" fn rvg_write_counts() {
      })
  }
  
@@ -89,10 +89,10 @@ index 10bc67d2e99556192730aff6973d651506bb8e34..1924767ec669c3fb784576c7b1523b4a
  /// its size, a power of two. The host maps it into the guest as BAR 2, once; it is memory of the
  /// host's process (on Linux a shared mapping of a memfd of the library's, on macOS private
 diff --git a/crates/reims-vgpu-c/tests/c/harness.c b/crates/reims-vgpu-c/tests/c/harness.c
-index 4dedb0c4f3b20785d8ad049257f4fec920e28e82..f62ee31a8f5d2f5a29a2e489c815b36ba41588c2 100644
+index aabc23937570a2e246d2ccba2540fa942b53a6b3..2d79a04ca8be869a877cf5abe204ab187290e95e 100644
 --- a/crates/reims-vgpu-c/tests/c/harness.c
 +++ b/crates/reims-vgpu-c/tests/c/harness.c
-@@ -658,6 +658,9 @@ int main(int argc, char **argv) {
+@@ -729,6 +729,9 @@ int main(int argc, char **argv) {
      /* As QEMU does when reims-ctl's report asks for them while the guest runs: the degradation
       * counts on stderr now, where they changed since the library last wrote them. */
      rvg_write_counts();
@@ -103,10 +103,10 @@ index 4dedb0c4f3b20785d8ad049257f4fec920e28e82..f62ee31a8f5d2f5a29a2e489c815b36b
       * may run; a second call answers at once, with the first answer. On false the harness ends as
       * QEMU then does: its streams flushed, then _Exit, which runs no exit handler. */
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform.rs b/crates/reims-vgpu-vulkan/src/rt_platform.rs
-index f06fb04c2106bf2ea8ef43052d67a60c5438cf76..11a177d07b716050613246dac9fe21879121d9e3 100644
+index 32d578e27c2c807acdf9ede4c00ee2e84cd136f0..0d24e5de144c215d6b847327fc3083eac963c795 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform.rs
-@@ -43,6 +43,7 @@ pub mod answers;
+@@ -46,6 +46,7 @@ pub mod answers;
  pub mod argument;
  pub mod blit;
  pub mod buffer;
@@ -115,10 +115,10 @@ index f06fb04c2106bf2ea8ef43052d67a60c5438cf76..11a177d07b716050613246dac9fe2187
  pub mod compute;
  pub mod copied;
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs b/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
-index 44235dc4e295b8d8cbb41a68bc8eb46aab12b19c..9cc03170498cffe07c9aaebe47713b6c8534b226 100644
+index 909a1907e2fee49d5ae597757c08d5f007d0e897..3fa6a7ca4c396d8e42bbc08a60f1179c57f27ef2 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
-@@ -737,6 +737,7 @@ impl RtBuffer {
+@@ -762,6 +762,7 @@ impl RtBuffer {
          let most = DEFERRED_FOR_MOST_NS[made_for].fetch_max(took, Ordering::Relaxed);
          crate::answer::count_kind_by(most_code, took.saturating_sub(most));
          made.set_tag(self.named.id());
@@ -671,10 +671,10 @@ index 0000000000000000000000000000000000000000..4cd35754401fddd977836d3ce8096db8
 +    }
 +}
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
-index e12ce5031abd35729d8a70162fcecf9008ad4b78..ddc7e14dbcfa4d616d6f8479910a98a53a2d7dfb 100644
+index aa751f4c944dec1a5dfa9f9cbff87513513be612..900418006e7bb0b8ebe75bc50ac92da16291f70c 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
-@@ -2488,6 +2488,13 @@ pub(super) fn gauges() -> Option<rt::Gauges> {
+@@ -2612,6 +2612,13 @@ pub(super) fn gauges() -> Option<rt::Gauges> {
      (COUNTERS.lock().as_ref()).map(|(counters, ..)| counters.gauges())
  }
  
@@ -689,7 +689,7 @@ index e12ce5031abd35729d8a70162fcecf9008ad4b78..ddc7e14dbcfa4d616d6f8479910a98a5
  /// diagnostic's read, by reims-vgpu's trip line; `None` before the device is made.
  pub fn live_blocks_now() -> Option<u64> {
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/fault.rs b/crates/reims-vgpu-vulkan/src/rt_platform/fault.rs
-index 2fa8d8f2a90fb513ae01f452daf5a98d8cafc583..6fe9783f5c6ee4cc17563aca4a5e82bd4a9484e4 100644
+index 03e64680a2690306e30d6339b72d70f7b1de437f..9514c748abdc26ab2f4797e59aa7f46f7cd00070 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/fault.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/fault.rs
 @@ -558,7 +558,7 @@ fn against(at: u64, loss: u64) -> String {
@@ -727,7 +727,7 @@ index 2fa8d8f2a90fb513ae01f452daf5a98d8cafc583..6fe9783f5c6ee4cc17563aca4a5e82bd
      /// Tells it `id`: one store.
      fn name_id(&self, id: u64) {
          self.id.store(id, Ordering::Relaxed);
-@@ -2014,6 +2026,9 @@ pub trait LiveObjects: Send + Sync {
+@@ -2031,6 +2043,9 @@ pub trait LiveObjects: Send + Sync {
      fn walk(&self) -> Walked;
      /// Whether the tables are still there: false once their decoder went.
      fn live(&self) -> bool;
@@ -737,7 +737,7 @@ index 2fa8d8f2a90fb513ae01f452daf5a98d8cafc583..6fe9783f5c6ee4cc17563aca4a5e82bd
  }
  
  /// The kind of import block `id` is: a live dma-buf import of the device's, a copy of host pages
-@@ -2258,6 +2273,7 @@ impl FaultWatch {
+@@ -2275,6 +2290,7 @@ impl FaultWatch {
  
      /// Walks `tables` too at the loss, and no longer those whose decoder went.
      pub fn watch(&self, tables: Arc<dyn LiveObjects>) {
@@ -746,7 +746,7 @@ index 2fa8d8f2a90fb513ae01f452daf5a98d8cafc583..6fe9783f5c6ee4cc17563aca4a5e82bd
          all.retain(|t| t.live());
          all.push(tables);
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/gauge_log.rs b/crates/reims-vgpu-vulkan/src/rt_platform/gauge_log.rs
-index f0ddfe388c35eb18d859e3faff87a402202d9193..5103e9f6803c3e0d1a1a71dd4388fff6568d3cd0 100644
+index 99adf189fd761d98f1105b826a9da2ff15623d94..cdaa93d3455f11761122ae459cfff4361b1baa88 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/gauge_log.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/gauge_log.rs
 @@ -57,6 +57,9 @@
@@ -804,10 +804,10 @@ index f0ddfe388c35eb18d859e3faff87a402202d9193..5103e9f6803c3e0d1a1a71dd4388fff6
          if let Some(metrics) = super::device::metrics() {
              let now = idle_line(&metrics);
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/heap.rs b/crates/reims-vgpu-vulkan/src/rt_platform/heap.rs
-index 8f41cc42e2b02e9d0c0b5749ebb0a9771d1cf0df..1a1183367709c60ff74f1dd2304b0d27d7aed197 100644
+index 36d1b56515185c21a7692b325bc2dfa3e8d2a23c..72ce7867c15e3f2bd334bb515e0a9c68e81a61b9 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/heap.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/heap.rs
-@@ -186,6 +186,11 @@ impl RtHeap {
+@@ -187,6 +187,11 @@ impl RtHeap {
          self.copied.as_ref()
      }
  
@@ -820,10 +820,10 @@ index 8f41cc42e2b02e9d0c0b5749ebb0a9771d1cf0df..1a1183367709c60ff74f1dd2304b0d27
      pub fn block_id(&self) -> rt::BlockId {
          self.block.id
 diff --git a/crates/reims-vgpu/src/graphics.rs b/crates/reims-vgpu/src/graphics.rs
-index 8661e1cfc9ca6252e462d34751faae3c9812f4b6..fbfdd053b4dd03e66d73b825a880aeb76fb199d8 100644
+index 8f65efeccc364196f735d98a3c384badd30a6eb8..e974cc473aef64b14041a537f5d06f47b83590bb 100644
 --- a/crates/reims-vgpu/src/graphics.rs
 +++ b/crates/reims-vgpu/src/graphics.rs
-@@ -2622,6 +2622,13 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
+@@ -3104,6 +3104,13 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
          })
      }
  
@@ -837,7 +837,7 @@ index 8661e1cfc9ca6252e462d34751faae3c9812f4b6..fbfdd053b4dd03e66d73b825a880aeb7
      /// Writes the process's degradation counts on stderr now, as a device's reset and the
      /// process's exit do (`reims_vgpu_vulkan::answer::write_counts`): the line of every kind
      /// counted since the process began, where any was and where it changed since it was last
-@@ -3952,6 +3959,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
+@@ -4527,6 +4534,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
              let decoder = self.decoder();
              // Its compiles first, so none stores a pipeline in the table its close empties.
              self.pending.cancel_context(context);
@@ -846,10 +846,10 @@ index 8661e1cfc9ca6252e462d34751faae3c9812f4b6..fbfdd053b4dd03e66d73b825a880aeb7
              self.pool.context_closed(context);
              self.create_parts.context_closed(context);
 diff --git a/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs b/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
-index 8c807fe0780db2df3e4b26afb41eb16fb7c1ed3e..63f41cea13c0fd4d0259f2888617ff3dc5657bc1 100644
+index d0967f996a6e66f982ce14fd228edcf190ebb0db..bc3dfea3ad1a8c366493ad27e82678ee417b4c7c 100644
 --- a/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
 +++ b/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
-@@ -11193,6 +11193,7 @@ mod tests {
+@@ -12450,6 +12450,7 @@ mod tests {
          };
          use reims_vgpu_vulkan::RtPlatform;
          use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
@@ -857,7 +857,7 @@ index 8c807fe0780db2df3e4b26afb41eb16fb7c1ed3e..63f41cea13c0fd4d0259f2888617ff3d
  
          use crate::platform::ApiPlatform as _;
  
-@@ -11364,6 +11365,25 @@ mod tests {
+@@ -12621,6 +12622,25 @@ mod tests {
          };
          let bytes = read(&mut dec, obj(2, 20));
          assert_eq!(texels(&bytes), W * H, "first texels {:02x?}", &bytes[..16]);
@@ -883,7 +883,7 @@ index 8c807fe0780db2df3e4b26afb41eb16fb7c1ed3e..63f41cea13c0fd4d0259f2888617ff3d
  
          // Process 1 closes: process 2's texture reads its colour still.
          dec.set_context(None);
-@@ -11376,6 +11396,8 @@ mod tests {
+@@ -12633,6 +12653,8 @@ mod tests {
              "after the close {:02x?}",
              &bytes[..16]
          );
@@ -893,10 +893,10 @@ index 8c807fe0780db2df3e4b26afb41eb16fb7c1ed3e..63f41cea13c0fd4d0259f2888617ff3d
          dec.drop_context(&device, 2);
      }
 diff --git a/crates/reims-vgpu/src/graphics/decode/tables.rs b/crates/reims-vgpu/src/graphics/decode/tables.rs
-index 016cc4ab671da2330008fedec59ce2791d7e78ac..9d595b64f9cdd29be4a516a64d35ca15b5982b61 100644
+index 4b507b014382df1d378a101dc9222a78cd59596b..4eec350abd18e78ae2ed36426c9cf3652df64e26 100644
 --- a/crates/reims-vgpu/src/graphics/decode/tables.rs
 +++ b/crates/reims-vgpu/src/graphics/decode/tables.rs
-@@ -741,9 +741,11 @@ fn name_for_loss<P: Platform>(id: u64, entry: &Entry<P>) {
+@@ -784,9 +784,11 @@ fn name_for_loss<P: Platform>(id: u64, entry: &Entry<P>) {
          }
          _ => return,
      };
@@ -981,18 +981,18 @@ index 3fb0b6f6a1a37892bf9f975e0487c27586cf4dbc..cf8ebf1cd2476deadbf7099e19f84343
          }
      }
 diff --git a/docs/api.md b/docs/api.md
-index 2b2c6f64911a7070e1257953513e36325ea48138..25b9f9a517deda11414fc057cf08ad23d54df9cf 100644
+index 86affb0e5d5187bf2225724f97f9f3946d2acc8c..56623e2733fbd6e454b6140568dbf3b4af4f12b8 100644
 --- a/docs/api.md
 +++ b/docs/api.md
-@@ -556,6 +556,7 @@ Objective-C.
+@@ -591,6 +591,7 @@ Objective-C.
  | status | `rvg_status_message` |
  | the process's exit | `rvg_quiesce_for_exit` |
  | the process's degradation counts | `rvg_write_counts` |
 +| a guest process's name, for the log | `rvg_name_context` |
  | the Wi-Fi device | `RVG_WIRELESS_PCI_VENDOR_ID` 0x14e4, `RVG_WIRELESS_PCI_CLASS` 0x28000, `RVG_WIRELESS_PCI_BAR_REGISTERS` 0, `RVG_WIRELESS_REGISTERS_SIZE` 32 KiB, `RVG_WIRELESS_PCI_BAR_MEMORY` 2, `RVG_WIRELESS_MEMORY_SIZE` 4 MiB, `RVG_WIRELESS_CONFIG_WINDOW_A` 0x80 and `_B` 0x70, `RVG_WIRELESS_CONFIG_METHOD_ARGC` 0xe8, `_ARGS` 0xec, `_RET` 0xf8, `_NAME` 0xfc and `_MAX_ARGS` 3; `RvgWirelessDeviceConfig`, `RvgWirelessCallbacks` and its function types; `rvg_wireless_device_create`, `_release`, `_mmio_read`, `_mmio_write`, `_config_write`, `_reset`, `_write_counts` |
  | the Bluetooth device | `RVG_BLUETOOTH_PCI_VENDOR_ID` 0x8086, `_PCI_DEVICE_ID` 0x6a8, `_PCI_CLASS` 0x78000, `RVG_BLUETOOTH_CONFIG_METHOD_ARGC` 0xe8, `_ARGS` 0xec, `_RET` 0xf8, `_NAME` 0xfc and `_MAX_ARGS` 3, `RVG_BLUETOOTH_MAX_PENDING` 64 KiB; `RvgBluetoothDeviceConfig`, `RvgBluetoothCallbacks`, `RvgBluetoothBytesWaitingFn`; `rvg_bluetooth_device_create`, `_release`, `_write`, `_read`, `_pending`, `_config_write`, `_reset`, `_write_counts` |
- | the device | `RvgGraphicsDeviceConfig`, `RvgGuestArch`, `RvgGraphicsCallbacks` and its function types, `RvgCursorGlyph`, `RvgDisplayCoord`, `RvgMemoryMap`, `RvgMemoryRange`, `RvgMemoryRangeFile`; `rvg_graphics_device_create`, `_release`, `_region`, `_mmio_read`, `_mmio_write_taking`, `_doorbell_write`, `_set_doorbell`, `_reset`, `_read_display`, `_cursor_position`, `_read_display_at`, `_cursor_position_at`, `_pool_added`, `_pool_removed`, `_pool_grow`, `_pool_range`, `_scanouts`, `_scanouts_open`, `_set_display_connected` |
-@@ -655,6 +656,7 @@ returns. The library logs through the `log` crate; a Rust host installs its own
+ | the device | `RvgGraphicsDeviceConfig`, `RvgGuestArch`, `RvgGraphicsCallbacks` and its function types, `RvgCursorGlyph`, `RvgDisplayCoord`, `RvgDisplayFrame`, `RvgMemoryMap`, `RvgMemoryRange`, `RvgMemoryRangeFile`; `rvg_graphics_device_create`, `_release`, `_region`, `_mmio_read`, `_mmio_write_taking`, `_doorbell_write`, `_set_doorbell`, `_reset`, `_read_display`, `_cursor_position`, `_read_display_at`, `_display_frame_at`, `_cursor_position_at`, `_pool_added`, `_pool_removed`, `_pool_range`, `_scanouts`, `_scanouts_open`, `_set_display_connected`; `rvg_display_frame_release` |
+@@ -689,6 +690,7 @@ returns. The library logs through the `log` crate; a Rust host installs its own
  | `rvg_graphics_device_release` | the window table's `destroy`, on the calling thread unless a window callback runs then; the device table's where it drops the last of its closures, as for a table with no functions | a `pool_add` or `pool_remove` the pool's thread began before the release closed the pool, at its start; the other threads end and the destroy runs afterwards, but the release of the process's last device waits at most 5 s for its threads, its objects and their GPU work ("The process's exit") |
  | `rvg_quiesce_for_exit` | never | the library's calls in progress on other threads, and the GPU's work, until its bound |
  | `rvg_write_counts` | never | nothing |

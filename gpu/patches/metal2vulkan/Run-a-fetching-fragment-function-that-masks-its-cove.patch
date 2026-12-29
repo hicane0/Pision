@@ -22,14 +22,14 @@ This is exact, not an approximation: an Apple M6 under macOS 27.2.1 gives each
 of the 256 samples of the new runtime test's draw the value the test expects,
 in pixels that hold two colours included.
 
-Bump SEMANTICS_VERSION to 2495 to retire the cached refusals.
+Bump SEMANTICS_VERSION to 2535 to retire the cached refusals.
 
 Upstream-Status: Pending
 
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
 ---
- .../metal2vulkan-runtime/src/tests/labels.rs  |   3 +
+ .../metal2vulkan-runtime/src/tests/labels.rs  |   4 +-
  crates/metal2vulkan-runtime/src/tests/mod.rs  |   2 +
  .../src/tests/own_coverage.rs                 | 329 ++++++++++++++++++
  crates/metal2vulkan/src/cache/codec.rs        |   2 +-
@@ -40,36 +40,44 @@ Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
  crates/metal2vulkan/src/pipeline/stage_io.rs  |   5 +
  .../src/tests/engine_coverage_loop.rs         | 188 +++++++++-
  docs/API.md                                   |   7 +-
- 11 files changed, 656 insertions(+), 7 deletions(-)
+ 11 files changed, 656 insertions(+), 8 deletions(-)
  create mode 100644 crates/metal2vulkan-runtime/src/tests/own_coverage.rs
 
 diff --git a/crates/metal2vulkan-runtime/src/tests/labels.rs b/crates/metal2vulkan-runtime/src/tests/labels.rs
-index a6efcb56cb59f556e5a420ce5ef4cbdc526d322e..2ed99e14e2bccfc9f8dcce2faa1c3b71e269d6ae 100644
+index 35f6f7f2234689fbc42955302ab47a8d1dc7d8a3..12be7decedff192dcb8e123ab4389a4c1d07245f 100644
 --- a/crates/metal2vulkan-runtime/src/tests/labels.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
-@@ -464,6 +464,9 @@ labels! {
-     ExportSubmits = "export_submits",
-     ExportedOvers = "exported_overs",
-     ExtendedRangeArgumentBuffer = "extended_range_argument_buffer",
+@@ -542,6 +542,9 @@ labels! {
+     ExtendedRangeBgraInput = "extended_range_bgra_input",
+     ExtendedRangeBgraSamples = "extended_range_bgra_samples",
+     ExtendedRangeBgraSamplesInput = "extended_range_bgra_samples_input",
 +    OwnCoverage = "own_coverage",
 +    PaddedPhotoPlanes = "padded_photo_planes",
 +    PaddedPhotoHeap = "padded_photo_heap",
      ExtendedRangeKernels = "extended_range_kernels",
+     ExtendedRangePrivate = "extended_range_private",
      ExtendedRangeMipmaps = "extended_range_mipmaps",
-     ExtendedRangeSrgbBlends = "extended_range_srgb_blends",
+@@ -1048,7 +1051,6 @@ labels! {
+     PaddedPhotoDraw = "padded_photo_draw",
+     PaddedPhotoHandles = "padded_photo_handles",
+     PaddedPhotoIntegers = "padded_photo_integers",
+-    PaddedPhotoPlanes = "padded_photo_planes",
+     PaddedPhotoStorage = "padded_photo_storage",
+     PaddedPhotoSurface = "padded_photo_surface",
+     PaddedPhotoTime = "padded_photo_time",
 diff --git a/crates/metal2vulkan-runtime/src/tests/mod.rs b/crates/metal2vulkan-runtime/src/tests/mod.rs
-index 247181f6582cac1445516801000c45a4b2e76d64..968a058a69f5a1bb193e05c025657c18b51e7780 100644
+index 33c6afe1131ac4f3900603930e3e4a77b4db777a..49a41336b29807f439fc0b29a572a5d1cf14acde 100644
 --- a/crates/metal2vulkan-runtime/src/tests/mod.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/mod.rs
-@@ -169,6 +169,8 @@ mod over_aliases;
- mod over_attachment_backs;
- mod over_causes;
- mod over_reads;
+@@ -191,6 +191,8 @@ mod over_reads;
+ mod padded_handles;
+ mod page_places;
+ mod partial_copies;
 +#[cfg(any(m2v_gpu, m2v_cpu_icd))]
 +mod own_coverage;
  mod pass;
+ mod pass_barriers;
  mod pass_counts;
- mod patch;
 diff --git a/crates/metal2vulkan-runtime/src/tests/own_coverage.rs b/crates/metal2vulkan-runtime/src/tests/own_coverage.rs
 new file mode 100644
 index 0000000000000000000000000000000000000000..47ebb2dd80d3cba440ca1adb31a01cfe4c215063
@@ -406,10 +414,10 @@ index 0000000000000000000000000000000000000000..47ebb2dd80d3cba440ca1adb31a01cfe
 +    });
 +}
 diff --git a/crates/metal2vulkan/src/cache/codec.rs b/crates/metal2vulkan/src/cache/codec.rs
-index 09ddd0444de78b0b7eab6b5b95e5115275ed9f2e..dd4b728eb65695288e4886b2a7cc5450fdcb91c2 100644
+index e19a5fbea0365a052e435c3e3b64afe810e86eec..b96f8f4e323587e28836930c467db46712595aaa 100644
 --- a/crates/metal2vulkan/src/cache/codec.rs
 +++ b/crates/metal2vulkan/src/cache/codec.rs
-@@ -1174,7 +1174,7 @@ codec_enum! {
+@@ -1165,7 +1165,7 @@ codec_enum! {
      }
      IoInterpolation { Flat, Smooth { sampling, perspective } }
      IoSampling { Center, Centroid, Sample, Interpolant { center, centroid, sample } }
@@ -419,20 +427,20 @@ index 09ddd0444de78b0b7eab6b5b95e5115275ed9f2e..dd4b728eb65695288e4886b2a7cc5450
          Unorm { bits }, Snorm { bits, blended }, Srgb, FloatTowardZero { mantissa, signed }, Device,
          FloatNearestEven { mantissa, signed }, BlendedNearestEven { mantissa, signed },
 diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
-index b66b2796d6174ecc1fe1087810edaee8fe477111..3ccdec2cb6bbfb00d7ee15ed707e221cf6a42371 100644
+index fcf5830c11a71a9e6e5f3e8b1c88ac7af063e0ad..b498692e3e91eb338693a84c1ad5a5f996c6870a 100644
 --- a/crates/metal2vulkan/src/cache/mod.rs
 +++ b/crates/metal2vulkan/src/cache/mod.rs
 @@ -60,7 +60,7 @@ mod tests;
  /// unchanged version, and its bless records the version. Independent of the crate's version and of
  /// [`ARTIFACT_FORMAT_VERSION`]. The commit that bumps it says what changed; this comment keeps no
  /// history.
--pub const SEMANTICS_VERSION: u32 = 2510;
-+pub const SEMANTICS_VERSION: u32 = 2511;
+-pub const SEMANTICS_VERSION: u32 = 2534;
++pub const SEMANTICS_VERSION: u32 = 2535;
  
  /// The byte-layout version of encoded artifacts (`CompiledFunction::to_bytes` and the
  /// [`PipelineArtifact`] encodings). Every encoded artifact carries it, and a decode under another
 diff --git a/crates/metal2vulkan/src/error/mod.rs b/crates/metal2vulkan/src/error/mod.rs
-index 7a8aebe2a1c4cb7cc09f7b698b68058f5793b341..09303edbfc7b6390c8b10bf2795b49ff0a741ad5 100644
+index be4bf6f947889bc20ebf4186b73eaf8efc24bc32..1a57f1cc2bed15db04ceec495b8fd0e8ec77b542 100644
 --- a/crates/metal2vulkan/src/error/mod.rs
 +++ b/crates/metal2vulkan/src/error/mod.rs
 @@ -837,7 +837,9 @@ pub enum Feature {
@@ -447,7 +455,7 @@ index 7a8aebe2a1c4cb7cc09f7b698b68058f5793b341..09303edbfc7b6390c8b10bf2795b49ff
      /// Too many interface components or locations.
      InterfaceComponents,
 diff --git a/crates/metal2vulkan/src/lower/fragment/coverage.rs b/crates/metal2vulkan/src/lower/fragment/coverage.rs
-index c3b2af36d3803940efb86ca0ddb17f6d55845016..36c7974014ad922bc1b502f60384f73c73addfaf 100644
+index 50ff642aaefb05056e83b356afc19a416e27e982..742c34fc0895678d6aff3e93453b1efc78f11a25 100644
 --- a/crates/metal2vulkan/src/lower/fragment/coverage.rs
 +++ b/crates/metal2vulkan/src/lower/fragment/coverage.rs
 @@ -47,6 +47,18 @@
@@ -476,7 +484,7 @@ index c3b2af36d3803940efb86ca0ddb17f6d55845016..36c7974014ad922bc1b502f60384f73c
 -use crate::air::ir::{ArgIdx, Body, Value};
 +use crate::air::ir::{ArgIdx, BinOp as AirBinOp, Body, InstKind, Value};
  use crate::device::requirements::VkFeature;
- use crate::error::{Error, InternalError, InternalKind};
+ use crate::error::{invariant, Error};
  use crate::lower::arith::legal::form_on;
 @@ -76,6 +88,7 @@ use crate::spirv::builder::{FunctionBuilder, ModuleBuilder};
  use crate::spirv::error::BResult;
@@ -486,7 +494,7 @@ index c3b2af36d3803940efb86ca0ddb17f6d55845016..36c7974014ad922bc1b502f60384f73c
  
  /// The fragment family's plan for a function that reads `[[sample_mask]]` and that Metal runs
  /// once per covered sample.
-@@ -264,6 +277,10 @@ pub(super) fn most_samples(limits: &crate::device::Limits) -> u32 {
+@@ -261,6 +274,10 @@ pub(super) fn most_samples(limits: &crate::device::Limits) -> u32 {
  /// (`StageIo::coverage_loop`).
  pub(super) fn finish(cx: &mut SelectCx<'_>) -> Result<(), Error> {
      let Some(plan) = cx.families.fragment.coverage else {
@@ -497,7 +505,7 @@ index c3b2af36d3803940efb86ca0ddb17f6d55845016..36c7974014ad922bc1b502f60384f73c
          return Ok(());
      };
      let late = if !cx.families.fragment.discards.is_empty() {
-@@ -289,6 +306,102 @@ pub(super) fn finish(cx: &mut SelectCx<'_>) -> Result<(), Error> {
+@@ -286,6 +303,102 @@ pub(super) fn finish(cx: &mut SelectCx<'_>) -> Result<(), Error> {
      Ok(())
  }
  
@@ -599,9 +607,9 @@ index c3b2af36d3803940efb86ca0ddb17f6d55845016..36c7974014ad922bc1b502f60384f73c
 +
  /// Declare the `Private u32` the loop hands each pass its sample index in.
  pub(super) fn declare(mb: &mut ModuleBuilder, plan: &Plan) -> BResult<Option<GlobalId>> {
-     if !plan.families.fragment.coverage.is_some_and(|c| c.looped) {
+     if !super::loops(plan) {
 diff --git a/crates/metal2vulkan/src/pipeline/link/graphics.rs b/crates/metal2vulkan/src/pipeline/link/graphics.rs
-index 3c892036080048aab07301ab7f0a073132bc4f12..eabb00e271722d6eb7c408f96d666f823923e68a 100644
+index 6bb49369a33af5f57218702d82c7aaee7c919671..c83df449a97d8d8a93333a1f1ef076052b042524 100644
 --- a/crates/metal2vulkan/src/pipeline/link/graphics.rs
 +++ b/crates/metal2vulkan/src/pipeline/link/graphics.rs
 @@ -93,7 +93,10 @@
@@ -616,7 +624,7 @@ index 3c892036080048aab07301ab7f0a073132bc4f12..eabb00e271722d6eb7c408f96d666f82
  //!   has no pixel form for where Vulkan evaluates them, as a pixel-rate function does:
  //!   `[[position]]`'s z and w (the interpolated depth and `1/w`, at a position Vulkan does not
  //!   state), `[[point_coord]]` ("the fragment center, or the location of a sample"),
-@@ -973,6 +976,7 @@ fn sample_invocations(
+@@ -929,6 +932,7 @@ fn sample_invocations(
                      Unsupported::not_representable(Feature::PixelCoverageAtSampleRate).into(),
                  )
              }
@@ -625,10 +633,10 @@ index 3c892036080048aab07301ab7f0a073132bc4f12..eabb00e271722d6eb7c408f96d666f82
      }
      // Compiled for a multisampled pipeline, the function reads `[[position]]`'s x and y and
 diff --git a/crates/metal2vulkan/src/pipeline/stage_io.rs b/crates/metal2vulkan/src/pipeline/stage_io.rs
-index cab84d6ae20d5245fb35cca48aceacec2aa934de..a09252e7a5ff53bdf80e97a601797959df75118b 100644
+index 90fb811febabf1921a89968809c35c7fbb7f955a..82b9160a573306d8f0385b88db89b04e62bb5f8e 100644
 --- a/crates/metal2vulkan/src/pipeline/stage_io.rs
 +++ b/crates/metal2vulkan/src/pipeline/stage_io.rs
-@@ -426,6 +426,11 @@ pub enum CoverageLoop {
+@@ -447,6 +447,11 @@ pub enum CoverageLoop {
      /// The function cannot loop over its covered samples: link refuses it in a pipeline of more
      /// than one sample for this reason.
      Refused(CoverageLoopRefusal),
@@ -641,10 +649,10 @@ index cab84d6ae20d5245fb35cca48aceacec2aa934de..a09252e7a5ff53bdf80e97a601797959
  
  /// Why a fragment function that reads `[[sample_mask]]` and runs once per sample on Metal has no
 diff --git a/crates/metal2vulkan/src/tests/engine_coverage_loop.rs b/crates/metal2vulkan/src/tests/engine_coverage_loop.rs
-index bfb4ceaa90c47d0855b3a73beeb107ed1fe6a998..7c68be98e243cb13f8dc2b58f096dea221c7c4a2 100644
+index da80eeec83deff655ff597b8e7cdc533bcb59698..871fa11987b079ce9e3f0861969824a4049cb115 100644
 --- a/crates/metal2vulkan/src/tests/engine_coverage_loop.rs
 +++ b/crates/metal2vulkan/src/tests/engine_coverage_loop.rs
-@@ -30,6 +30,10 @@
+@@ -33,6 +33,10 @@
  //! - The looping functions' sample-qualified varyings are read at every sample a pipeline of the
  //!   device may have, by constant, before the loop, where the whole quad runs, on every profile.
  //!
@@ -655,7 +663,7 @@ index bfb4ceaa90c47d0855b3a73beeb107ed1fe6a998..7c68be98e243cb13f8dc2b58f096dea2
  //! Every pipeline that compiles passes L3 (`spirv-val` and requirements within the profile).
  //! `llvm-as` assembles the fixtures; a missing tool skips visibly. No GPU is used.
  
-@@ -46,7 +50,7 @@ use crate::pipeline::descriptor::{
+@@ -49,7 +53,7 @@ use crate::pipeline::descriptor::{
  };
  use crate::pipeline::lower_inputs::LoweringInputs;
  use crate::pipeline::stage_io::{CoverageLoop, CoverageLoopRefusal};
@@ -664,9 +672,9 @@ index bfb4ceaa90c47d0855b3a73beeb107ed1fe6a998..7c68be98e243cb13f8dc2b58f096dea2
  use crate::pipeline::RenderPipeline;
  use crate::spirv::testing::check_words_valid;
  
-@@ -768,3 +772,185 @@ fn coverage_reading_color_writers_run_as_the_device_runs_them() {
+@@ -957,3 +961,185 @@ fn a_looping_function_reads_its_interpolant_at_every_sample_before_the_loop() {
+         assert!(checked >= 6, "{what}: {checked} profiles");
      }
-     assert!(plain >= 12, "{plain} compiled as written");
  }
 +
 +/// A module of one fragment function, `own`, that reads color attachment 0 (`%0`), the coverage
@@ -851,10 +859,10 @@ index bfb4ceaa90c47d0855b3a73beeb107ed1fe6a998..7c68be98e243cb13f8dc2b58f096dea2
 +    assert!(kept > 0);
 +}
 diff --git a/docs/API.md b/docs/API.md
-index cb3d8c159f582088516bba89921c682c73883418..dcd57a71d305033c6e4e08167252a0354c4c9e15 100644
+index 7240d555ca279340b1801c54d8165504269b4cb6..ab2d0b9830667c90fb861aa0605c355cb9c62770 100644
 --- a/docs/API.md
 +++ b/docs/API.md
-@@ -2898,7 +2898,12 @@ category, and says what makes an operation carry the note and what may differ. E
+@@ -3068,7 +3068,12 @@ category, and says what makes an operation carry the note and what may differ. E
    every device. The samples Metal writes are written, but each with the last
    pass's outputs, where Metal writes each sample's from that sample's run: equal where every pass
    computes the same outputs. Vulkan hands an invocation under sample shading only its own sample's

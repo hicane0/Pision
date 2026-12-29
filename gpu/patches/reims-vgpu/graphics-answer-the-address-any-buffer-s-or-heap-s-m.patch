@@ -30,15 +30,15 @@ Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
  .../src/graphics/decode/argument.rs           | 234 ++++++++++++++++++
  .../reims-vgpu/src/graphics/decode/escape.rs  |  13 +-
  crates/reims-vgpu/src/graphics/decode/mod.rs  |   4 +-
- .../src/graphics/decode/surface_pages.rs      |  74 +++---
+ .../src/graphics/decode/surface_pages.rs      |  63 +++--
  .../reims-vgpu/src/graphics/decode/tables.rs  |   9 +-
- 8 files changed, 336 insertions(+), 69 deletions(-)
+ 8 files changed, 336 insertions(+), 58 deletions(-)
 
 diff --git a/crates/reims-vgpu-graphics/include/reims_graphics_wire.h b/crates/reims-vgpu-graphics/include/reims_graphics_wire.h
-index 2ce88047b2f67eb9c501070641a9a19ee65334a4..86e47cc8f752d452301bf60d631a1d5e6a2b5194 100644
+index 25fcbd171d94cf08233f9daf244860a31f3262e8..4a202a28b1c9d14b5e86318ec712a147d739f6e4 100644
 --- a/crates/reims-vgpu-graphics/include/reims_graphics_wire.h
 +++ b/crates/reims-vgpu-graphics/include/reims_graphics_wire.h
-@@ -2765,17 +2765,22 @@
+@@ -2830,17 +2830,22 @@
  // answer gave it plus the span's offset in the block, else the guest's own pick. Not answered.
  #define RGFX_CMD_HEAP_OVER_POOL 572
  
@@ -72,7 +72,7 @@ index 2ce88047b2f67eb9c501070641a9a19ee65334a4..86e47cc8f752d452301bf60d631a1d5e
  #define RGFX_CMD_PAGES_BUFFER_ADDRESS 573
  
  // Command `SHARED_TEXTURE_CREATE` ([`RgfxSharedTextureCreate`]), where the host offers
-@@ -7641,12 +7646,12 @@ typedef struct {
+@@ -7765,12 +7770,12 @@ typedef struct {
    uint64_t gpu_address;
  } RgfxPagesAnswer;
  
@@ -88,10 +88,10 @@ index 2ce88047b2f67eb9c501070641a9a19ee65334a4..86e47cc8f752d452301bf60d631a1d5e
  } RgfxPagesBufferAddress;
  
 diff --git a/crates/reims-vgpu-graphics/src/wire.rs b/crates/reims-vgpu-graphics/src/wire.rs
-index d2688d201775de1d75f228c9b11f27612f633d46..5be0193a0e8c398a8daa18c1c66d6f4cfe9174f4 100644
+index 3cba5af3ec16853289acefe824d8162d382205eb..ee0bc6474842d8511c92fc9d19aa0fbff0ca8698 100644
 --- a/crates/reims-vgpu-graphics/src/wire.rs
 +++ b/crates/reims-vgpu-graphics/src/wire.rs
-@@ -1547,17 +1547,22 @@ pub const RGFX_CMD_BUFFER_ESCAPED: u32 = 0x23b;
+@@ -1607,17 +1607,22 @@ pub const RGFX_CMD_BUFFER_ESCAPED: u32 = 0x23b;
  /// where the guest took [`RGFX_FEATURE_POOL_ADDRESSES`], the block's GPU address as its take's
  /// answer gave it plus the span's offset in the block, else the guest's own pick. Not answered.
  pub const RGFX_CMD_HEAP_OVER_POOL: u32 = 0x23c;
@@ -125,7 +125,7 @@ index d2688d201775de1d75f228c9b11f27612f633d46..5be0193a0e8c398a8daa18c1c66d6f4c
  pub const RGFX_CMD_PAGES_BUFFER_ADDRESS: u32 = 0x23d;
  /// Command `SHARED_TEXTURE_CREATE` ([`RgfxSharedTextureCreate`]), where the host offers
  /// [`RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES`]: a texture of shape `desc` that other processes may
-@@ -4385,7 +4390,7 @@ pub struct RgfxBufferEscaped {
+@@ -4542,7 +4547,7 @@ pub struct RgfxBufferEscaped {
      pub reserved_1c: u32,
  }
  
@@ -134,7 +134,7 @@ index d2688d201775de1d75f228c9b11f27612f633d46..5be0193a0e8c398a8daa18c1c66d6f4c
  /// [`RgfxPagesAnswer`].
  #[repr(C)]
  #[derive(
-@@ -4394,7 +4399,7 @@ pub struct RgfxBufferEscaped {
+@@ -4551,7 +4556,7 @@ pub struct RgfxBufferEscaped {
  pub struct RgfxPagesBufferAddress {
      /// [`RGFX_CMD_PAGES_BUFFER_ADDRESS`].
      pub header: RgfxMsgHeader,
@@ -144,10 +144,10 @@ index d2688d201775de1d75f228c9b11f27612f633d46..5be0193a0e8c398a8daa18c1c66d6f4c
  }
  
 diff --git a/crates/reims-vgpu/src/graphics.rs b/crates/reims-vgpu/src/graphics.rs
-index 3a8a6188becc3308251ae2c98eb265f5d887ba0e..92188d28010e11f8eae0152ae7aa9fc9128fc95c 100644
+index f18c1325082c8831bcd195b9f1ece06eeb6606c4..07169f41c739f4ef4726e9f0104773d03f343e5d 100644
 --- a/crates/reims-vgpu/src/graphics.rs
 +++ b/crates/reims-vgpu/src/graphics.rs
-@@ -6069,11 +6069,10 @@ impl<P: ApiPlatform> GraphicsControl<P> {
+@@ -6725,11 +6725,10 @@ impl<P: ApiPlatform> GraphicsControl<P> {
      }
  
      /// A `PAGES_BUFFER_ADDRESS` from ring 0, answered at once through `poster` with the GPU
@@ -423,7 +423,7 @@ index e57130970a300f1bbca86c63f9000703f48335a9..d304bacff9d8ed5066a9ae6976dc5303
      fn first_wrong(got: &[u32], want: &[u32]) -> Option<(usize, u32, u32, usize)> {
          assert_eq!(got.len(), want.len());
 diff --git a/crates/reims-vgpu/src/graphics/decode/escape.rs b/crates/reims-vgpu/src/graphics/decode/escape.rs
-index a9e8a55ff73de8ef7f13e41644286009ee8c2e46..c51c71745c8150f61e6f9b13ebd6b8be8812a3b6 100644
+index 8f8070bcd78732fbe50918afd9db7aa6a602967d..70197de2eb62c7c258724e13f782308fe4018177 100644
 --- a/crates/reims-vgpu/src/graphics/decode/escape.rs
 +++ b/crates/reims-vgpu/src/graphics/decode/escape.rs
 @@ -37,9 +37,10 @@
@@ -440,7 +440,7 @@ index a9e8a55ff73de8ef7f13e41644286009ee8c2e46..c51c71745c8150f61e6f9b13ebd6b8be
  //! encoder (`CommandBuffer::reaches_escaped`), and each of its commits, and of its parts, brings
  //! up to date every copy they hold then, as for a use: so a command buffer that reaches an escaped
  //! copy through its address alone reads the CPU's writes made before its commit, and its writes
-@@ -146,6 +147,12 @@ impl Listed {
+@@ -166,6 +167,12 @@ impl Listed {
              copy,
          }
      }
@@ -454,10 +454,10 @@ index a9e8a55ff73de8ef7f13e41644286009ee8c2e46..c51c71745c8150f61e6f9b13ebd6b8be
  
  impl Drop for Listed {
 diff --git a/crates/reims-vgpu/src/graphics/decode/mod.rs b/crates/reims-vgpu/src/graphics/decode/mod.rs
-index 7440d5c484031baa0250aa1a969c1d5a899628a6..d4139980d12e0f2e1a5dba2a957fd4970c308f12 100644
+index 8aad94ac3794b47085768d4b15ca057cb24a1da6..69c58eb66beb8e88f09d942f567a5e265463bfff 100644
 --- a/crates/reims-vgpu/src/graphics/decode/mod.rs
 +++ b/crates/reims-vgpu/src/graphics/decode/mod.rs
-@@ -5785,7 +5785,7 @@ impl<P: Platform> GraphicsDecoder<P> {
+@@ -6060,7 +6060,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                          let mut entry = Entry::of(ObjHandle::Heap(heap))
                              .over(Some((m.region_offset, length)))
                              .counted(live);
@@ -466,7 +466,7 @@ index 7440d5c484031baa0250aa1a969c1d5a899628a6..d4139980d12e0f2e1a5dba2a957fd497
                          self.store(m.obj_id, entry);
                          Ok(Ok(()))
                      }
-@@ -5860,7 +5860,7 @@ impl<P: Platform> GraphicsDecoder<P> {
+@@ -6135,7 +6135,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                                  .counted(live);
                              entry.ram = Some((at, length));
                              entry.ram_kept = Some(kept);
@@ -476,10 +476,10 @@ index 7440d5c484031baa0250aa1a969c1d5a899628a6..d4139980d12e0f2e1a5dba2a957fd497
                          })
                          .ok_or(nil))
 diff --git a/crates/reims-vgpu/src/graphics/decode/surface_pages.rs b/crates/reims-vgpu/src/graphics/decode/surface_pages.rs
-index 2958bd6a517c418cb20d6d5b97084bcc8047567d..b7d2b994db62b0c47763d55186a95d02ccb5210b 100644
+index 9ddee3f7a80b212c0f6f5f01ff192ba746564471..7d730abea75f89c76308fe2e871cfe702babbf24 100644
 --- a/crates/reims-vgpu/src/graphics/decode/surface_pages.rs
 +++ b/crates/reims-vgpu/src/graphics/decode/surface_pages.rs
-@@ -479,7 +479,7 @@ use reims_vgpu_vulkan::core::memory::mapping::Mapping;
+@@ -507,7 +507,7 @@ use reims_vgpu_vulkan::core::memory::mapping::Mapping;
  use reims_vgpu_vulkan::core::num::{ToU64 as _, ToUsize as _};
  use reims_vgpu_vulkan::core::platform::device::{GpuDevice as _, NoCopyDeallocator};
  use reims_vgpu_vulkan::core::platform::os::clock::{Clock as _, MonoTime};
@@ -488,15 +488,13 @@ index 2958bd6a517c418cb20d6d5b97084bcc8047567d..b7d2b994db62b0c47763d55186a95d02
  use reims_vgpu_vulkan::core::platform::values::{
      BufferDesc, HeapDesc, OptionSet, PagesAccess, PagesPlane, pages_why_as,
  };
-@@ -3797,16 +3797,22 @@ impl<P: Platform> super::GraphicsDecoder<P> {
+@@ -3851,14 +3851,22 @@ impl<P: Platform> super::GraphicsDecoder<P> {
          Ok(Ok(()))
      }
  
 -    /// A `PAGES_BUFFER_ADDRESS`' answer: [`RGFX_STATUS_OK`] and the GPU address of the buffer it
--    /// names, a no-copy buffer a `BUFFER_OVER_PAGES` or a `BUFFER_OVER_HOST_MEMORY` of the
--    /// sender's made, the address it lies at (a pages buffer's `gpuAddress` where the guest took
--    /// `IMPORT_ADDRESSES_LATER`; the host's own for a region buffer the guest gave none, the
--    /// guest's bundle's copy reserve); [`RGFX_STATUS_REFUSED`] where the host refused the buffer's
+-    /// names in the sender's context, including buffers whose guest-selected address differs
+-    /// from the address assigned by the host. [`RGFX_STATUS_REFUSED`] where the host refused the buffer's
 -    /// create, [`RGFX_STATUS_NOT_FOUND`] where the id names no such buffer the sender may name
 -    /// (another context's object among them), and [`RGFX_STATUS_INVALID_ARGUMENT`] for a body too
 -    /// short, each with 0. `None` for a message too short to carry its seqno, which no
@@ -521,24 +519,31 @@ index 2958bd6a517c418cb20d6d5b97084bcc8047567d..b7d2b994db62b0c47763d55186a95d02
      pub(crate) fn pages_buffer_address(&self, message: &[u8]) -> Option<RgfxPagesAnswer> {
          let header = super::read::<RgfxMsgHeader>(message)?;
          let answer = |status, gpu_address| RgfxPagesAnswer {
-@@ -3822,24 +3828,34 @@ impl<P: Platform> super::GraphicsDecoder<P> {
+@@ -3874,20 +3882,39 @@ impl<P: Platform> super::GraphicsDecoder<P> {
          let Some(m) = super::read::<RgfxPagesBufferAddress>(message) else {
              return Some(answer(RGFX_STATUS_INVALID_ARGUMENT, 0));
          };
 -        let entry = self.entry(m.obj_id);
--        Some(
--            match entry.map(|e| (&e.handle, e.escape.as_ref().map(|e| e.over()))) {
--                Some((super::ObjHandle::Refused(refused), _)) => {
--                    refused.used(m.obj_id);
--                    answer(RGFX_STATUS_REFUSED, 0)
+-        if let Some(escape) = entry.and_then(|e| e.escape.as_ref())
 +        let Some(entry) = self.entry(m.obj_id).filter(|e| !e.over_cache) else {
 +            return Some(answer(RGFX_STATUS_NOT_FOUND, 0));
 +        };
++        if let Some(escape) = entry.escape.as_ref()
+             && escape.over() != super::escape::NoCopy::HostMemory
+         {
+             escape.hand(super::escape::HandedTo::Guest);
+         }
+-        Some(match entry.map(|e| &e.handle) {
+-            Some(super::ObjHandle::Refused(refused)) => {
 +        let (at, copy) = match &entry.handle {
 +            super::ObjHandle::Refused(refused) => {
-+                refused.used(m.obj_id);
+                 refused.used(m.obj_id);
+-                answer(RGFX_STATUS_REFUSED, 0)
 +                return Some(answer(RGFX_STATUS_REFUSED, 0));
-+            }
+             }
+-            Some(super::ObjHandle::Buffer(buffer)) => answer(RGFX_STATUS_OK, buffer.gpu_address()),
+-            _ => answer(RGFX_STATUS_NOT_FOUND, 0),
+-        })
 +            // A no-copy buffer's copy is listed at its own note.
 +            super::ObjHandle::Buffer(buffer) if entry.escape.is_some() => {
 +                (buffer.gpu_address(), None)
@@ -546,18 +551,7 @@ index 2958bd6a517c418cb20d6d5b97084bcc8047567d..b7d2b994db62b0c47763d55186a95d02
 +            super::ObjHandle::Buffer(buffer) => {
 +                if !buffer.memory_made() && !buffer.make_memory(MemoryFor::Command) {
 +                    return Some(answer(RGFX_STATUS_REFUSED, 0));
-                 }
--                Some((
--                    super::ObjHandle::Buffer(buffer),
--                    Some(
--                        super::escape::NoCopy::Pages
--                        | super::escape::NoCopy::ReadOnlyPages
--                        | super::escape::NoCopy::HostMemory,
--                    ),
--                )) => answer(RGFX_STATUS_OK, buffer.gpu_address()),
--                _ => answer(RGFX_STATUS_NOT_FOUND, 0),
--            },
--        )
++                }
 +                (buffer.gpu_address(), buffer.escaped_copy())
 +            }
 +            super::ObjHandle::Heap(heap) => (heap.gpu_address(), heap.escaped_copy()),
@@ -573,7 +567,7 @@ index 2958bd6a517c418cb20d6d5b97084bcc8047567d..b7d2b994db62b0c47763d55186a95d02
      }
  
      /// Whether a `TEXTURE_FROM_BUFFER` or `LINEAR_TEXTURE_FROM_BUFFER` `message` is answered by a
-@@ -3973,7 +3989,7 @@ impl<P: Platform> super::GraphicsDecoder<P> {
+@@ -4021,7 +4048,7 @@ impl<P: Platform> super::GraphicsDecoder<P> {
                      .counted(live);
                  entry.ram = Some((at, length));
                  entry.ram_kept = Some(kept);
@@ -583,10 +577,10 @@ index 2958bd6a517c418cb20d6d5b97084bcc8047567d..b7d2b994db62b0c47763d55186a95d02
                  Ok(Ok(()))
              }
 diff --git a/crates/reims-vgpu/src/graphics/decode/tables.rs b/crates/reims-vgpu/src/graphics/decode/tables.rs
-index bcb76c08b47a4fa4ee5cfbeeefa3958de554f665..026e2672eca8448938472117a55290b2cf43dba7 100644
+index 6cafb5bd5c2c2398d1699b872172fd6e2f46fc69..aca83214e864eac11a81e5d15791fac7a11ea780 100644
 --- a/crates/reims-vgpu/src/graphics/decode/tables.rs
 +++ b/crates/reims-vgpu/src/graphics/decode/tables.rs
-@@ -215,9 +215,10 @@ pub(crate) struct Entry<P: Platform> {
+@@ -236,9 +236,10 @@ pub(crate) struct Entry<P: Platform> {
      /// A no-copy buffer whose identity the guest may hand on with no message naming it, and
      /// whether it did ([`super::escape`]); `None` for any other object.
      pub(crate) escape: Option<super::escape::Escape>,
@@ -600,12 +594,12 @@ index bcb76c08b47a4fa4ee5cfbeeefa3958de554f665..026e2672eca8448938472117a55290b2
      /// A texture over an IOSurface's plane 0, which a present shows: the display's view of it
      /// ([`crate::graphics::ShownView`]), kept while the entry lives and while the display shows
      /// the texture; `None` for any other object.
-@@ -252,7 +253,7 @@ impl<P: Platform> Entry<P> {
+@@ -290,7 +291,7 @@ impl<P: Platform> Entry<P> {
              over_cache: false,
              unshaped: None,
              escape: None,
 -            listed: None,
 +            listed: std::sync::OnceLock::new(),
              shown_view: None,
+             record: None,
              made: 0,
-             seen: 0,

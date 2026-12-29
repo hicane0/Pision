@@ -27,10 +27,10 @@ Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
  4 files changed, 95 insertions(+), 4 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/counters.rs b/crates/metal2vulkan-runtime/src/counters.rs
-index fd38684e6312845e4b8d61112991c01b7e0bcf07..a159b945d8657d3ec675fce3767fb88f0b54512d 100644
+index fdfed94f26acba6c66a22cb3f5663cbde5d7f66a..1c77e1a2c7414efda09613a41523e092d840ba4b 100644
 --- a/crates/metal2vulkan-runtime/src/counters.rs
 +++ b/crates/metal2vulkan-runtime/src/counters.rs
-@@ -5429,8 +5429,8 @@ pub struct SiteAllocations {
+@@ -5723,8 +5723,8 @@ pub struct SiteAllocations {
  #[non_exhaustive]
  #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
  pub struct IdleFrees {
@@ -42,10 +42,10 @@ index fd38684e6312845e4b8d61112991c01b7e0bcf07..a159b945d8657d3ec675fce3767fb88f
      /// Freed once the device was quiet: nothing in flight and no event for a second. The reserve
      /// of a class that held no block is among them; that of a class that holds one stays.
 diff --git a/crates/metal2vulkan-runtime/src/memory.rs b/crates/metal2vulkan-runtime/src/memory.rs
-index 61c3b1a77ce25bc595eb101e6b340dc10c3192eb..4ff27d7bd5a1728f878aaf23f367941bb2204c04 100644
+index e02574436bdf2170660cc16914d8503467b7bc65..f4fd4ac8a6bcd24599742e5a3f82abbd3dffce4d 100644
 --- a/crates/metal2vulkan-runtime/src/memory.rs
 +++ b/crates/metal2vulkan-runtime/src/memory.rs
-@@ -109,6 +109,18 @@ pub(crate) const QUIET_NANOS: u64 = 1_000_000_000;
+@@ -126,6 +126,18 @@ pub(crate) const QUIET_NANOS: u64 = 10_000_000_000;
  /// sixteen units.
  pub(crate) const IDLE_LONG_BYTES: u64 = 256 << 20;
  
@@ -53,7 +53,7 @@ index 61c3b1a77ce25bc595eb101e6b340dc10c3192eb..4ff27d7bd5a1728f878aaf23f367941b
 +/// for [`IDLE_LARGE_NANOS`], however few of the device's events ([`IDLE_EVENTS`]) have come,
 +/// where the idle events and [`IDLE_LONG_BYTES`] would keep it: a guest that uploaded one texture
 +/// of 256 MiB while it started held the upload's allocation idle for more than 10 s, when the
-+/// device's memory was shortest. 64 MiB, four units: below it the idle events' rule stands alone.
++/// device's memory was shortest. Below 64 MiB the idle events' rule stands alone.
 +pub(crate) const IDLE_LARGE_BYTES: u64 = 64 << 20;
 +
 +/// How long a large allocation ([`IDLE_LARGE_BYTES`]) stays idle at most, in nanoseconds of
@@ -62,9 +62,9 @@ index 61c3b1a77ce25bc595eb101e6b340dc10c3192eb..4ff27d7bd5a1728f878aaf23f367941b
 +pub(crate) const IDLE_LARGE_NANOS: u64 = 1_000_000_000;
 +
  /// How soon the block-maker thread reads again a sparse bind that an imported block given back
- /// waits for ([`bound`]): a bind completes with no retirement round to wake the thread where no
- /// submission waited for it, so the thread looks again this often, and only while such a block is
-@@ -998,6 +1010,7 @@ impl Share {
+ /// waits for ([`bound`]), or the submission that settles an import of host memory given back
+ /// ([`crate::settle`]): either completes with no retirement round to wake the thread where no
+@@ -1212,6 +1224,7 @@ impl Share {
  /// The idle rule runs on the block-maker thread as a block is taken or given back, when the oldest
  /// idle allocation reaches [`IDLE_AGE_NANOS`], and when the device's events reach
  /// [`IDLE_EVENTS`] past it: it frees each idle allocation that both have passed ([`idle_due`]),
@@ -72,7 +72,7 @@ index 61c3b1a77ce25bc595eb101e6b340dc10c3192eb..4ff27d7bd5a1728f878aaf23f367941b
  /// one at a time, once the work committed before it went idle completed ([`Wait`]); so wait the
  /// frees of imported and exported blocks, and the objects released under work in flight
  /// ([`Pool::release`]). Once the device is quiet ([`QUIET_NANOS`]) it frees every idle allocation
-@@ -2565,7 +2578,11 @@ impl Pool {
+@@ -2983,7 +2996,11 @@ impl Pool {
              Pass::At(now) => match (state.over_bound(class), idle_due(since, now)) {
                  (Some(long), _) => Rule::Free(long, Cause::OverBound),
                  (None, Due::Now) => Rule::Free(memory, Cause::PassedOver),
@@ -85,7 +85,7 @@ index 61c3b1a77ce25bc595eb101e6b340dc10c3192eb..4ff27d7bd5a1728f878aaf23f367941b
              },
          }
      }
-@@ -2907,6 +2924,20 @@ impl State {
+@@ -3723,6 +3740,20 @@ impl State {
          (oldest.memory != newest.memory).then_some(oldest.memory)
      }
  
@@ -94,7 +94,7 @@ index 61c3b1a77ce25bc595eb101e6b340dc10c3192eb..4ff27d7bd5a1728f878aaf23f367941b
 +    fn large(&self, class: MemoryClass) -> Option<(u64, vk::DeviceMemory)> {
 +        (self.allocations[class.index()].iter())
 +            .filter(|allocation| {
-+                allocation.live == 0 && !allocation.retiring && allocation.len >= IDLE_LARGE_BYTES
++                allocation.live == 0 && !allocation.retiring && !allocation.unit() && allocation.len >= IDLE_LARGE_BYTES
 +            })
 +            .map(|allocation| {
 +                let at = allocation.idle_since.at.saturating_add(IDLE_LARGE_NANOS);
@@ -107,7 +107,7 @@ index 61c3b1a77ce25bc595eb101e6b340dc10c3192eb..4ff27d7bd5a1728f878aaf23f367941b
      /// free.
      fn take_out(&mut self, class: MemoryClass, memory: vk::DeviceMemory) -> Option<Allocation> {
 diff --git a/crates/metal2vulkan-runtime/src/tests/idle.rs b/crates/metal2vulkan-runtime/src/tests/idle.rs
-index dab4036f922f3dc9e9143c8ba7b81462a69e7c19..fef5e9e66ec3eafd7020ca33921f417346a1a7f5 100644
+index 09bdbd36e545bdd6a781ca197810cc7408397616..0dc5ec30ab1fbca82e4e4ed9d5749695741c7134 100644
 --- a/crates/metal2vulkan-runtime/src/tests/idle.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/idle.rs
 @@ -15,7 +15,9 @@
@@ -119,9 +119,9 @@ index dab4036f922f3dc9e9143c8ba7b81462a69e7c19..fef5e9e66ec3eafd7020ca33921f4173
 +        IDLE_AGE_NANOS, IDLE_EVENTS, IDLE_LARGE_BYTES, IDLE_LARGE_NANOS, QUIET_NANOS,
 +    };
      use crate::tests::command::on_device::{
-         each_device, finished, pass_events, shared_event, within, PATIENCE,
-     };
-@@ -301,6 +303,63 @@ mod on_device {
+         each_device, each_device_with, finished, idle_clock_held, pass_events, shared_event,
+         stocked, within, Stocked, PATIENCE,
+@@ -331,6 +333,63 @@ mod on_device {
          });
      }
  
@@ -186,12 +186,12 @@ index dab4036f922f3dc9e9143c8ba7b81462a69e7c19..fef5e9e66ec3eafd7020ca33921f4173
      fn texture(name: &str, device: &Device, storage: StorageMode, usage: TextureUsage) -> Texture {
          let mut d = TextureDescriptor::new(TextureType::Type2D, PixelFormat::RGBA8Unorm, 64, 64);
 diff --git a/crates/metal2vulkan-runtime/src/tests/labels.rs b/crates/metal2vulkan-runtime/src/tests/labels.rs
-index 8ffefc54fe6a69ef410e50b7f0f9945b224061de..1131b4b95803de74f234e899f25e9954bdbbd9df 100644
+index 20036fdadb7e4373fea8702aaba37adcc3dce1d4..621c1b937319a294cde2e03d9ad3b6f1d7fde5f9 100644
 --- a/crates/metal2vulkan-runtime/src/tests/labels.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
-@@ -647,6 +647,7 @@ labels! {
-     IcbUncheckedSlots = "icb_unchecked_slots",
+@@ -795,6 +795,7 @@ labels! {
      IcbVisibility = "icb_visibility",
+     IcbZeros = "icb_zeros",
      IdleEventsCount = "idle_events_count",
 +    IdleLarge = "idle_large",
      IdleLongBound = "idle_long_bound",

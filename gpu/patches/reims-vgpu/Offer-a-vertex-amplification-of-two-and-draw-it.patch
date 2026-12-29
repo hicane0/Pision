@@ -18,16 +18,16 @@ Upstream-Status: Pending
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
 ---
- .../src/rt_platform/answers.rs                | 21 +++--
- .../src/rt_platform/render.rs                 | 81 +++++++++++++++++--
+ .../src/rt_platform/answers.rs                | 21 ++---
+ .../src/rt_platform/render.rs                 | 85 +++++++++++++++++--
  .../src/rt_platform/render_pipeline.rs        |  2 +-
  docs/accuracy-ledger.md                       | 11 +--
  guest/bundle/src/RgfxCommandObjects.mm        |  6 +-
  guest/bundle/tests/protocol_tests.mm          | 24 ++++++
- 6 files changed, 120 insertions(+), 25 deletions(-)
+ 6 files changed, 120 insertions(+), 29 deletions(-)
 
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/answers.rs b/crates/reims-vgpu-vulkan/src/rt_platform/answers.rs
-index 839df853c99d8ddea3647eb36e833bc8de1465d3..12ae90eb848c6d9396ccedf3e239429a8cee6b87 100644
+index a1b3c67157038cd05d335f5bbe645621eb23d514..b5455b15d74f207865b9cd11d7a728b4b3508aff 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/answers.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/answers.rs
 @@ -49,7 +49,7 @@
@@ -39,7 +39,7 @@ index 839df853c99d8ddea3647eb36e833bc8de1465d3..12ae90eb848c6d9396ccedf3e239429a
  //! - `supportsPrimitiveType:` yes for the public types, the raw values 0 to 4, and no for the raw
  //!   5 to 9, as the AMD Radeon Pro 5300M answers (macOS 26.7.1, `oracle_caps`): rt draws the
  //!   public types alone, and refuses a draw of another as Metal's refusal of a primitive type it
-@@ -245,12 +245,9 @@ fn sampler_count() -> u64 {
+@@ -253,12 +253,9 @@ fn sampler_count() -> u64 {
  }
  
  /// `maxVertexAmplificationCount`, and so the identity's `largest_vertex_amplification_count`:
@@ -55,7 +55,7 @@ index 839df853c99d8ddea3647eb36e833bc8de1465d3..12ae90eb848c6d9396ccedf3e239429a
  
  /// `x` at most `bound`, a Vulkan limit.
  fn held(x: u64, bound: u32) -> u64 {
-@@ -831,15 +828,15 @@ pub(crate) mod tests {
+@@ -858,15 +855,15 @@ pub(crate) mod tests {
          );
      }
  
@@ -77,17 +77,21 @@ index 839df853c99d8ddea3647eb36e833bc8de1465d3..12ae90eb848c6d9396ccedf3e239429a
  
      /// A texture-buffer format answers rt's texture-buffer alignment of it; one rt makes textures
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/render.rs b/crates/reims-vgpu-vulkan/src/rt_platform/render.rs
-index 6a89aa782fbe891eb7fa67b1a2f0cbc070b3e4a1..d208b2d3304092c2b9dc466db7163a33574503ac 100644
+index 151f2d93defe47f882073e9825141991286d499c..20d13b67063c5d0cd1eed1ab11dd3d4432ee5548 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/render.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/render.rs
-@@ -85,8 +85,12 @@
- //!   which rt's pass keeps none of: `super::descriptor`); the object, mesh and tile functions'
- //!   buffers, textures, samplers and threadgroup memory, and the tile threadgroup memory length
- //!   (rt makes no state with such functions); and, each at Metal's default, a resolve texture of
--//!   nil, a line width of 1, primitive restart enabled, the viewport transform enabled, one vertex
--//!   amplification view and a tessellation factor scale of 1.
-+//!   nil, a line width of 1, primitive restart enabled, the viewport transform enabled and a
-+//!   tessellation factor scale of 1.
+@@ -98,12 +98,12 @@
+ //!   resource ID, and the draw's writes reach the host: rt flushes only what the consumer
+ //!   declares. On a device whose Shared type is host-coherent rt makes neither call.
+ //! - **Nothing to record**: the store action options (the one option is custom sample positions,
+-//!   which rt's pass keeps none of: `super::descriptor`); the tile function's buffers, textures and
+-//!   samplers, and the tile and object threadgroup memory lengths (rt makes no state with a tile
+-//!   function, or with an object function that takes threadgroup memory as an argument); and, each
+-//!   at Metal's default, a resolve texture of
+-//!   nil, a line width of 1, primitive restart enabled, the viewport transform enabled and one
+-//!   vertex amplification view.
++//!   which rt's pass keeps none of: `super::descriptor`); a resolve texture of nil, a line width of 1, primitive restart
++//!   enabled and the viewport transform enabled.
 +//! - **Vertex amplification** is rt's: each amplification of a draw is a draw of its own, at its
 +//!   view mapping's viewport and layer. rt refuses an amplified mesh, patch or indirect command
 +//!   buffer's draw (`Gap::Draw` of `VertexAmplification`). The private amplification mode is
@@ -95,16 +99,16 @@ index 6a89aa782fbe891eb7fa67b1a2f0cbc070b3e4a1..d208b2d3304092c2b9dc466db7163a33
  //! - **The visibility result mode** is rt's: `Boolean` and `Counting` count the encoder's later
  //!   draws, to the next mode set, and rt's pass writes the count at the mode's offset of its
  //!   visibility result buffer as it ends; `Disabled`, at any offset, ends the count. Metal's
-@@ -110,7 +114,7 @@
- //! - **Unbuilt** ([`Unbuilt::RenderCommand`]), each encoding nothing, counted: mesh draws, a
+@@ -127,7 +127,7 @@
+ //! - **Unbuilt** ([`Unbuilt::RenderCommand`]), each encoding nothing, counted: a
  //!   resolve texture, and the private settings of other than Metal's default rt has
  //!   none of (a point size, the provoking vertex, primitive restart disabled, the viewport
 -//!   transform disabled, vertex amplification, and an attachment marked cleared). So is a line
 +//!   transform disabled, a vertex amplification mode, and an attachment marked cleared). So is a line
  //!   width other than 1, which is set nowhere, so the encoder's later lines draw 1 pixel wide: rt
  //!   keeps such a width but refuses each draw of lines under it (`Gap::Draw` of `LineWidth`),
- //!   which would draw them not at all. A tessellation factor scale other than 1
-@@ -727,7 +731,19 @@ impl RtRenderEncoder {
+ //!   which would draw them not at all.
+@@ -842,7 +842,19 @@ impl RtRenderEncoder {
              RenderCmd::SetPrimitiveRestartEnabled { enabled, .. } => unbuilt_unless(enabled)?,
              RenderCmd::SetViewportTransformEnabled { enabled } => unbuilt_unless(enabled)?,
              RenderCmd::SetVertexAmplificationCount { view_mappings } => {
@@ -125,7 +129,7 @@ index 6a89aa782fbe891eb7fa67b1a2f0cbc070b3e4a1..d208b2d3304092c2b9dc466db7163a33
              }
              RenderCmd::UseResources { resources, usage }
              | RenderCmd::UseResourcesStages {
-@@ -1791,7 +1807,9 @@ mod tests {
+@@ -2056,7 +2068,9 @@ mod tests {
      use crate::core::platform::resource::{
          Buffer as _, Library as _, RenderPipeline as _, Texture as _,
      };
@@ -136,7 +140,7 @@ index 6a89aa782fbe891eb7fa67b1a2f0cbc070b3e4a1..d208b2d3304092c2b9dc466db7163a33
      use crate::core::platform::values::IcbDesc;
      use crate::core::platform::values::{
          AttributeDesc, BufferLayoutDesc, ColorAttachmentDesc, ColorAttachmentSet, DepthStencilDesc,
-@@ -2208,9 +2226,22 @@ mod tests {
+@@ -2478,9 +2492,22 @@ mod tests {
          device: &RtObj<RtDevice>,
          fragment: &RtObj<RtFunction>,
          stride: u64,
@@ -159,7 +163,7 @@ index 6a89aa782fbe891eb7fa67b1a2f0cbc070b3e4a1..d208b2d3304092c2b9dc466db7163a33
          desc.vertex_descriptor = Some(VertexDesc {
              layouts: vec![BufferLayoutDesc {
                  buffer_index: 0,
-@@ -4301,6 +4332,46 @@ mod tests {
+@@ -4777,6 +4804,46 @@ mod tests {
          assert_eq!(texels(1), every(red));
          assert_eq!(counted(unbuilt), before.1);
  
@@ -207,10 +211,10 @@ index 6a89aa782fbe891eb7fa67b1a2f0cbc070b3e4a1..d208b2d3304092c2b9dc466db7163a33
          assert_eq!(counted(metal), before.2);
          let refused = made().render_encoder(on, &layered(1, opaque(1.0, 0.0, 0.0), 2));
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/render_pipeline.rs b/crates/reims-vgpu-vulkan/src/rt_platform/render_pipeline.rs
-index 1a99f40008404e394a59cf5d162be9d93dd331f3..9556ea9b73e8ba7d94139b64cf99764487200d6c 100644
+index 10a7a76bacedb2cf874af3fc6bd549728d73b2f9..8b06008522a9a3c73a76bdf8453f2fab8cdb869f 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/render_pipeline.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/render_pipeline.rs
-@@ -19,7 +19,7 @@
+@@ -20,7 +20,7 @@
  //!   Metal's assertion ("references a buffer ... that has no stride"), which the translator
  //!   refuses (`rt-refused-translation`).
  //! - **What rt refuses** is the creator's `NSError`, counted under its kind: a sample count Vulkan
@@ -220,13 +224,13 @@ index 1a99f40008404e394a59cf5d162be9d93dd331f3..9556ea9b73e8ba7d94139b64cf997644
  //!   indirect command buffers is rt's on every device: it pulls every vertex attribute its vertex
  //!   function reads, and its vertex function skips the commands outside an execution's range.
 diff --git a/docs/accuracy-ledger.md b/docs/accuracy-ledger.md
-index 188e5640306eb94bb65527b3e8a7706b2c8cb2ee..23e7357e28a274a38c0f441f48eccd7180355e98 100644
+index e711db22a85732fa95ffb7eeef9c972c374f7c03..0fd534b4f6f65ec6b57dd9c5c31a220e472ab9d9 100644
 --- a/docs/accuracy-ledger.md
 +++ b/docs/accuracy-ledger.md
-@@ -152,11 +152,12 @@ fetched at the stride its buffer's bind gives; a bind without a stride binds rt'
- as an M3 Max read it (measured: metal2vulkan's probe `dynamic_stride_plain_binds`), where Metal
- documents no answer. An indexed step is fetched
- at any step rate as an M3 Max reads it (measured: metal2vulkan's case `stage-in-region-clamps`).
+@@ -168,11 +168,12 @@ twin of its state whose vertex function maps the position into a viewport Vulkan
+ vertex can land in the last bit off Metal's place (rt's `VIEWPORT_NOTE`); under a mesh state, or a
+ vertex function that writes `[[viewport_array_index]]` while the viewports need different maps, it
+ is a gap (`Draw-Viewport`).
 -A render pipeline of a maximum vertex amplification count above one
 -is a gap too: nil and an `NSError`. The device answers `maxVertexAmplificationCount` 1
 -(`rt_platform::answers::VERTEX_AMPLIFICATION_COUNT`; Metal answers 2 on the M3 Max), so
@@ -242,10 +246,10 @@ index 188e5640306eb94bb65527b3e8a7706b2c8cb2ee..23e7357e28a274a38c0f441f48eccd71
  counted as Metal's (`rt-refused-metal`), and the encoder's later dispatches run a kernel's
  explicit imageblock at the size set before it: Metal's validation layer stops each such size at
 diff --git a/guest/bundle/src/RgfxCommandObjects.mm b/guest/bundle/src/RgfxCommandObjects.mm
-index 81802361afed8910e78ab4637a40cc85afdc05f7..efbb0c3b9ee430b16a6a4cd0cca268c69faab7a0 100644
+index f71795ee7832b23bf9831d9eb24e28dddb3de8ce..2632b6d05170a3f4e35b50d246e9362c0fbd144d 100644
 --- a/guest/bundle/src/RgfxCommandObjects.mm
 +++ b/guest/bundle/src/RgfxCommandObjects.mm
-@@ -4879,9 +4879,11 @@ RGFX_LOG_UNRECOGNIZED
+@@ -5116,9 +5116,11 @@ RGFX_LOG_UNRECOGNIZED
  - (void)setVertexAmplificationCount:(NSUInteger)count
                         viewMappings:(const MTLVertexAmplificationViewMapping *)viewMappings
  {
@@ -260,10 +264,10 @@ index 81802361afed8910e78ab4637a40cc85afdc05f7..efbb0c3b9ee430b16a6a4cd0cca268c6
  		elems[i].render_target_array_index_offset = viewMappings[i].renderTargetArrayIndexOffset;
  	}
 diff --git a/guest/bundle/tests/protocol_tests.mm b/guest/bundle/tests/protocol_tests.mm
-index b3bddcdd5e9fd95b56521bd92b8d38ec4eda143a..3b2322d46b9e89b6d0c9c59af234c5941a975e9f 100644
+index ad58f7d1c0017cbab638aff6b7db24811da6d8e3..d3bed5fc32dc02126762065d0bccb73e848652bf 100644
 --- a/guest/bundle/tests/protocol_tests.mm
 +++ b/guest/bundle/tests/protocol_tests.mm
-@@ -2244,6 +2244,30 @@ void test_framework_members()
+@@ -2313,6 +2313,30 @@ void test_framework_members()
  	}
  	CHECK(findOp(together, RGFX_OP_RENDER_SET_LINE_WIDTH, 2) == nullptr);
  

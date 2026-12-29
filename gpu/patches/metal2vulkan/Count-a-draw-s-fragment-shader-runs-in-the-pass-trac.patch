@@ -27,11 +27,11 @@ Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
  7 files changed, 130 insertions(+), 16 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/command.rs b/crates/metal2vulkan-runtime/src/command.rs
-index 5d120f2c003132fa1f39a6bf1bed8af93e761b91..6f10c70506597ec43648852a70a0ba9e83d0b397 100644
+index 548d83312fe153248e48138d6ca29899a5c30d9c..6e7a0c91948d3e949c39e021a1c86b007f6b2091 100644
 --- a/crates/metal2vulkan-runtime/src/command.rs
 +++ b/crates/metal2vulkan-runtime/src/command.rs
-@@ -1744,7 +1744,7 @@ impl Building {
-         let command = recorder.next(&core.device)?;
+@@ -2070,7 +2070,7 @@ impl Building {
+         let command = recorder.next(core)?;
          if !self.started {
              self.started = true;
 -            self.gpu.trace = crate::pass_trace::Trace::sample(&core.device);
@@ -40,10 +40,10 @@ index 5d120f2c003132fa1f39a6bf1bed8af93e761b91..6f10c70506597ec43648852a70a0ba9e
              match self.stamps {
                  Some(pair) => times::write_start(&core.device, command, pair.pool, pair.first),
 diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
-index 1daa9d5f188a0d92855dd2bf2b6696357a7094e5..a008e386637597ad1ce2e6827da95a6c530145ac 100644
+index 3d93f7f5610855f37bd7a9dec9997036f827caf9..5c6584acda617dd822d30653a4d245bde97d1d1c 100644
 --- a/crates/metal2vulkan-runtime/src/device.rs
 +++ b/crates/metal2vulkan-runtime/src/device.rs
-@@ -333,6 +333,9 @@ pub(crate) struct Core {
+@@ -335,6 +335,9 @@ pub(crate) struct Core {
      /// Whether the device's blend stands for a fragment function's read of a colour it only blends
      /// over ([`fetch_blends`](Self::fetch_blends)).
      pub(crate) blends_fetches: AtomicBool,
@@ -53,7 +53,7 @@ index 1daa9d5f188a0d92855dd2bf2b6696357a7094e5..a008e386637597ad1ce2e6827da95a6c
      /// Whether multisampled passes must use subpass inputs instead of tile reads.
      avoid_multisample_tile_read: bool,
      /// Whether a dynamic rendering may be recorded in a secondary command buffer
-@@ -1437,6 +1440,7 @@ impl Device {
+@@ -1612,6 +1615,7 @@ impl Device {
              color_writes,
              tile_image_color_read: capabilities.tile_image_color_read,
              blends_fetches: AtomicBool::new(true),
@@ -62,10 +62,10 @@ index 1daa9d5f188a0d92855dd2bf2b6696357a7094e5..a008e386637597ad1ce2e6827da95a6c
              secondary_in_dynamic_rendering: !(capabilities.driver_bugs)
                  .contains(&floor::DriverBug::SecondaryInDynamicRendering),
 diff --git a/crates/metal2vulkan-runtime/src/floor.rs b/crates/metal2vulkan-runtime/src/floor.rs
-index 6f1bc824051126e0b9877a033c74585f1e536a82..0208ed6341988ab84839d52dd7aee630a36abbfb 100644
+index 809c5ba549ef64c2aef057ec784f0464e1f48298..becfa89f9fe10d5ae9fee3ab5a42e947c650096d 100644
 --- a/crates/metal2vulkan-runtime/src/floor.rs
 +++ b/crates/metal2vulkan-runtime/src/floor.rs
-@@ -2113,6 +2113,10 @@ pub(crate) fn decide_under(device: &Queried, small: bool) -> Result<Capabilities
+@@ -2281,6 +2281,10 @@ pub(crate) fn decide_under(device: &Queried, small: bool) -> Result<Capabilities
      {
          *(feature.field)(&mut features) = *(feature.field)(&mut reported);
      }
@@ -77,7 +77,7 @@ index 6f1bc824051126e0b9877a033c74585f1e536a82..0208ed6341988ab84839d52dd7aee630
          |extension: &CStr| (device.extensions.iter()).any(|name| name.as_c_str() == extension);
      // The floor's limits hold the sampled-texture array's second elements
 diff --git a/crates/metal2vulkan-runtime/src/pass_trace.rs b/crates/metal2vulkan-runtime/src/pass_trace.rs
-index ba665e3fe4e4e6b06ed5905db8794bcd112398dd..995bc8aa57134c26036753004cb162e0787a1a96 100644
+index 51a47e2ce6677f705cbc0bb9d8f1c7ca07cd1bcf..f8931e0b2e82501810c90ff6f11908a1fcc8a9e8 100644
 --- a/crates/metal2vulkan-runtime/src/pass_trace.rs
 +++ b/crates/metal2vulkan-runtime/src/pass_trace.rs
 @@ -2,6 +2,9 @@
@@ -158,7 +158,7 @@ index ba665e3fe4e4e6b06ed5905db8794bcd112398dd..995bc8aa57134c26036753004cb162e0
              recording,
              committed: 0,
              spans: Vec::new(),
-@@ -211,9 +242,16 @@ impl Trace {
+@@ -221,9 +252,16 @@ impl Trace {
      }
  
      /// `draws` draws of the open render encoder with a state of the function `name`, of `vertices`
@@ -178,7 +178,7 @@ index ba665e3fe4e4e6b06ed5905db8794bcd112398dd..995bc8aa57134c26036753004cb162e0
          let at = match span.draws.iter().position(|drawn| drawn.name == name) {
              Some(at) => at,
              None => {
-@@ -228,6 +266,12 @@ impl Trace {
+@@ -238,6 +276,12 @@ impl Trace {
          drawn.draws += draws;
          drawn.vertices += vertices.unwrap_or(0);
          drawn.more |= vertices.is_none();
@@ -191,7 +191,7 @@ index ba665e3fe4e4e6b06ed5905db8794bcd112398dd..995bc8aa57134c26036753004cb162e0
      }
  
      /// The innermost open span, `None` where there is none or the sample is full.
-@@ -315,6 +359,7 @@ impl Trace {
+@@ -325,6 +369,7 @@ impl Trace {
          gpu_times: Option<(u64, u64)>,
          retiring: u64,
          duration: impl Fn(u32) -> Option<u64>,
@@ -199,7 +199,7 @@ index ba665e3fe4e4e6b06ed5905db8794bcd112398dd..995bc8aa57134c26036753004cb162e0
      ) -> Option<String> {
          let scheduled = scheduled.filter(|_| !self.spans.is_empty() && self.open.is_empty())?;
          let mut line = match gpu_times {
-@@ -335,7 +380,8 @@ impl Trace {
+@@ -345,7 +390,8 @@ impl Trace {
              } else {
                  line.push('?');
              }
@@ -209,7 +209,7 @@ index ba665e3fe4e4e6b06ed5905db8794bcd112398dd..995bc8aa57134c26036753004cb162e0
              for (at, d) in s.draws.iter().enumerate() {
                  let _ = write!(
                      line,
-@@ -346,6 +392,13 @@ impl Trace {
+@@ -356,6 +402,13 @@ impl Trace {
                      d.vertices,
                      if d.more { "+" } else { "" }
                  );
@@ -223,7 +223,7 @@ index ba665e3fe4e4e6b06ed5905db8794bcd112398dd..995bc8aa57134c26036753004cb162e0
              }
              if !s.draws.is_empty() {
                  line.push('}');
-@@ -362,11 +415,14 @@ impl Trace {
+@@ -372,11 +425,14 @@ impl Trace {
          gpu_times: Option<(u64, u64)>,
          retiring: u64,
      ) {
@@ -240,7 +240,7 @@ index ba665e3fe4e4e6b06ed5905db8794bcd112398dd..995bc8aa57134c26036753004cb162e0
              let _ = writeln!(std::io::stderr().lock(), "{line}");
          }
          for drain in &self.drains {
-@@ -374,8 +430,11 @@ impl Trace {
+@@ -384,8 +440,11 @@ impl Trace {
                  let _ = writeln!(std::io::stderr().lock(), "{line}");
              }
          }
@@ -254,7 +254,7 @@ index ba665e3fe4e4e6b06ed5905db8794bcd112398dd..995bc8aa57134c26036753004cb162e0
      }
  }
  
-@@ -386,20 +445,27 @@ fn drawn(name: &str, draws: u64, vertices: u64, more: bool) -> Drawn {
+@@ -396,20 +455,27 @@ fn drawn(name: &str, draws: u64, vertices: u64, more: bool) -> Drawn {
          draws,
          vertices,
          more,
@@ -283,7 +283,7 @@ index ba665e3fe4e4e6b06ed5905db8794bcd112398dd..995bc8aa57134c26036753004cb162e0
              },
              Span {
                  label: "C".into(),
-@@ -417,14 +483,17 @@ fn completed_passes_do_not_need_calibration() {
+@@ -427,14 +493,17 @@ fn completed_passes_do_not_need_calibration() {
          2 => None,
          _ => unreachable!(),
      };
@@ -305,7 +305,7 @@ index ba665e3fe4e4e6b06ed5905db8794bcd112398dd..995bc8aa57134c26036753004cb162e0
  }
  
  #[test]
-@@ -435,6 +504,8 @@ fn a_dispatch_inside_a_render_encoder_leaves_the_encoder_open() {
+@@ -445,6 +514,8 @@ fn a_dispatch_inside_a_render_encoder_leaves_the_encoder_open() {
      };
      let mut trace = Trace {
          pool: vk::QueryPool::null(),
@@ -314,7 +314,7 @@ index ba665e3fe4e4e6b06ed5905db8794bcd112398dd..995bc8aa57134c26036753004cb162e0
          recording: 0,
          committed: 0,
          spans: vec![span("R"), span("T")],
-@@ -509,6 +580,8 @@ fn discard_label_reports_colour_depth_and_stencil_bits() {
+@@ -519,6 +590,8 @@ fn discard_label_reports_colour_depth_and_stencil_bits() {
      for (mask, expected) in cases {
          let mut trace = Trace {
              pool: vk::QueryPool::null(),
@@ -323,7 +323,7 @@ index ba665e3fe4e4e6b06ed5905db8794bcd112398dd..995bc8aa57134c26036753004cb162e0
              recording: 0,
              committed: 0,
              spans: vec![Span {
-@@ -529,6 +602,8 @@ fn discard_label_reports_colour_depth_and_stencil_bits() {
+@@ -539,6 +612,8 @@ fn discard_label_reports_colour_depth_and_stencil_bits() {
  fn sampled_drains_keep_the_first_writer_and_only_report_actual_waits() {
      let mut trace = Trace {
          pool: vk::QueryPool::null(),
@@ -361,10 +361,10 @@ index 727d3c5550db76d6a04cd77f4ea29820c63a997d..213bbbe66ee1592ab2a57f683ed5aa12
  /// staging region the GPU copied a texture's bytes into, for `Texture::get_bytes`.
  ///
 diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
-index 0c739c969b9e9cf01692dd4cbab72bda26afac2d..b9402e79970b314f7d9818656487954c4bf3b57e 100644
+index 06ce709ea7e58dbb730969651ba6e43a7480e579..7ae4bdf2b3eb8cf89a3d165db2df8963e598c130 100644
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
-@@ -6001,6 +6001,7 @@ impl RenderCommandEncoder {
+@@ -7149,6 +7149,7 @@ impl RenderCommandEncoder {
              let mut pushed = self.regions[0].amplification;
              self.amplification.write(pushed, places, &mut self.push);
              building.push_draw(core, command, &self.push);
@@ -372,7 +372,7 @@ index 0c739c969b9e9cf01692dd4cbab72bda26afac2d..b9402e79970b314f7d9818656487954c
              if let Some(trace) = building.pass_trace() {
                  let state = self.pipeline.as_ref();
                  let instances = u64::from(instance_count);
-@@ -6014,7 +6015,12 @@ impl RenderCommandEncoder {
+@@ -7162,7 +7163,12 @@ impl RenderCommandEncoder {
                  let draws = draws * amplifications;
                  let vertices = vertices.map(|v| v * instances * amplifications);
                  let name = state.map_or("?", |state| state.traced_name());
@@ -386,7 +386,7 @@ index 0c739c969b9e9cf01692dd4cbab72bda26afac2d..b9402e79970b314f7d9818656487954c
              }
              // A draw by bits: each of its draws after its tests, its reference and, past the
              // first, whose bit is the one the push bytes hold, its bit.
-@@ -6227,6 +6233,9 @@ impl RenderCommandEncoder {
+@@ -7349,6 +7355,9 @@ impl RenderCommandEncoder {
                      self.results.pause(building, device, command);
                  }
              }
@@ -394,10 +394,10 @@ index 0c739c969b9e9cf01692dd4cbab72bda26afac2d..b9402e79970b314f7d9818656487954c
 +                device.cmd_end_query(command, counts, at);
 +            }
          }
-         // An execution holds its records, layout and region until the command buffer retires,
-         // and leaves the push bytes undefined (and the index buffer, which every indexed draw
+         // An execution holds its records until the command buffer retires, a generated one its
+         // layout and region too, which leaves the push bytes and the index buffer undefined.
 diff --git a/crates/metal2vulkan-runtime/src/tests/one_path.rs b/crates/metal2vulkan-runtime/src/tests/one_path.rs
-index b819a36ebb43fe0700ce013c7ddf1c8938357991..89035d946013321b8de619d87bac59e2abdf6474 100644
+index 667b0f1c7769f06119d463f673878839ebb62d67..c2afb3843c454e519bdbd23005013fd51960cce7 100644
 --- a/crates/metal2vulkan-runtime/src/tests/one_path.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/one_path.rs
 @@ -100,6 +100,11 @@ const ALLOWED: &[(&str, &str)] = &[

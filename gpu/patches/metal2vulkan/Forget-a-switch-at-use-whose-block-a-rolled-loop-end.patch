@@ -19,23 +19,23 @@ Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
  3 files changed, 77 insertions(+), 70 deletions(-)
 
 diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
-index a1435b4e98a3bea64d09d35b19160568a7997bef..f5a45cc8c2881a9f4920099fc5e787ca22c477fb 100644
+index 365c82f65212c60091d3521d2f9890c6b8fbeb05..88239984a1c62b187bfc577d33ee5e7c79011b63 100644
 --- a/crates/metal2vulkan/src/cache/mod.rs
 +++ b/crates/metal2vulkan/src/cache/mod.rs
 @@ -60,7 +60,7 @@ mod tests;
  /// unchanged version, and its bless records the version. Independent of the crate's version and of
  /// [`ARTIFACT_FORMAT_VERSION`]. The commit that bumps it says what changed; this comment keeps no
  /// history.
--pub const SEMANTICS_VERSION: u32 = 2517;
-+pub const SEMANTICS_VERSION: u32 = 2518;
+-pub const SEMANTICS_VERSION: u32 = 2540;
++pub const SEMANTICS_VERSION: u32 = 2541;
  
  /// The byte-layout version of encoded artifacts (`CompiledFunction::to_bytes` and the
  /// [`PipelineArtifact`] encodings). Every encoded artifact carries it, and a decode under another
 diff --git a/crates/metal2vulkan/src/spirv/roll/mod.rs b/crates/metal2vulkan/src/spirv/roll/mod.rs
-index 216d2ecaf325e02e1e4d0a47d62339bc736d6b52..02e6f31bb59072321ec08fbcdc56c2bc5df89ac8 100644
+index c22c3e2bf869a452777513a497a75fe0eac0f5b4..dd6ae5ad0beff51ce3e11506fb533067351bf5ff 100644
 --- a/crates/metal2vulkan/src/spirv/roll/mod.rs
 +++ b/crates/metal2vulkan/src/spirv/roll/mod.rs
-@@ -2738,6 +2738,9 @@ fn apply(m: &mut TypedModule, plan: &Plan) -> Result<(), Error> {
+@@ -2689,6 +2689,9 @@ fn apply(m: &mut TypedModule, plan: &Plan) -> Result<(), Error> {
              contract: Contraction::Allowed,
          },
      )?;
@@ -46,7 +46,7 @@ index 216d2ecaf325e02e1e4d0a47d62339bc736d6b52..02e6f31bb59072321ec08fbcdc56c2bc
          let eb = block_mut(m, plan.e)?;
          eb.merge = Some(Merge::Selection { merge: x });
 diff --git a/crates/metal2vulkan/src/spirv/roll/tests.rs b/crates/metal2vulkan/src/spirv/roll/tests.rs
-index 7c9b777a861fe13cff70230c48bdd81811c8120c..4b96a59a066088c6629c3814ff271f6d50523b21 100644
+index 74bb8a924f14bcaf8c4255304142fcaddd21269f..c8946db5ff5b25562c3169e69e5d289ffac9c740 100644
 --- a/crates/metal2vulkan/src/spirv/roll/tests.rs
 +++ b/crates/metal2vulkan/src/spirv/roll/tests.rs
 @@ -4,7 +4,7 @@ use super::*;

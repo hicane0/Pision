@@ -21,15 +21,15 @@ A normalized attachment's blend clamps the own colour before it adds it. An
 own colour below 0 no longer takes from the colour under it, and that is
 the one difference beside the rounding.
 
-The kept translations of older builds are not read (SEMANTICS_VERSION 2522,
-ARTIFACT_FORMAT_VERSION 644).
+The kept translations of older builds are not read (SEMANTICS_VERSION 2545,
+ARTIFACT_FORMAT_VERSION 651).
 
 Upstream-Status: Pending
 Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 ---
  crates/metal2vulkan-runtime/src/device.rs     |  10 +
- crates/metal2vulkan-runtime/src/render.rs     |  22 +-
+ crates/metal2vulkan-runtime/src/render.rs     |  14 +-
  .../src/tests/fetch_blend.rs                  | 475 ++++++++++++
  .../metal2vulkan-runtime/src/tests/labels.rs  |   5 +
  crates/metal2vulkan-runtime/src/tests/mod.rs  |   1 +
@@ -44,22 +44,19 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  .../metal2vulkan/src/pipeline/compile/key.rs  |   5 +
  .../src/pipeline/compile/tests.rs             |   1 +
  .../metal2vulkan/src/pipeline/fetch_blend.rs  | 703 ++++++++++++++++++
- crates/metal2vulkan/src/pipeline/link.rs      |  15 +-
- crates/metal2vulkan/src/pipeline/link/band.rs |   1 +
- crates/metal2vulkan/src/pipeline/link/mesh.rs |   1 +
- .../src/pipeline/link/tessellation/mod.rs     |   1 +
+ crates/metal2vulkan/src/pipeline/link.rs      |  19 +-
  .../metal2vulkan/src/pipeline/lower_inputs.rs |   9 +
  crates/metal2vulkan/src/pipeline/mod.rs       |   1 +
  crates/metal2vulkan/src/pipeline/stage_io.rs  |   7 +
- 23 files changed, 1307 insertions(+), 6 deletions(-)
+ 20 files changed, 1300 insertions(+), 6 deletions(-)
  create mode 100644 crates/metal2vulkan-runtime/src/tests/fetch_blend.rs
  create mode 100644 crates/metal2vulkan/src/pipeline/fetch_blend.rs
 
 diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
-index 04ea3935ce9b1db362f7873eb13c4ac73db4ef1f..37bb02528d2c45fbc334dd9a86933eb03518cd8c 100644
+index 708416711a33548509b6cb7e97644ffce7b62337..4c5324dbd5ca84937a2ab9d300b2bfbcbbea94e3 100644
 --- a/crates/metal2vulkan-runtime/src/device.rs
 +++ b/crates/metal2vulkan-runtime/src/device.rs
-@@ -330,6 +330,9 @@ pub(crate) struct Core {
+@@ -332,6 +332,9 @@ pub(crate) struct Core {
      /// function fetches in place through its tile image where the attachment allows it
      /// (`crate::render_encoder`'s attachment reads), with no barrier.
      pub(crate) tile_image_color_read: bool,
@@ -69,7 +66,7 @@ index 04ea3935ce9b1db362f7873eb13c4ac73db4ef1f..37bb02528d2c45fbc334dd9a86933eb0
      /// Whether multisampled passes must use subpass inputs instead of tile reads.
      avoid_multisample_tile_read: bool,
      /// Whether a dynamic rendering may be recorded in a secondary command buffer
-@@ -1432,6 +1435,7 @@ impl Device {
+@@ -1607,6 +1610,7 @@ impl Device {
              loop_enable,
              color_writes,
              tile_image_color_read: capabilities.tile_image_color_read,
@@ -77,7 +74,7 @@ index 04ea3935ce9b1db362f7873eb13c4ac73db4ef1f..37bb02528d2c45fbc334dd9a86933eb0
              avoid_multisample_tile_read,
              secondary_in_dynamic_rendering: !(capabilities.driver_bugs)
                  .contains(&floor::DriverBug::SecondaryInDynamicRendering),
-@@ -2533,6 +2537,12 @@ pub(crate) struct EncoderLimits {
+@@ -2886,6 +2890,12 @@ pub(crate) fn enables_digest(
  }
  
  impl Core {
@@ -91,31 +88,23 @@ index 04ea3935ce9b1db362f7873eb13c4ac73db4ef1f..37bb02528d2c45fbc334dd9a86933eb0
      pub(crate) fn tile_reads(&self, samples: u32) -> bool {
          self.tile_image_color_read && (samples == 1 || !self.avoid_multisample_tile_read)
 diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
-index 475a2e29527b08ff7a60c97ac93116c4ce3a87a7..d152cf6f12740b11ffa68f215bd1fdeb36f00120 100644
+index 1b60bb602fb9d6dbfa8dce0a374c8fbdee87f12c..23f8aeb5d3b1e81fb0331324d957e23c38e631e2 100644
 --- a/crates/metal2vulkan-runtime/src/render.rs
 +++ b/crates/metal2vulkan-runtime/src/render.rs
-@@ -1897,6 +1897,20 @@ impl crate::Device {
-                     } else {
-                         digest
-                     };
-+                    // One device's cache may hold contents made with and without the device's
-+                    // blend for a fetch (`Core::fetch_blends`).
-+                    let kept: Hash256;
-+                    let content = if core.fetch_blends() {
-+                        content
-+                    } else {
-+                        use sha2::{Digest, Sha256};
-+                        kept = Sha256::new()
-+                            .chain_update(b"kept-fetches")
-+                            .chain_update(content)
-+                            .finalize()
-+                            .into();
-+                        &kept
-+                    };
-                     // A content for a pass's 2D arrays or for its draws' bindings has no record of
-                     // its own, nor has one that writes zero to a colour, which is lowered beside
-                     // the descriptor's own.
-@@ -2592,6 +2606,9 @@ pub struct FragmentFacts {
+@@ -2059,6 +2059,12 @@ fn render_pipeline_state(
+                 // extended-range flag); a content for 2D arrays, draw bindings, chroma/two-plane
+                 // decoding, or indirect records hashes those inputs with a separate domain tag so
+                 // it never collides with an own record and still skips encode-time specialization.
++                let kept: Hash256;
++                let base = if core.fetch_blends() { base } else {
++                    use sha2::{Digest, Sha256};
++                    kept = Sha256::new().chain_update(b"kept-fetches").chain_update(base).finalize().into();
++                    &kept
++                };
+                 let zeroed_digest: Hash256;
+                 let base = if let Some(at) = zeroed {
+                     use sha2::{Digest, Sha256};
+@@ -2890,6 +2896,9 @@ pub struct FragmentFacts {
      pub per_sample: bool,
      /// It reads a colour attachment of the pass (`[[color(n)]]`).
      pub reads_color: bool,
@@ -125,7 +114,7 @@ index 475a2e29527b08ff7a60c97ac93116c4ce3a87a7..d152cf6f12740b11ffa68f215bd1fdeb
      /// The words of its SPIR-V module, the longest where it has more than one form; 0 for a state
      /// with no fragment function.
      pub words: u32,
-@@ -2608,6 +2625,7 @@ impl FragmentFacts {
+@@ -2906,6 +2915,7 @@ impl FragmentFacts {
          FragmentFacts {
              per_sample: modules().any(|words| runs_per_sample(words)),
              reads_color,
@@ -133,7 +122,7 @@ index 475a2e29527b08ff7a60c97ac93116c4ce3a87a7..d152cf6f12740b11ffa68f215bd1fdeb
              words: (modules().map(|words| words.len()).max()).map_or(0, |len| len as u32),
          }
      }
-@@ -2942,7 +2960,8 @@ fn lower_stages(
+@@ -3289,7 +3299,8 @@ fn reads_records(core: &Core, descriptor: &RenderPipelineDescriptor) -> bool {
  /// (`Core::tile_reads`), the content's fragment function reading the colours it
  /// fetches in place through their tile images (`VariantKey::tile_image_attachments`); for draws of
  /// one vertex amplification each, its functions reading theirs from the push bytes
@@ -143,8 +132,8 @@ index 475a2e29527b08ff7a60c97ac93116c4ce3a87a7..d152cf6f12740b11ffa68f215bd1fdeb
  /// that colour ([`stores_kept_by`]), which the answer writes whole and unblended.
  fn lowered_content(
      core: &Core,
-@@ -2960,6 +2979,7 @@ fn lowered_content(
-         amplified.map(|a| metal2vulkan::pipeline::AmplificationDraws::new(a.layered, false));
+@@ -3307,6 +3318,7 @@ fn lowered_content(
+     variant.indirect_records = reads_records(core, descriptor);
      variant.input_attachments = inputs && core.use_inputs(descriptor.raster_sample_count);
      variant.tile_image_attachments = core.tile_reads(descriptor.raster_sample_count);
 +    variant.fetch_blends = core.fetch_blends();
@@ -633,13 +622,13 @@ index 0000000000000000000000000000000000000000..09891880da2183457dfdcee9ed5f0ab5
 +    }
 +}
 diff --git a/crates/metal2vulkan-runtime/src/tests/labels.rs b/crates/metal2vulkan-runtime/src/tests/labels.rs
-index 3d7093f606deb25f87804fa6cfb11712f30a8e15..5713ede982e94aa53617aaaabe199bcd6bef4b57 100644
+index 7965bbf4fbfeec6b73b5c7ea1a96e4f5e2c59d0e..118c9a8bcbc9ae09ed32fad31c608f2a232b5e45 100644
 --- a/crates/metal2vulkan-runtime/src/tests/labels.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
-@@ -541,6 +541,11 @@ labels! {
-     Fetch = "fetch",
-     FetchA8 = "fetch_a8",
-     FetchArray = "fetch_array",
+@@ -650,6 +650,11 @@ labels! {
+     FetchCommandsNoLoop = "fetch_commands_no_loop",
+     FetchCommandsNoLoopRecords = "fetch_commands_no_loop_records",
+     FetchHeldRange = "fetch_held_range",
 +    FetchBlend = "fetch_blend",
 +    FetchBlendKept = "fetch_blend_kept",
 +    FetchBlendBelow = "fetch_blend_below",
@@ -649,10 +638,10 @@ index 3d7093f606deb25f87804fa6cfb11712f30a8e15..5713ede982e94aa53617aaaabe199bcd
      FetchLayersInPlace = "fetch_layers_in_place",
      FetchLayersMultisampled = "fetch_layers_multisampled",
 diff --git a/crates/metal2vulkan-runtime/src/tests/mod.rs b/crates/metal2vulkan-runtime/src/tests/mod.rs
-index 93485de9546965e9c92a166cb56d9743bc04f878..83ca98465d314b22f0c2e43b4e3d32af407bcbf5 100644
+index 51e8d8d7a327fb824df194dbdfde99404cc91f2c..929529e6f68d2c652a2a53952d7b5c59331dcc89 100644
 --- a/crates/metal2vulkan-runtime/src/tests/mod.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/mod.rs
-@@ -82,6 +82,7 @@ mod fault;
+@@ -89,6 +89,7 @@ mod fault;
  mod feature_enables;
  mod fence;
  mod fetch;
@@ -661,10 +650,10 @@ index 93485de9546965e9c92a166cb56d9743bc04f878..83ca98465d314b22f0c2e43b4e3d32af
  mod filter_nest;
  mod first_use_sites;
 diff --git a/crates/metal2vulkan-runtime/src/tests/translator_fields.rs b/crates/metal2vulkan-runtime/src/tests/translator_fields.rs
-index 34afe1d6d5b0be40bb11735209d2e779fcf67590..5161698ff5808948637abf207be8bdfd440c5454 100644
+index 577a3327abc721acac72eee238f6915f922ad48b..c155b8229b9212b39136e10f9408d224fa7e75bb 100644
 --- a/crates/metal2vulkan-runtime/src/tests/translator_fields.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/translator_fields.rs
-@@ -145,6 +145,10 @@ const STAGE_MODULE: &[(&str, Verdict)] = &[
+@@ -140,6 +140,10 @@ const STAGE_MODULE: &[(&str, Verdict)] = &[
          Fact("what the rounding costs, which the module pays"),
      ),
      ("own_pixel_textures", Applied),
@@ -676,19 +665,19 @@ index 34afe1d6d5b0be40bb11735209d2e779fcf67590..5161698ff5808948637abf207be8bdfd
      ("in_place_textures", Applied),
      (
 diff --git a/crates/metal2vulkan/src/cache/codec.rs b/crates/metal2vulkan/src/cache/codec.rs
-index 8b4245669309db8f6da41cd055fe551f5af1251c..5fc78c1d24476b4589fc743edc61a3869a98436e 100644
+index dac6ca71a7a4d0e513b8550b769e616866b8ea8f..dbfc64becc5db36de4f198b81d8e35aeabdcb756 100644
 --- a/crates/metal2vulkan/src/cache/codec.rs
 +++ b/crates/metal2vulkan/src/cache/codec.rs
-@@ -1136,7 +1136,7 @@ codec_struct! {
+@@ -1129,7 +1129,7 @@ codec_struct! {
          position_depth, coverage_loop, color_writes, rounded_colors, primitive_inputs,
          early_fragment_tests, extended_range_colors, extended_unorm_colors, unattached_colors,
          sample_mask,
 -        rotated_colors, rotated_factors, rotated_blends, decoded_fetches, kept_colors,
 +        rotated_colors, rotated_factors, rotated_blends, decoded_fetches, kept_colors, fetch_blends,
          texture_write_rounding, uniform_outputs, uniform_inputs, instanced_attributes,
-         half_blend_colors, half_fast_colors, float_blend_colors, zero_indices,
-         word_colors, alpha_in_red_colors, alpha_test, depth_compares,
-@@ -1301,7 +1301,7 @@ codec_struct! {
+         half_blend_colors, half_fast_colors, float_blend_colors, zero_indices, fetches_layer,
+         word_colors, alpha_in_red_colors, opaque_color, alpha_test, depth_compares,
+@@ -1282,7 +1282,7 @@ codec_struct! {
      StageModule {
          stage, entry_point, spirv, specialization, required_subgroup_size, stage_flags,
          reconvergence, precision_notes, strategies, rounded_colors, own_pixel_textures,
@@ -698,28 +687,28 @@ index 8b4245669309db8f6da41cd055fe551f5af1251c..5fc78c1d24476b4589fc743edc61a386
      SpecializationLayout { constants }
      SpecConstant { id, key, size, default }
 diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
-index 57e3fa99d82f0a084b2c3bf15f2f770822425b78..307de96da0b60f169aef47b001a60ea878fb9255 100644
+index 0246e7b806661e433986ef20275c01f7d448a372..e0791633ec352edc6b8ca1b6527f6ef8ba91f4d5 100644
 --- a/crates/metal2vulkan/src/cache/mod.rs
 +++ b/crates/metal2vulkan/src/cache/mod.rs
 @@ -60,7 +60,7 @@ mod tests;
  /// unchanged version, and its bless records the version. Independent of the crate's version and of
  /// [`ARTIFACT_FORMAT_VERSION`]. The commit that bumps it says what changed; this comment keeps no
  /// history.
--pub const SEMANTICS_VERSION: u32 = 2521;
-+pub const SEMANTICS_VERSION: u32 = 2522;
+-pub const SEMANTICS_VERSION: u32 = 2544;
++pub const SEMANTICS_VERSION: u32 = 2545;
  
  /// The byte-layout version of encoded artifacts (`CompiledFunction::to_bytes` and the
  /// [`PipelineArtifact`] encodings). Every encoded artifact carries it, and a decode under another
-@@ -70,7 +70,7 @@ pub const SEMANTICS_VERSION: u32 = 2521;
+@@ -70,7 +70,7 @@ pub const SEMANTICS_VERSION: u32 = 2544;
  /// re-typed in an encoded type, its `codec` body or its `envelope`. A variant removed while its tag
  /// stays unused needs no bump: an entry holding it fails to decode, which is a miss. The commit that
  /// bumps it says what changed; this comment keeps no history.
--pub const ARTIFACT_FORMAT_VERSION: u32 = 643;
-+pub const ARTIFACT_FORMAT_VERSION: u32 = 644;
+-pub const ARTIFACT_FORMAT_VERSION: u32 = 650;
++pub const ARTIFACT_FORMAT_VERSION: u32 = 651;
  
  /// The version of what this crate gives a runtime for the runs of a compiled pipeline, beside the
  /// compile: the device a run opens and what it enables, the Vulkan and Metal vocabularies a runtime
-@@ -282,6 +282,11 @@ pub struct VariantKey {
+@@ -212,6 +212,11 @@ pub struct VariantKey {
      /// no set 3.
      #[cfg_attr(feature = "serde", serde(default))]
      pub tile_image_attachments: bool,
@@ -731,19 +720,19 @@ index 57e3fa99d82f0a084b2c3bf15f2f770822425b78..307de96da0b60f169aef47b001a60ea8
  }
  
  impl VariantKey {
-@@ -314,6 +319,7 @@ impl VariantKey {
-             && !self.depth_range_fold
+@@ -235,6 +240,7 @@ impl VariantKey {
+             && !self.indirect_records
              && !self.input_attachments
              && !self.tile_image_attachments
 +            && !self.fetch_blends
      }
  
-     /// The lowering inputs of the function of `stage` under this key: its storage-image choices,
+     /// The lowering inputs of the function of `stage` under this key. For every function: its
 diff --git a/crates/metal2vulkan/src/lower/stage_io/plan.rs b/crates/metal2vulkan/src/lower/stage_io/plan.rs
-index 9e4a38e546767f63917b2e5cf6b55c6e288d16a9..d74be72e3736491520a8f8611f97dffdb689849e 100644
+index 61987030aea4551e50d2ea42fdd40c85d098b222..b065d2eee597afd8ae0bea0d7de92c6ca3cb64ae 100644
 --- a/crates/metal2vulkan/src/lower/stage_io/plan.rs
 +++ b/crates/metal2vulkan/src/lower/stage_io/plan.rs
-@@ -2172,6 +2172,9 @@ pub fn entry(cx: &mut SelectCx<'_>) -> Result<(), Error> {
+@@ -2083,6 +2083,9 @@ pub fn entry(cx: &mut SelectCx<'_>) -> Result<(), Error> {
      cx.families.stage_io.interface.multisampled =
          cx.stage == Stage::Fragment && cx.inputs.multisampled;
      let outputs = cx.entry.ep.outputs.clone();
@@ -754,7 +743,7 @@ index 9e4a38e546767f63917b2e5cf6b55c6e288d16a9..d74be72e3736491520a8f8611f97dffd
      // the indices it writes, and writes those it does not where the draw needs them.
      let amplified = cx
 diff --git a/crates/metal2vulkan/src/pipeline/api_tests.rs b/crates/metal2vulkan/src/pipeline/api_tests.rs
-index fa7b73bc740413aeeb526dd2ec4d4e55fa3a696d..ec8a881e357fadd78845b651b3fac007ca3a475e 100644
+index 13f524af46b2fb387dfdb425ea7a65c0d7aef40d..6de469b61e09ebcd45ebf9cf09df3ce71a956f85 100644
 --- a/crates/metal2vulkan/src/pipeline/api_tests.rs
 +++ b/crates/metal2vulkan/src/pipeline/api_tests.rs
 @@ -35,6 +35,7 @@ fn stage_module_bytes_are_little_endian_words() {
@@ -765,15 +754,15 @@ index fa7b73bc740413aeeb526dd2ec4d4e55fa3a696d..ec8a881e357fadd78845b651b3fac007
          in_place_textures: Vec::new(),
          private_bytes: 0,
          stats: ModuleStats::default(),
-@@ -120,6 +121,7 @@ mod serde_round_trips {
-             depth_range_fold: true,
+@@ -110,6 +111,7 @@ mod serde_round_trips {
+             pulled_attributes: true,
              input_attachments: true,
              tile_image_attachments: true,
 +            fetch_blends: true,
          });
          round_trip(&SpecializationKey {
              data: vec![1, 0, 0, 0],
-@@ -285,6 +287,7 @@ mod serde_round_trips {
+@@ -275,6 +277,7 @@ mod serde_round_trips {
              input_attachments: BTreeMap::from([(0, SampledType::Float), (2, SampledType::Uint)]),
              tile_image_attachments: true,
              kept_colors: BTreeSet::from([0]),
@@ -782,7 +771,7 @@ index fa7b73bc740413aeeb526dd2ec4d4e55fa3a696d..ec8a881e357fadd78845b651b3fac007
          });
      }
 diff --git a/crates/metal2vulkan/src/pipeline/artifact.rs b/crates/metal2vulkan/src/pipeline/artifact.rs
-index f2547fb094f5853f3b2395d9e215a09aad03496c..fd229f6c500a1bbcf844878de62ba8f70e0577d7 100644
+index e8fe33467c0dff5863f764cd89f20fda414cdc26..d464e7add83c67599b1ecdac924adb4ac57e59cd 100644
 --- a/crates/metal2vulkan/src/pipeline/artifact.rs
 +++ b/crates/metal2vulkan/src/pipeline/artifact.rs
 @@ -81,6 +81,7 @@ fn stage_footprint(stage: &StageModule) -> u64 {
@@ -805,10 +794,10 @@ index f2547fb094f5853f3b2395d9e215a09aad03496c..fd229f6c500a1bbcf844878de62ba8f7
      /// word says so, sorted (`StageInterface::in_place_textures`). Empty for every other stage.
      pub in_place_textures: Vec<u32>,
 diff --git a/crates/metal2vulkan/src/pipeline/compile.rs b/crates/metal2vulkan/src/pipeline/compile.rs
-index 104693370a0b04377bb22341cdd6984b2d7e4733..2840a1a3a3412a93c5b37028a86ebd9160d85e94 100644
+index 67585fc8e4a5eada34c10478c45f30a10b21745f..aca42b3ef8766e114941e7da2260ea75cdad9e28 100644
 --- a/crates/metal2vulkan/src/pipeline/compile.rs
 +++ b/crates/metal2vulkan/src/pipeline/compile.rs
-@@ -59,6 +59,7 @@ use crate::pipeline::descriptor::{
+@@ -57,6 +57,7 @@ use crate::pipeline::descriptor::{
      VertexDescriptor,
  };
  use crate::pipeline::facts::RuntimeFact;
@@ -816,12 +805,12 @@ index 104693370a0b04377bb22341cdd6984b2d7e4733..2840a1a3a3412a93c5b37028a86ebd91
  use crate::pipeline::interface::{SlotInterface, StageInterface};
  use crate::pipeline::sym::{SlotClass, VaryingKey};
  use crate::reflection;
-@@ -2901,7 +2902,20 @@ fn lower_inputs_with(
+@@ -2930,7 +2931,20 @@ fn lower_inputs_with(
              Ok(key::canonical_inputs(&out))
          }
          InputsFrom::Fragment(d, variant, written, primitive, varyings, uniform) => {
-+            // A variant that zeroes or drops a color writes it whole.
-+            let whole = !variant.zeroed_colors.is_empty() || !variant.dropped_colors.is_empty();
++            // A variant that zeroes a color writes it whole.
++            let whole = !variant.zeroed_colors.is_empty();
 +            let folded = match variant.fetch_blends && !whole {
 +                true => fetch_blend::found(spec, &d, p, m)?.into_iter().collect(),
 +                false => BTreeSet::new(),
@@ -837,7 +826,7 @@ index 104693370a0b04377bb22341cdd6984b2d7e4733..2840a1a3a3412a93c5b37028a86ebd91
              out.signed_color_attachments = signed_colors_written(spec, d.color_attachments);
              (out.signed_color_attachments).extend(signed_colors_fetched(spec, d.color_attachments));
              out.unattached_colors =
-@@ -3213,6 +3227,18 @@ fn analyze_one(r: &Request<'_>, p: &DeviceProfile, m: &mut Meter) -> Result<Anal
+@@ -3227,6 +3241,18 @@ fn analyze_one(r: &Request<'_>, p: &DeviceProfile, m: &mut Meter) -> Result<Anal
          &inputs,
          (&linked, &r.dynamic.key()),
      );
@@ -857,10 +846,10 @@ index 104693370a0b04377bb22341cdd6984b2d7e4733..2840a1a3a3412a93c5b37028a86ebd91
          crate::memory::plan::analyze_memory(spec, p, m)
      })?;
 diff --git a/crates/metal2vulkan/src/pipeline/compile/api.rs b/crates/metal2vulkan/src/pipeline/compile/api.rs
-index d559398c10400f74bf30179278fcf6df4c2ef964..9d32118052227fcefc39f34aac8200f4f1704e81 100644
+index da3d70cbe37ff145a93550b9ec1b0d906210ffb0..c1f1de96b159cb49cb61a9b442f69eb412c52dd3 100644
 --- a/crates/metal2vulkan/src/pipeline/compile/api.rs
 +++ b/crates/metal2vulkan/src/pipeline/compile/api.rs
-@@ -1672,6 +1672,7 @@ fn stage_module(c: &CompiledFunction, linked: &Linked, i: usize) -> Result<Stage
+@@ -1772,6 +1772,7 @@ fn stage_module(c: &CompiledFunction, linked: &Linked, i: usize) -> Result<Stage
          rounded_colors,
          own_pixel_textures: a.interface.own_pixel_textures.clone(),
          in_place_colors: a.interface.in_place_colors.clone(),
@@ -869,10 +858,10 @@ index d559398c10400f74bf30179278fcf6df4c2ef964..9d32118052227fcefc39f34aac8200f4
          private_bytes: a.interface.private_bytes,
          // Link resolves the module's symbols and adds no instruction, so the function's own
 diff --git a/crates/metal2vulkan/src/pipeline/compile/key.rs b/crates/metal2vulkan/src/pipeline/compile/key.rs
-index dd2d21b6d215b2e8d463026c4b69765622e89c52..994e4ad4b20f47b31ede5b8d31ca03fe8fe65d5c 100644
+index 6d74fe4dd8935329d10377ecc120571b8a9543cc..347394b3233a11c6a6c70954dfc9e02e26f2247b 100644
 --- a/crates/metal2vulkan/src/pipeline/compile/key.rs
 +++ b/crates/metal2vulkan/src/pipeline/compile/key.rs
-@@ -484,6 +484,11 @@ pub fn function_key(
+@@ -467,6 +467,11 @@ pub fn function_key(
          h.bytes(b"kept-colors")
              .bytes(format!("{:?}", inputs.kept_colors).as_bytes());
      }
@@ -885,11 +874,11 @@ index dd2d21b6d215b2e8d463026c4b69765622e89c52..994e4ad4b20f47b31ede5b8d31ca03fe
      if inputs.texture_rows {
          h.bytes(b"texture-rows");
 diff --git a/crates/metal2vulkan/src/pipeline/compile/tests.rs b/crates/metal2vulkan/src/pipeline/compile/tests.rs
-index f7481f0c7d640559d6a082cd1d7dd125f1caf3ab..a0af3e51cb3c7970bc98ff1154b2d061fa6d572b 100644
+index 7b4a960ff303ad948c4fd7e29e51cf1fe12e61d4..16899e314638a36fe344a542d0b2ee242a571bf9 100644
 --- a/crates/metal2vulkan/src/pipeline/compile/tests.rs
 +++ b/crates/metal2vulkan/src/pipeline/compile/tests.rs
-@@ -683,6 +683,7 @@ fn the_inputs_encoding_is_the_earlier_derived_debug() {
-                 .replace(", padded_handles: false", "")
+@@ -779,6 +779,7 @@ fn the_inputs_encoding_is_the_earlier_derived_debug() {
+                 .replace(", no_extended_handles: false", "")
                  .replace(", input_attachments: {}", "")
                  .replace(", kept_colors: {}", "")
 +                .replace(", fetch_blends: {}", "")
@@ -1606,19 +1595,22 @@ index 0000000000000000000000000000000000000000..f8a4619c2c1180e334f5747c912fe4d6
 +    Ok(Value::Inst(out.push_inst(Inst { ty, kind }, m)?))
 +}
 diff --git a/crates/metal2vulkan/src/pipeline/link.rs b/crates/metal2vulkan/src/pipeline/link.rs
-index 7218ca2721ebed06dade5d9c49aa9eeba28b0a70..adad8e07b5ceae5afaf76581f6efeacc7f1d62bc 100644
+index 32a067b691c834801475003942efc8ca026c468d..a8c3d774dd929cce240a96b5eff2d1cd228737c8 100644
 --- a/crates/metal2vulkan/src/pipeline/link.rs
 +++ b/crates/metal2vulkan/src/pipeline/link.rs
-@@ -59,7 +59,7 @@ use crate::device::requirements::VkLimit;
+@@ -54,7 +54,10 @@ use crate::budget::Meter;
+ use crate::cache::VariantKey;
+ use crate::device::requirements::{Requirements, VkLimit};
  use crate::device::DeviceProfile;
- use crate::error::{
-     Capability, DescriptorError, Error, Feature, IdentityCause, InternalError, InternalKind,
--    Unsupported,
+-use crate::error::{Capability, DescriptorError, Error, Feature, IdentityCause, Unsupported};
++use crate::error::{
++    Capability, DescriptorError, Error, Feature, IdentityCause,
 +    RuntimeInput, Unsupported,
- };
++};
  use crate::library::FunctionArtifact;
  use crate::metal;
-@@ -513,6 +513,19 @@ fn render_state(
+ use crate::pipeline::artifact::{
+@@ -479,6 +482,19 @@ fn render_state(
      p: &DeviceProfile,
  ) -> Result<GraphicsState, Error> {
      let fs = fragment.map(|f| &f.interface);
@@ -1638,47 +1630,19 @@ index 7218ca2721ebed06dade5d9c49aa9eeba28b0a70..adad8e07b5ceae5afaf76581f6efeacc
      let mut gs = graphics::graphics_state(r, (geometry, fs), vi, ts, p)?;
      // The color writes the fragment rounds against this pipeline's attachments, once the
      // descriptor's checks of its outputs passed.
-diff --git a/crates/metal2vulkan/src/pipeline/link/band.rs b/crates/metal2vulkan/src/pipeline/link/band.rs
-index 67f172d8357c4771b0de659611b68808a3627945..1de0cb4f5743110e74885738d7d026b216001a95 100644
---- a/crates/metal2vulkan/src/pipeline/link/band.rs
-+++ b/crates/metal2vulkan/src/pipeline/link/band.rs
-@@ -383,6 +383,7 @@ impl LineBand {
-                     rounded_colors: Vec::new(),
-                     own_pixel_textures: Vec::new(),
-                     in_place_colors: Vec::new(),
-+                    fetch_blends: Vec::new(),
-                     in_place_textures: Vec::new(),
-                     private_bytes: 0,
-                     stats,
-diff --git a/crates/metal2vulkan/src/pipeline/link/mesh.rs b/crates/metal2vulkan/src/pipeline/link/mesh.rs
-index da59125ae73da5743e66523838e3608aa22e0f0b..bddd50e89cd5057b4899a027b0ae4dc00ae81e29 100644
---- a/crates/metal2vulkan/src/pipeline/link/mesh.rs
-+++ b/crates/metal2vulkan/src/pipeline/link/mesh.rs
-@@ -151,6 +151,7 @@ impl Launcher {
-                 rounded_colors: Vec::new(),
-                 own_pixel_textures: Vec::new(),
-                 in_place_colors: Vec::new(),
-+                fetch_blends: Vec::new(),
-                 in_place_textures: Vec::new(),
-                 private_bytes: 0,
-                 stats,
-diff --git a/crates/metal2vulkan/src/pipeline/link/tessellation/mod.rs b/crates/metal2vulkan/src/pipeline/link/tessellation/mod.rs
-index efde7a50d25f837d78a7418f9ab183b634bc28f6..eb80040920c9d2c53eec8af72c92e545e7199717 100644
---- a/crates/metal2vulkan/src/pipeline/link/tessellation/mod.rs
-+++ b/crates/metal2vulkan/src/pipeline/link/tessellation/mod.rs
-@@ -412,6 +412,7 @@ pub fn synthesized_stages(
-                 rounded_colors: Vec::new(),
-                 own_pixel_textures: Vec::new(),
-                 in_place_colors: Vec::new(),
-+                fetch_blends: Vec::new(),
-                 in_place_textures: Vec::new(),
-                 private_bytes: 0,
-                 stats,
+@@ -1165,6 +1181,7 @@ fn synthesized(
+             rounded_colors: Vec::new(),
+             own_pixel_textures: Vec::new(),
+             in_place_colors: Vec::new(),
++            fetch_blends: Vec::new(),
+             in_place_textures: Vec::new(),
+             private_bytes: 0,
+             stats,
 diff --git a/crates/metal2vulkan/src/pipeline/lower_inputs.rs b/crates/metal2vulkan/src/pipeline/lower_inputs.rs
-index f015daeecbddbb1e71713c146e2a72b2e4a7d9cc..3e3d2895789f4e9c5b24d9d627eeb1c210ab1092 100644
+index 990e53335965691c3e7ac42e46bcc0c9506be383..f3bef9d6f9114fbdf96cc2cc297cd0db3a4e05bc 100644
 --- a/crates/metal2vulkan/src/pipeline/lower_inputs.rs
 +++ b/crates/metal2vulkan/src/pipeline/lower_inputs.rs
-@@ -833,6 +833,15 @@ pub struct LoweringInputs {
+@@ -832,6 +832,15 @@ pub struct LoweringInputs {
      /// Empty for any other function.
      #[cfg_attr(feature = "serde", serde(default))]
      pub kept_colors: BTreeSet<u32>,
@@ -1695,7 +1659,7 @@ index f015daeecbddbb1e71713c146e2a72b2e4a7d9cc..3e3d2895789f4e9c5b24d9d627eeb1c2
      /// (`SPV_EXT_shader_tile_image`): each a `TileImageEXT` variable at `Location(c)` that a
      /// coherent `OpColorAttachmentReadEXT` reads, where without it each is an input attachment.
 diff --git a/crates/metal2vulkan/src/pipeline/mod.rs b/crates/metal2vulkan/src/pipeline/mod.rs
-index ac16efe12c7717449cecf290e6fc3f0c343a0ea5..3abee75b1aa7d9ee01e900a8a7d42466831b9c5e 100644
+index a647c5267a809495f1bab0c33ee6de0a53a01315..2af1c0694aff5f053ae2f04b8e9b204070f73f34 100644
 --- a/crates/metal2vulkan/src/pipeline/mod.rs
 +++ b/crates/metal2vulkan/src/pipeline/mod.rs
 @@ -85,6 +85,7 @@ pub(crate) mod compile;
@@ -1707,10 +1671,10 @@ index ac16efe12c7717449cecf290e6fc3f0c343a0ea5..3abee75b1aa7d9ee01e900a8a7d42466
  mod indirect_draws;
  pub(crate) mod interface;
 diff --git a/crates/metal2vulkan/src/pipeline/stage_io.rs b/crates/metal2vulkan/src/pipeline/stage_io.rs
-index a09252e7a5ff53bdf80e97a601797959df75118b..8575b53720db2aca55a665e246ff5148ee22d855 100644
+index 62f1307d8338a74f05357fb748ebff9aee7b6722..ef499d32117acdafbf0b840684449ba46dce2465 100644
 --- a/crates/metal2vulkan/src/pipeline/stage_io.rs
 +++ b/crates/metal2vulkan/src/pipeline/stage_io.rs
-@@ -220,6 +220,13 @@ pub struct StageIo {
+@@ -229,6 +229,13 @@ pub struct StageIo {
      /// unblended, whatever the pipeline's mask and blend there.
      #[cfg_attr(feature = "serde", serde(default))]
      pub kept_colors: std::collections::BTreeSet<u32>,

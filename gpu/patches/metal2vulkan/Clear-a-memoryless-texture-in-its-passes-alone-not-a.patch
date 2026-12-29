@@ -19,18 +19,18 @@ Upstream-Status: Pending
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
 ---
- crates/metal2vulkan-runtime/README.md         |  10 +-
- crates/metal2vulkan-runtime/src/pass.rs       |  27 +++-
+ crates/metal2vulkan-runtime/README.md         |  11 +-
+ crates/metal2vulkan-runtime/src/pass.rs       |  28 +++-
  .../metal2vulkan-runtime/src/tests/labels.rs  |   1 +
  .../src/tests/memoryless.rs                   | 150 ++++++++++++++++++
- crates/metal2vulkan-runtime/src/texture.rs    |  17 +-
- 5 files changed, 190 insertions(+), 15 deletions(-)
+ crates/metal2vulkan-runtime/src/texture.rs    |   9 +-
+ 5 files changed, 185 insertions(+), 14 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/README.md b/crates/metal2vulkan-runtime/README.md
-index 764a1ce101095f69f13a21bb0aecf34b1b719b23..aeb43ecc2548c4ffafce4520a67fb4bacaf41a1b 100644
+index 2880d87c8c91b4607813c6b0ad99fb54f166b0ff..431c68e9162d6d22cc3a97a66e1cd9a351c92080 100644
 --- a/crates/metal2vulkan-runtime/README.md
 +++ b/crates/metal2vulkan-runtime/README.md
-@@ -526,7 +526,8 @@ in its memory.
+@@ -569,7 +569,8 @@ in its memory.
    and its cost stays visible: `Metrics::texture_clears` and
    `texture_clear_bytes` count the clears. A texture in a heap's memory, over a buffer, of a
    surface's plane, or a drawable's is not cleared: it reads its memory's bytes, or the swapchain's.
@@ -40,25 +40,26 @@ index 764a1ce101095f69f13a21bb0aecf34b1b719b23..aeb43ecc2548c4ffafce4520a67fb4ba
  - `Device::zero_block_range(block, offset, length)` zeroes a range of a Private block the
    consumer holds, where it places a buffer Metal zeroes: by a GPU fill in the upload, ahead of
    every command buffer committed after the call, as a zeroed Private buffer's fill is. The
-@@ -3216,9 +3217,10 @@ that may reach one through a handle (`Metrics::two_plane_contents`,
+@@ -3803,10 +3804,10 @@ all stores needed by the resumed rendering. Visibility queries and late stores k
    `RGBA16Float` 15.8 MiB (lavapipe) to 16.9 MiB (the RTX 3090), and `Depth32Float_Stencil8`
    10.7 MiB (the RX 550) to 16.9 MiB (the RTX 3090); at 3840 x 2160 about four times as much
    (test `memoryless`, `every_device_holds_a_memoryless_texture_in_a_private_texture_s_bytes`).
--  A `Load` of one in a later encoder reads undefined contents
--  (`MTLResource.h`: they do not persist) and an Apple M3 Max reads zeros, in a later render
--  encoder and in its first (probe `memoryless_load_heap.m`). A command buffer that uses one as
+-  A `Load` on a non-transient image reads what it last held, while a `Load` across encoders that
+-  switch from a transient image to its lazy non-transient fallback reads undefined contents as in
+-  Metal (`MTLResource.h`: they do not persist; an Apple M3 Max reads zeros, in a later render
+-  encoder and in its first, probe `memoryless_load_heap.m`). A command buffer that uses one as
 +  Each pass begins it cleared: at zero for a `Load`, as an Apple M3 Max reads zeros in a later
 +  render encoder and in its first (probe `memoryless_load_heap.m`) where `MTLResource.h` says only
 +  that the contents do not persist; at zero for a colour attachment's `DontCare`; and at the
 +  descriptor's clear depth and clear stencil for the others' `DontCare`, as an Apple M6 answers. A command buffer that uses one as
    Metal fails it for (Textures above) runs the rest of its work: Metal documents nothing of what a
    failed command buffer ran.
- - Every `float` or `half` sample, gather and read of a sampled colour image maps its lanes as
+ - A `float` or `half` sample, gather and read of a sampled colour image maps its lanes as
 diff --git a/crates/metal2vulkan-runtime/src/pass.rs b/crates/metal2vulkan-runtime/src/pass.rs
-index 36b9f760e843a583e449fced7c81d89d56cb5751..35edf4f6b90298d5c7d646b1d2eac9004240d018 100644
+index 43b3c2baa153adc85d06cb47a39878e4f4809016..0ed5b0840ba64a52da7e161b832b87358e5df413 100644
 --- a/crates/metal2vulkan-runtime/src/pass.rs
 +++ b/crates/metal2vulkan-runtime/src/pass.rs
-@@ -1785,7 +1785,7 @@ impl Pass {
+@@ -1953,7 +1953,7 @@ impl Pass {
                              .ok_or_else(|| gap(RenderPassKind::ClearFormat))?,
                      },
                  },
@@ -67,7 +68,7 @@ index 36b9f760e843a583e449fced7c81d89d56cb5751..35edf4f6b90298d5c7d646b1d2eac900
                      if texture.emulation() == FormatEmulation::ExtendedRangeUnorm =>
                  {
                      vk::ClearValue {
-@@ -1852,8 +1852,12 @@ impl Pass {
+@@ -2025,8 +2025,12 @@ impl Pass {
                      LoadAction::Clear if !(0.0..=1.0).contains(&z.clear_depth) => {
                          return Err(gap(RenderPassKind::ClearDepth))
                      }
@@ -82,7 +83,7 @@ index 36b9f760e843a583e449fced7c81d89d56cb5751..35edf4f6b90298d5c7d646b1d2eac900
                  };
                  any_resolve |= resolve.is_some();
                  let clear = vk::ClearValue {
-@@ -1913,7 +1917,10 @@ impl Pass {
+@@ -2086,7 +2090,10 @@ impl Pass {
                  let clear = vk::ClearValue {
                      depth_stencil: vk::ClearDepthStencilValue {
                          depth: 0.0,
@@ -94,15 +95,16 @@ index 36b9f760e843a583e449fced7c81d89d56cb5751..35edf4f6b90298d5c7d646b1d2eac900
                      },
                  };
                  any_resolve |= resolve.is_some();
-@@ -2475,6 +2482,7 @@ fn target(
-     // default, zero.
-     let load = match load == vk::AttachmentLoadOp::DONT_CARE
-         && attachment.aspects == vk::ImageAspectFlags::COLOR
-+        || begins_cleared(texture.descriptor().storage_mode)
-     {
-         true => vk::AttachmentLoadOp::CLEAR,
-         false => load,
-@@ -2493,6 +2501,17 @@ fn target(
+@@ -2703,7 +2710,7 @@ fn target(
+     resolve: Option<Box<Resolve>>,
+ ) -> Result<Target, Error> {
+     let (load, store) = ops(load, store)?;
+-    let load = effective_load_op(load, attachment.aspects, texture.backing());
++    let load = if begins_cleared(texture.descriptor().storage_mode) { vk::AttachmentLoadOp::CLEAR } else { effective_load_op(load, attachment.aspects, texture.backing()) };
+     let layout = rendered_in(attachment.home);
+     Ok(Target {
+         texture: texture.clone(),
+@@ -2721,6 +2728,17 @@ fn target(
      })
  }
  
@@ -121,11 +123,11 @@ index 36b9f760e843a583e449fced7c81d89d56cb5751..35edf4f6b90298d5c7d646b1d2eac900
  /// word `word` (`metal::format::WordAttachment`, the view's one unsigned integer component): the
  /// word of the codes the clear stores. A packed 16-bit format's and `RGB9E5Float`'s are Metal's
 diff --git a/crates/metal2vulkan-runtime/src/tests/labels.rs b/crates/metal2vulkan-runtime/src/tests/labels.rs
-index 433b383f4bf3cc2d8a0817ff4d3cfb5a9f9f8bff..61f92447a960af24cf9da083f2f716bcf21e2b02 100644
+index 7fbaa9244822af43b81b00a09c44c1068b4c62da..b502844383b1ca7b0245538bf170a2330bb296d7 100644
 --- a/crates/metal2vulkan-runtime/src/tests/labels.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
-@@ -772,6 +772,7 @@ labels! {
-     ManagedTwoCopyRule = "managed_two_copy_rule",
+@@ -943,6 +943,7 @@ labels! {
+     ManagedWrittenMarkGivenBack = "managed_written_mark_given_back",
      MemoryAllocationCount = "memory_allocation_count",
      Memoryless = "memoryless",
 +    MemorylessBegins = "memoryless_begins",
@@ -133,10 +135,10 @@ index 433b383f4bf3cc2d8a0817ff4d3cfb5a9f9f8bff..61f92447a960af24cf9da083f2f716bc
      MemorylessDepthStencil = "memoryless_depth_stencil",
      MemorylessEmptyErrorTimes = "memoryless_empty_error_times",
 diff --git a/crates/metal2vulkan-runtime/src/tests/memoryless.rs b/crates/metal2vulkan-runtime/src/tests/memoryless.rs
-index 4c130b4910d6d343a586278205b79175fe98ecd9..3a1a7560ae926087cc0a35879cc01f901deedbaa 100644
+index 8205a7d5ea74bdcd762788b6d1c436fda0562461..51dd9d80363081fd3e80dbe628f1437257ec1359 100644
 --- a/crates/metal2vulkan-runtime/src/tests/memoryless.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/memoryless.rs
-@@ -204,6 +204,29 @@ mod on_device {
+@@ -206,6 +206,29 @@ mod on_device {
                      "{name}: {interrupts} interruptions"
                  );
              }
@@ -166,7 +168,7 @@ index 4c130b4910d6d343a586278205b79175fe98ecd9..3a1a7560ae926087cc0a35879cc01f90
              // A late store, an unknown action and a load must keep the original stores.
              let command = queue.command_buffer().unwrap();
              let mut encoder = command.render_command_encoder(&pass).unwrap();
-@@ -323,6 +346,133 @@ mod on_device {
+@@ -325,6 +348,133 @@ mod on_device {
          });
      }
  
@@ -301,10 +303,10 @@ index 4c130b4910d6d343a586278205b79175fe98ecd9..3a1a7560ae926087cc0a35879cc01f90
      /// rendering and render pass object paths, survives 0, 1, and 2 rendering interruptions with
      /// intact depth and stencil contents, and downgrades on late store action changes, `Unknown`,
 diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
-index c9caf131233b1bc10136254f9fcbea80d75d6583..f982c0939bda3e5c89e8d804936443005592081f 100644
+index 0333abc85402be589549cf96fc1a31ef80d6445c..ee596b3632a44705bb7fe2b16260fe422e0e5c5e 100644
 --- a/crates/metal2vulkan-runtime/src/texture.rs
 +++ b/crates/metal2vulkan-runtime/src/texture.rs
-@@ -93,10 +93,11 @@ pub enum StorageMode {
+@@ -97,10 +97,11 @@ pub enum StorageMode {
      Private,
      /// `MTLStorageModeMemoryless`: a transient lazily allocated attachment where the device offers
      /// a `LAZILY_ALLOCATED` memory type and the descriptor qualifies (the crate's README, textures
@@ -320,18 +322,3 @@ index c9caf131233b1bc10136254f9fcbea80d75d6583..f982c0939bda3e5c89e8d80493644300
      /// own as well ([`Device::new_heap_texture`]). Metal fails a command buffer that blits it,
      /// that draws or dispatches a function using a texture slot it is bound at, whose encoder uses
      /// it as a resource, or whose pass resolves into it
-@@ -3023,9 +3024,11 @@ impl Device {
-             },
-         });
-         core.counters.rise(Gauge::Textures);
--        // A clear zeroes it in its move home; transient `Memoryless` attachments take no
--        // `TRANSFER_DST` usage and owe no home clear.
--        let zero = (placed && !is_transient).then(|| Zero::of(&plan, d.mipmap_level_count, &shape));
-+        // A clear zeroes it in its move home, but for a `Memoryless` texture: passes alone reach
-+        // its texels, and each clears them as it begins (a transient one takes no `TRANSFER_DST`
-+        // usage either).
-+        let zero = (placed && !crate::pass::begins_cleared(d.storage_mode))
-+            .then(|| Zero::of(&plan, d.mipmap_level_count, &shape));
-         // An image in place over a buffer is the buffer's linear image, which keeps its home,
-         // general, as any other keeps its own, shader-read-only or general: a pass moves it from
-         // there to the feedback layout and back where it took the feedback usage

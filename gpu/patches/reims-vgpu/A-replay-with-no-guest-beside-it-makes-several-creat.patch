@@ -11,9 +11,9 @@ process may use CPUs at the moment, but one. Android moves an app that is not se
 and back, so a thread asks before each entry. Each has a context of its own (0xffffff and down), so
 that each lets go of what it made.
 
-`current` names every entry being made, a line each. An interruption makes each suspect,
-even if there was just one. A second interruption excludes it from replay. Keep its record
-so a driver or compiler update can give it another chance.
+Each worker writes its own marker. Recover all the interrupted entries
+together so that a library used by several workers counts only once
+towards the two interrupted runs that quarantine it.
 
 An entry that takes three seconds or longer is logged at info (`REIMS_VGPU_LOG`).
 
@@ -21,15 +21,15 @@ Upstream-Status: Inappropriate [iDroid's app data directory and replay trigger]
 Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 ---
- crates/reims-vgpu/src/graphics.rs            | 164 +++++++++++++------
- crates/reims-vgpu/src/graphics/precompile.rs | 147 +++++++++++++----
- 2 files changed, 229 insertions(+), 82 deletions(-)
+ crates/reims-vgpu/src/graphics.rs            | 171 +++++++++++++------
+ crates/reims-vgpu/src/graphics/precompile.rs | 119 +++++++++----
+ 2 files changed, 203 insertions(+), 87 deletions(-)
 
 diff --git a/crates/reims-vgpu/src/graphics.rs b/crates/reims-vgpu/src/graphics.rs
-index bc50af45430620eb8a4df4be02ac66d2681d70fe..714364fe0bc34b2affa766fcf3af8b09a11a8e92 100644
+index 48567b89d277debcd49f5ba8199d5d1e5c5eb12b..d908069f8a91b51f231ed96d7cbcad166c1880f0 100644
 --- a/crates/reims-vgpu/src/graphics.rs
 +++ b/crates/reims-vgpu/src/graphics.rs
-@@ -252,6 +252,18 @@ enum Replayed {
+@@ -261,6 +261,18 @@ enum Replayed {
      Unmade,
  }
  
@@ -48,7 +48,7 @@ index bc50af45430620eb8a4df4be02ac66d2681d70fe..714364fe0bc34b2affa766fcf3af8b09
  /// Keeps a pipeline create's form (taken when it was prepared) for the precompile replay, once
  /// every library it names has a key; a create one of whose libraries was refused or has no key
  /// is not kept.
-@@ -5782,92 +5794,140 @@ impl<P: ApiPlatform> GraphicsControl<P> {
+@@ -6423,91 +6435,139 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                      if weak.strong_count() == 0 {
                          return;
                      }
@@ -156,20 +156,19 @@ index bc50af45430620eb8a4df4be02ac66d2681d70fe..714364fe0bc34b2affa766fcf3af8b09
              // The marker is written and cleared inside the admitted entry: a host that is
              // quiescing for its exit waits for both, and one that refuses the entry writes none.
              let outcome = entry::run(|_| {
--                precompile::making(Some(&kept.hash));
 -                let decoder = me
 -                    .decoders
 -                    .sender(Some(precompile::CONTEXT), Sinks::default());
-+                precompile::making(&kept.hash, true);
+-                let outcome = me.precompile_one(&decoder, kept, &mut libraries, base, &mut next_id);
+-                precompile::made();
 +                let decoder = me.decoders.sender(Some(context), Sinks::default());
-                 let outcome = me.precompile_one(&decoder, kept, &mut libraries, base, &mut next_id);
--                precompile::making(None);
-+                precompile::making(&kept.hash, false);
++                let outcome = me.precompile_one(n, &decoder, kept, &mut libraries, base, &mut next_id);
++                precompile::made(n);
                  outcome
              });
 -            match outcome {
 -                Ok(Replayed::Made) => made += 1,
--                // The driver's finish failed: kept, as a later replay may make it.
+-                // Kept, as a later replay may make it.
 -                Ok(Replayed::Unfinished) => skipped += 1,
 -                Ok(Replayed::Unmade) | Err(_) => {
 -                    skipped += 1;
@@ -241,25 +240,58 @@ index bc50af45430620eb8a4df4be02ac66d2681d70fe..714364fe0bc34b2affa766fcf3af8b09
          });
      }
  
+@@ -6515,6 +6575,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
+     /// pipeline. Whether the platform made it and its driver work finished.
+     fn precompile_one(
+         &self,
++        slot: usize,
+         decoder: &GraphicsDecoder<P>,
+         entry: &precompile::Entry,
+         libraries: &mut HashMap<decode::LibraryKey, u64>,
+@@ -6530,7 +6591,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
+                 continue;
+             }
+             let bytes = precompile::blob(key).ok_or("no bytes kept")?;
+-            if !precompile::making(&entry.hash, Some(key)) {
++            if !precompile::making(slot, &entry.hash, Some(key)) {
+                 return Ok(Replayed::Unfinished);
+             }
+             let id = take_id();
+@@ -6545,10 +6606,10 @@ impl<P: ApiPlatform> GraphicsControl<P> {
+                 return Err(format!("library refused ({status})"));
+             }
+             // Done with, before the next one's bytes are read: a host ended there is no fault of it.
+-            precompile::made();
++            precompile::made(slot);
+             libraries.insert(*key, id);
+         }
+-        if !precompile::making(&entry.hash, None) {
++        if !precompile::making(slot, &entry.hash, None) {
+             return Ok(Replayed::Unfinished);
+         }
+         let ids = entry
 diff --git a/crates/reims-vgpu/src/graphics/precompile.rs b/crates/reims-vgpu/src/graphics/precompile.rs
-index 6df4b8cf2a0c3cf2fd04f3df8022f90a4d53b58d..559c4bbcd144583d5a07a4afe36aef61a2198485 100644
+index ac09456092eb816a620c1c2167d38b9f80830470..7cc93e6c9a928e4864225c0daf725bb2bceea56f 100644
 --- a/crates/reims-vgpu/src/graphics/precompile.rs
 +++ b/crates/reims-vgpu/src/graphics/precompile.rs
-@@ -5,7 +5,12 @@
+@@ -5,13 +5,14 @@
  //! ids zeroed and its libraries' content keys) and each library's bytes once, by key. A `force`
  //! file there makes the host make every entry again in the background
  //! (`GraphicsControl::precompile`), so the store and the driver's cache are warm before the guest
 -//! asks; `stop` ends that early. `progress` says how far it got.
 +//! asks; `stop` ends that early. `progress` says how far it got. A `force` that reads `alone` is of
 +//! an app whose guest has not started: the entries are then made on several threads at once.
-+//!
-+//! `current` names the entries being made. One interruption makes an entry suspect, two
-+//! exclude it from replay. Keep its bytes so a new driver or compiler can try again when
-+//! the app clears the exclusions on a GPU cache key change.
  //!
  //! An entry is `MAGIC`, the form's length (u32), the form, the library count (u32), each library's
  //! offset (u32) and key, then the first time it was seen (u64, milliseconds since the host
-@@ -32,9 +37,21 @@ use super::decode::LibraryKey;
+ //! started), which its name, the SHA-256 of the bytes before it, leaves out.
+ //!
+-//! The replay names what it is making in `current` ([`mark`]): the entry, and under it the key of
++//! The replay names each thread's work in `current` or `current-N` ([`mark`]): the entry, and under it the key of
+ //! the library it is making for it, if any. A host that finds that file as it starts was ended
+ //! there, and leaves it out ([`recover`]).
+ //!
+@@ -36,9 +37,21 @@ use super::decode::LibraryKey;
  
  pub(crate) const ENV_VAR: &str = "REIMS_VGPU_PRECOMPILE";
  
@@ -282,7 +314,7 @@ index 6df4b8cf2a0c3cf2fd04f3df8022f90a4d53b58d..559c4bbcd144583d5a07a4afe36aef61
  const MAGIC: &[u8; 8] = b"RVGPC001";
  const CAP_BYTES: u64 = 128 << 20;
  const KEEP_BYTES: u64 = 96 << 20;
-@@ -69,7 +86,10 @@ pub(crate) struct Entry {
+@@ -73,7 +86,10 @@ pub(crate) struct Entry {
  }
  
  pub(crate) enum Request {
@@ -294,118 +326,109 @@ index 6df4b8cf2a0c3cf2fd04f3df8022f90a4d53b58d..559c4bbcd144583d5a07a4afe36aef61
      Stop,
  }
  
-@@ -88,6 +108,7 @@ struct Store {
-     dir: PathBuf,
-     started: Instant,
-     quarantined: HashSet<Hash>,
-+    making: Mutex<HashSet<Hash>>,
-     index: Arc<Mutex<Index>>,
-     writes: Sender<Write>,
+@@ -184,10 +200,14 @@ impl Quarantine {
  }
-@@ -136,24 +157,7 @@ pub(crate) fn on() -> bool {
- fn open(dir: PathBuf) -> Option<Store> {
-     fs::create_dir_all(dir.join("entries")).ok()?;
-     fs::create_dir_all(dir.join("blobs")).ok()?;
--    let mut quarantined: HashSet<Hash> = fs::read_to_string(dir.join("quarantine"))
--        .unwrap_or_default()
--        .lines()
--        .filter_map(unhex)
--        .collect();
--    // A replay that ended the process inside an entry left its name: never make it again.
--    if let Some(hash) = fs::read_to_string(dir.join("current"))
--        .ok()
--        .as_deref()
--        .and_then(unhex)
--    {
--        quarantined.insert(hash);
--        let _ = fs::remove_file(entry_path(&dir, &hash));
--        let list: String = quarantined.iter().map(|h| hex(h) + "\n").collect();
--        let _ = write_whole(&dir.join("quarantine"), list.as_bytes());
--        let _ = fs::remove_file(dir.join("current"));
--        log::warn!(target: "reims_vgpu::graphics", "precompile: entry {} ended the host, quarantined", hex(&hash));
--    }
-+    let quarantined = quarantine(&dir);
-     let index = Arc::new(Mutex::new(Index {
-         seen: HashSet::new(),
-         blobs: names(&dir.join("blobs")),
-@@ -168,11 +172,48 @@ fn open(dir: PathBuf) -> Option<Store> {
-         dir,
-         started: Instant::now(),
-         quarantined,
-+        making: Mutex::default(),
-         index,
-         writes,
+ 
+ /// Writes the marker: entry `hash` is being made, or for it library `library`.
+-fn mark(dir: &Path, hash: &Hash, library: Option<&LibraryKey>) -> std::io::Result<()> {
++fn marker_path(slot: usize) -> String {
++    if slot == 0 { "current".into() } else { format!("current-{slot}") }
++}
++
++fn mark(dir: &Path, slot: usize, hash: &Hash, library: Option<&LibraryKey>) -> std::io::Result<()> {
+     let library = library.map_or(String::new(), |key| hex(key) + "\n");
+     let text = hex(hash) + "\n" + &library;
+-    write_whole(&dir.join("current"), text.as_bytes())
++    write_whole(&dir.join(marker_path(slot)), text.as_bytes())
+ }
+ 
+ /// The quarantine, with what the marker of a host that ended inside a replay names added, and
+@@ -204,21 +224,34 @@ fn mark(dir: &Path, hash: &Hash, library: Option<&LibraryKey>) -> std::io::Resul
+ fn recover(dir: &Path) -> (Quarantine, bool) {
+     let text = fs::read_to_string(dir.join("quarantine")).unwrap_or_default();
+     let mut quarantine = Quarantine::read(&text);
+-    let Ok(marker) = fs::read_to_string(dir.join("current")) else {
+-        return (quarantine, false);
+-    };
+-    let mut lines = marker.lines().map(unhex);
+-    if let Some(hash) = lines.next().flatten() {
+-        let library = lines.next().flatten();
+-        quarantine.add(hash, library);
++    let mut markers = Vec::new();
++    let mut ended = Vec::new();
++    let mut libraries = HashSet::new();
++    for slot in 0..THREADS_MOST {
++        let path = dir.join(marker_path(slot));
++        let Ok(marker) = fs::read_to_string(&path) else {
++            continue;
++        };
++        markers.push(path);
++        let mut lines = marker.lines().map(unhex);
++        if let Some(hash) = lines.next().flatten() {
++            // Several replay threads can be making the same library when one host ends.
++            // Count it once, and write all the entries before removing any marker.
++            let library = lines.next().flatten().filter(|key| libraries.insert(*key));
++            quarantine.add(hash, library);
++            ended.push((hash, library));
++        }
++    }
++    if !ended.is_empty() {
+         if let Err(e) = write_whole(&dir.join("quarantine"), quarantine.text().as_bytes()) {
+             log::warn!(
+                 target: "reims_vgpu::graphics",
+-                "precompile: entry {} ended the host, and the quarantine could not be written: {e}",
+-                hex(&hash)
++                "precompile: could not write the quarantine after the host ended: {e}"
+             );
+             return (quarantine, true);
+         }
++    }
++    for (hash, library) in ended {
+         let _ = fs::remove_file(entry_path(dir, &hash));
+         let library = library.filter(|key| quarantine.libraries.contains(key));
+         if let Some(key) = library {
+@@ -237,7 +270,11 @@ fn recover(dir: &Path) -> (Quarantine, bool) {
+         );
+         log::warn!(target: "reims_vgpu::graphics", "precompile: {what} ended the host, quarantined");
+     }
+-    (quarantine, fs::remove_file(dir.join("current")).is_err())
++    let mut stays = false;
++    for path in markers {
++        stays |= fs::remove_file(path).is_err();
++    }
++    (quarantine, stays)
+ }
+ 
+ static STORE: OnceLock<Option<Store>> = OnceLock::new();
+@@ -277,8 +314,6 @@ fn open(dir: PathBuf) -> Option<Store> {
      })
  }
  
-+/// The hashes file `name` lists, a line each.
-+fn listed(dir: &Path, name: &str) -> HashSet<Hash> {
-+    fs::read_to_string(dir.join(name))
-+        .unwrap_or_default()
-+        .lines()
-+        .filter_map(unhex)
-+        .collect()
-+}
-+
-+fn write_list<'a>(dir: &Path, name: &str, hashes: impl IntoIterator<Item = &'a Hash>) {
-+    let list: String = hashes.into_iter().map(|h| hex(h) + "\n").collect();
-+    let _ = write_whole(&dir.join(name), list.as_bytes());
-+}
-+
-+/// Entries left in progress twice with this GPU cache key.
-+fn quarantine(dir: &Path) -> HashSet<Hash> {
-+    let mut quarantined = listed(dir, "quarantine");
-+    let left = listed(dir, "current");
-+    if left.is_empty() {
-+        return quarantined;
-+    }
-+    let mut suspects = listed(dir, "suspects");
-+    for hash in &left {
-+        if suspects.insert(*hash) {
-+            continue;
-+        }
-+        suspects.remove(hash);
-+        quarantined.insert(*hash);
-+        log::warn!(target: "reims_vgpu::graphics", "precompile: entry {} interrupted twice, quarantined", hex(hash));
-+    }
-+    write_list(dir, "quarantine", &quarantined);
-+    write_list(dir, "suspects", &suspects);
-+    let _ = fs::remove_file(dir.join("current"));
-+    quarantined
-+}
-+
- /// The writer: prunes, then carries out each write, counting what the directory holds and
- /// pruning again whenever a write takes it past [`CAP_BYTES`].
+-/// The writer: prunes, then carries out each write, counting what the directory holds and
+-/// pruning again whenever a write takes it past [`CAP_BYTES`].
  fn write_all(
-@@ -301,14 +342,20 @@ pub(crate) fn blob(key: &LibraryKey) -> Option<Vec<u8>> {
-     fs::read(store()?.dir.join("blobs").join(hex(key))).ok()
+     dir: &Path,
+     index: &Mutex<Index>,
+@@ -411,14 +446,14 @@ pub(crate) fn blob(key: &LibraryKey) -> Option<Vec<u8>> {
+ 
+ /// Marks entry `hash` as being made, or for it library `library`. False where the marker could not
+ /// be written, and what would end the host would leave no name: nothing is to be made then.
+-pub(crate) fn making(hash: &Hash, library: Option<&LibraryKey>) -> bool {
+-    store().is_some_and(|s| !s.marker_stays && mark(&s.dir, hash, library).is_ok())
++pub(crate) fn making(slot: usize, hash: &Hash, library: Option<&LibraryKey>) -> bool {
++    store().is_some_and(|s| !s.marker_stays && mark(&s.dir, slot, hash, library).is_ok())
  }
  
--/// Marks `hash` as being made, or nothing (`None`) as being made.
--pub(crate) fn making(hash: Option<&Hash>) {
-+/// Marks `hash` as being made, or as made (`false`).
-+pub(crate) fn making(hash: &Hash, now: bool) {
-     let Some(store) = store() else { return };
--    let path = store.dir.join("current");
--    let _ = match hash {
--        Some(hash) => write_whole(&path, hex(hash).as_bytes()),
--        None => fs::remove_file(path),
--    };
-+    let mut making = store.making.lock().unwrap_or_else(|p| p.into_inner());
-+    if now {
-+        making.insert(*hash);
-+    } else {
-+        making.remove(hash);
-+    }
-+    if making.is_empty() {
-+        let _ = fs::remove_file(store.dir.join("current"));
-+    } else {
-+        write_list(&store.dir, "current", making.iter());
-+    }
+ /// Clears the marker: nothing is being made.
+-pub(crate) fn made() {
++pub(crate) fn made(slot: usize) {
+     if let Some(store) = store().filter(|s| !s.marker_stays) {
+-        let _ = fs::remove_file(store.dir.join("current"));
++        let _ = fs::remove_file(store.dir.join(marker_path(slot)));
+     }
  }
  
- pub(crate) fn remove(hash: &Hash) {
-@@ -323,9 +370,11 @@ pub(crate) fn take_request() -> Option<Request> {
+@@ -434,9 +469,11 @@ pub(crate) fn take_request() -> Option<Request> {
      if fs::remove_file(dir.join("stop")).is_ok() {
          return Some(Request::Stop);
      }
@@ -419,48 +442,83 @@ index 6df4b8cf2a0c3cf2fd04f3df8022f90a4d53b58d..559c4bbcd144583d5a07a4afe36aef61
  }
  
  pub(crate) fn progress(state: &str, done: usize, total: usize, skipped: usize) {
-@@ -692,6 +741,44 @@ mod tests {
+@@ -803,6 +840,24 @@ mod tests {
          let _ = fs::remove_dir_all(&dir);
      }
  
 +    #[test]
-+    fn one_interruption_alone_does_not_condemn_a_pipeline() {
-+        let dir = scratch("interrupted");
-+        fs::create_dir_all(dir.join("entries")).unwrap();
-+        let hash = [1; 32];
-+        let entry = entry_path(&dir, &hash);
-+        fs::write(&entry, b"kept").unwrap();
-+        write_list(&dir, "current", [&hash]);
-+        assert!(quarantine(&dir).is_empty());
-+        write_list(&dir, "current", [&hash]);
-+        assert!(quarantine(&dir).contains(&hash));
-+        assert_eq!(fs::read(entry).unwrap(), b"kept");
-+        let _ = fs::remove_dir_all(&dir);
-+    }
-+
-+    #[test]
-+    fn of_several_entries_a_dead_host_left_the_one_left_twice_is_made_no_more() {
-+        let dir = scratch("quarantine");
-+        fs::create_dir_all(dir.join("entries")).unwrap();
-+        let [a, b, c] = [[1; 32], [2; 32], [3; 32]];
-+        for hash in [a, b, c] {
-+            fs::write(entry_path(&dir, &hash), b"entry").unwrap();
-+        }
-+        write_list(&dir, "current", [&a, &b]);
-+        assert!(quarantine(&dir).is_empty());
-+        assert_eq!(names(&dir.join("entries")).len(), 3);
-+        // Nothing was left this time.
-+        assert!(quarantine(&dir).is_empty());
-+        write_list(&dir, "current", [&b, &c]);
-+        assert_eq!(quarantine(&dir), HashSet::from([b]));
-+        assert_eq!(names(&dir.join("entries")), HashSet::from([a, b, c]));
-+        // The last entry was also in the previous interrupted batch.
-+        write_list(&dir, "current", [&c]);
-+        assert_eq!(quarantine(&dir), HashSet::from([b, c]));
-+        assert_eq!(quarantine(&dir), HashSet::from([b, c]));
-+        let _ = fs::remove_dir_all(&dir);
++    fn each_replay_thread_has_its_own_entry_and_library() {
++        let dir = scratch("thread-markers");
++        let a = kept(&dir, 1, 7);
++        let b = kept(&dir, 2, 7);
++        let c = kept(&dir, 3, 7);
++        mark(&dir, 0, &a, Some(&[7; 32])).unwrap();
++        mark(&dir, 1, &b, Some(&[7; 32])).unwrap();
++        let (q, stays) = recover(&dir);
++        assert!(!stays && q.entries.contains(&a) && q.entries.contains(&b));
++        assert!(q.suspects.contains(&[7; 32]));
++        assert!(q.libraries.is_empty());
++        assert_eq!(names(&dir.join("entries")), HashSet::from([c]));
++        mark(&dir, 1, &c, Some(&[7; 32])).unwrap();
++        assert!(recover(&dir).0.libraries.contains(&[7; 32]));
++        fs::remove_dir_all(dir).unwrap();
 +    }
 +
      #[test]
      fn hex_round_trips() {
          let hash = [0xab; 32];
+@@ -830,7 +885,7 @@ mod tests {
+         // As a host before the libraries were marked wrote it.
+         fs::write(dir.join("current"), hex(&old)).unwrap();
+         assert_eq!(recover(&dir).0.entries, HashSet::from([old]));
+-        mark(&dir, &a, None).unwrap();
++        mark(&dir, 0, &a, None).unwrap();
+         let (quarantine, stays) = recover(&dir);
+         assert_eq!(quarantine.entries, HashSet::from([old, a]));
+         assert!(!stays && !dir.join("current").exists());
+@@ -845,12 +900,12 @@ mod tests {
+         let [a, b, c, other] =
+             [(1, 7), (2, 7), (3, 7), (4, 8)].map(|(form, key)| kept(&dir, form, key));
+         // Once may be an end from outside: the entries that share the library stay.
+-        mark(&dir, &a, Some(&[7; 32])).unwrap();
++        mark(&dir, 0, &a, Some(&[7; 32])).unwrap();
+         let (quarantine, _) = recover(&dir);
+         assert_eq!(quarantine.entries, HashSet::from([a]));
+         assert!(quarantine.libraries.is_empty());
+         assert_eq!(names(&dir.join("entries")), HashSet::from([b, c, other]));
+-        mark(&dir, &b, Some(&[7; 32])).unwrap();
++        mark(&dir, 0, &b, Some(&[7; 32])).unwrap();
+         let (quarantine, _) = recover(&dir);
+         assert_eq!(quarantine.libraries, HashSet::from([[7; 32]]));
+         assert!(quarantine.holds(&c, &[(24, [7; 32])]));
+@@ -867,17 +922,17 @@ mod tests {
+     fn a_marker_left_after_its_quarantine_was_written_counts_once() {
+         let dir = scratch("left");
+         let [a, b, c] = [1, 2, 3].map(|form| kept(&dir, form, 7));
+-        mark(&dir, &a, Some(&[7; 32])).unwrap();
++        mark(&dir, 0, &a, Some(&[7; 32])).unwrap();
+         let first = recover(&dir);
+         assert_eq!(first.0.suspects, HashSet::from([[7; 32]]));
+-        mark(&dir, &a, Some(&[7; 32])).unwrap();
++        mark(&dir, 0, &a, Some(&[7; 32])).unwrap();
+         assert_eq!(recover(&dir), first);
+         assert_eq!(names(&dir.join("entries")), HashSet::from([b, c]));
+         // The same of the end that quarantines the library, its entries still there.
+-        mark(&dir, &b, Some(&[7; 32])).unwrap();
++        mark(&dir, 0, &b, Some(&[7; 32])).unwrap();
+         let second = recover(&dir);
+         assert_eq!(second.0.libraries, HashSet::from([[7; 32]]));
+-        mark(&dir, &b, Some(&[7; 32])).unwrap();
++        mark(&dir, 0, &b, Some(&[7; 32])).unwrap();
+         assert_eq!([2, 3].map(|form| kept(&dir, form, 7)), [b, c]);
+         assert_eq!(recover(&dir), second);
+         assert!(!dir.join("current").exists());
+@@ -890,7 +945,7 @@ mod tests {
+     fn the_marker_stays_where_the_quarantine_cannot_be_written() {
+         let dir = scratch("unwritten");
+         let a = kept(&dir, 1, 7);
+-        mark(&dir, &a, None).unwrap();
++        mark(&dir, 0, &a, None).unwrap();
+         // No file can be renamed over a directory.
+         fs::create_dir(dir.join("quarantine")).unwrap();
+         let (quarantine, stays) = recover(&dir);

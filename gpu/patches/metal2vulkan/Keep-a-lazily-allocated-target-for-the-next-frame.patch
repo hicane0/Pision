@@ -32,24 +32,24 @@ Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
  crates/metal2vulkan-runtime/README.md         |   9 +-
  crates/metal2vulkan-runtime/src/device.rs     |   7 +
  crates/metal2vulkan-runtime/src/lib.rs        |   1 +
- crates/metal2vulkan-runtime/src/memory.rs     |  18 +-
+ crates/metal2vulkan-runtime/src/memory.rs     |  15 +-
  crates/metal2vulkan-runtime/src/reaper.rs     |  13 +-
- .../src/render_encoder.rs                     |  93 +++++---
+ .../src/render_encoder.rs                     |  84 +++++--
  .../src/tests/in_place_reads.rs               |  72 ++++++
  .../metal2vulkan-runtime/src/tests/labels.rs  |   2 +
  .../src/tests/memoryless.rs                   | 130 ++++++++++
  crates/metal2vulkan-runtime/src/texture.rs    |  28 ++-
  crates/metal2vulkan-runtime/src/transient.rs  | 222 ++++++++++++++++++
- 11 files changed, 555 insertions(+), 40 deletions(-)
+ 11 files changed, 551 insertions(+), 32 deletions(-)
  create mode 100644 crates/metal2vulkan-runtime/src/transient.rs
 
 diff --git a/crates/metal2vulkan-runtime/README.md b/crates/metal2vulkan-runtime/README.md
-index ae0d192ff29c1a2b355b45bd0b70948c349429f3..5b2c21704f2a9d3d3341fc38b97a755f63eb75f9 100644
+index d00c90bb61ed78b78f941841fd0959d2cca443b0..5b0f87cbad25a6a4a869b70e6eb428fdede30936 100644
 --- a/crates/metal2vulkan-runtime/README.md
 +++ b/crates/metal2vulkan-runtime/README.md
-@@ -3206,7 +3206,14 @@ that may reach one through a handle (`Metrics::two_plane_contents`,
- ### Known gaps of textures
- 
+@@ -3788,7 +3788,14 @@ same colour with the larger mantissas.
+   slice as damaged; an import restores such an array whole. Of the other heights to 33, and of 1,
+   2, 4 and 8 samples, none did.
  - Eligible standalone `Memoryless` textures take transient lazily allocated memory (Textures
 -  above). On devices without a lazily allocated memory type (lavapipe, the RX 550, the RX 7900
 +  above), which holds pages only once a pass stores the texels: an Adreno 840 takes 0.00 ms for a
@@ -64,27 +64,27 @@ index ae0d192ff29c1a2b355b45bd0b70948c349429f3..5b2c21704f2a9d3d3341fc38b97a755f
    textures with other usages or views, or after a transient allocation fallback, it holds device
    memory, a Private texture's image, where Metal's on an Apple GPU holds none: Metal keeps its
 diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
-index f8662b604bb52cbd6e9133aca580ddac86161245..0039731f5bc29ffddc59273a1640e82ca86c4545 100644
+index 3b048981f13f65fe11b80286141eb8139ef7e815..79c1fa369ceed5bbe25e36a327acad92e2102b67 100644
 --- a/crates/metal2vulkan-runtime/src/device.rs
 +++ b/crates/metal2vulkan-runtime/src/device.rs
-@@ -281,6 +281,8 @@ pub(crate) struct Core {
+@@ -286,6 +286,8 @@ pub(crate) struct Core {
      /// `PROTECTED`, one bit each: a standalone transient `Memoryless` attachment takes a dedicated
      /// allocation from one of these, preferring `device_local`.
      pub(crate) lazily_allocated: u32,
 +    /// The targets in them that no texture holds, kept for the next ones (`crate::transient`).
 +    pub(crate) transients: crate::transient::Targets,
      unified_memory: bool,
-     /// Whether the device needs the Adreno 840 FlexRender two-subpass own-inputs workaround
-     /// (`VK_DRIVER_ID_QUALCOMM_PROPRIETARY`).
-@@ -1411,6 +1413,7 @@ impl Device {
+     /// Whether a command buffer binds sets 1 and 2 again before a draw or a dispatch recorded
+     /// after one of their elements was written (`Arrays::writes`): on Qualcomm's driver
+@@ -1587,6 +1589,7 @@ impl Device {
              coherence,
              device_local,
              lazily_allocated,
 +            transients: crate::transient::Targets::default(),
              unified_memory,
-             adreno_two_subpasses,
              rebinds_arrays,
-@@ -2789,6 +2792,8 @@ impl Drop for Shared {
+             adreno_drain_compute_bda,
+@@ -3185,6 +3188,8 @@ impl Drop for Shared {
              core.facts.clear(&core.counters);
              // So do the render pass objects it keeps.
              core.render_passes.clear();
@@ -93,7 +93,7 @@ index f8662b604bb52cbd6e9133aca580ddac86161245..0039731f5bc29ffddc59273a1640e82c
              // So do the templates of reset commands, whose blocks hold it.
              if let Some(indirect) = &core.indirect {
                  indirect.clear(core);
-@@ -2829,6 +2834,8 @@ impl Drop for Core {
+@@ -3225,6 +3230,8 @@ impl Drop for Core {
              // SAFETY: every upload that copied through it retired, and no call reads it.
              unsafe { region.free(self) };
          }
@@ -103,22 +103,22 @@ index f8662b604bb52cbd6e9133aca580ddac86161245..0039731f5bc29ffddc59273a1640e82c
          if let Some(indirect) = &self.indirect {
              indirect.clear(self);
 diff --git a/crates/metal2vulkan-runtime/src/lib.rs b/crates/metal2vulkan-runtime/src/lib.rs
-index ef341f39905940614cbf9fb43dc9e3ca83c9b477..1ebdb5080f490fdd2bd1f2dfb67aa7a447c9f3d9 100644
+index f6a667b086a2aee52f129d187489866645d9a09d..7bddbd1b8940ee928281159914dc06f4157e9a33 100644
 --- a/crates/metal2vulkan-runtime/src/lib.rs
 +++ b/crates/metal2vulkan-runtime/src/lib.rs
-@@ -81,6 +81,7 @@ mod texture;
- mod tile;
+@@ -90,6 +90,7 @@ mod tile;
  mod tiled;
  mod times;
+ mod unordered;
 +mod transient;
  mod unseen;
  mod visibility;
  
 diff --git a/crates/metal2vulkan-runtime/src/memory.rs b/crates/metal2vulkan-runtime/src/memory.rs
-index 7d759863265a4ba6743ccec091628f70bd4478c6..61c3b1a77ce25bc595eb101e6b340dc10c3192eb 100644
+index 257913d9d9bb7945b64b54f46d8217dd5e48b85c..e02574436bdf2170660cc16914d8503467b7bc65 100644
 --- a/crates/metal2vulkan-runtime/src/memory.rs
 +++ b/crates/metal2vulkan-runtime/src/memory.rs
-@@ -2647,7 +2647,8 @@ impl Pool {
+@@ -3332,7 +3332,8 @@ impl Pool {
      }
  
      /// Wakes the block-maker thread to weigh what another part of the device made idle: a
@@ -128,17 +128,7 @@ index 7d759863265a4ba6743ccec091628f70bd4478c6..61c3b1a77ce25bc595eb101e6b340dc1
      pub(crate) fn nudge(&self) {
          let mut state = self.lock();
          self.wake(&mut state);
-@@ -3448,7 +3449,8 @@ enum Idle {
- }
- 
- /// One step of the idle rule, both classes, in `pass`: it frees a preprocess region that is due
--/// ([`crate::indirect::Indirect::due`]); else a parameter ring block past the first that is due
-+/// ([`crate::indirect::Indirect::due`]); else a lazily allocated target that is due
-+/// ([`crate::transient::Targets::due`]); else a parameter ring block past the first that is due
- /// ([`crate::ring::Ring::due`]); else the next allocation the rule gives ([`Pool::rule`]) whose
- /// wait is over, a class whose next one waits for work moving on to the other and setting `held`;
- /// else a staging region that is due ([`crate::submit::Work::idle_region`]): a further one that
-@@ -3480,6 +3482,18 @@ fn idle_step<'a>(
+@@ -4358,6 +4359,18 @@ fn idle_step<'a>(
          Some(Err(due)) => wake = wake.min(due),
          None => {}
      }
@@ -158,10 +148,10 @@ index 7d759863265a4ba6743ccec091628f70bd4478c6..61c3b1a77ce25bc595eb101e6b340dc1
          Some(Ok(block)) => {
              // Out of the ring: its gauge falls with the ring's blocks, before the free.
 diff --git a/crates/metal2vulkan-runtime/src/reaper.rs b/crates/metal2vulkan-runtime/src/reaper.rs
-index 1c714c5a340048d8b0177dfb331afe03c02cecd1..ef101225abeb44d3631ac68fb7f52d8968ecdfda 100644
+index 3237ed227f73feffc0ea0511575c90ef853be05a..7d63cc28b0cbac0457c031173c34028e59b917aa 100644
 --- a/crates/metal2vulkan-runtime/src/reaper.rs
 +++ b/crates/metal2vulkan-runtime/src/reaper.rs
-@@ -299,12 +299,15 @@ pub(crate) fn free(core: &Core, object: Free) {
+@@ -312,12 +312,15 @@ pub(crate) fn free(core: &Core, object: Free) {
                  for view in views.into_iter().flatten() {
                      device.destroy_image_view(view, None);
                  }
@@ -183,10 +173,10 @@ index 1c714c5a340048d8b0177dfb331afe03c02cecd1..ef101225abeb44d3631ac68fb7f52d89
              core.counters.fall(Gauge::Textures);
          }
 diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
-index e902c83d2f9fe02bad88b6ebf15ee08f916f8d0e..eacdacd659bef15ce042538d8bb636c48a4845da 100644
+index 6f60ebc0164b3a0c0acfb9f22446bf507035638f..a62a669d758e12765f866cd000c446389bb63f99 100644
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
-@@ -1321,8 +1321,10 @@ pub struct RenderCommandEncoder {
+@@ -1719,8 +1719,10 @@ pub struct RenderCommandEncoder {
      /// A draw was recorded in the current rendering instance: since the pass began, or since the
      /// last interrupt began it again.
      drew_here: bool,
@@ -199,7 +189,7 @@ index e902c83d2f9fe02bad88b6ebf15ee08f916f8d0e..eacdacd659bef15ce042538d8bb636c4
      /// Set 3 is bound in the pass's command buffer, and no bind since may have left it unbound.
      inputs_bound: bool,
      /// What a draw of the pipeline state reaches of the bound resources.
-@@ -3639,36 +3641,60 @@ impl RenderCommandEncoder {
+@@ -4403,31 +4405,59 @@ impl RenderCommandEncoder {
          }
      }
  
@@ -241,20 +231,15 @@ index e902c83d2f9fe02bad88b6ebf15ee08f916f8d0e..eacdacd659bef15ce042538d8bb636c4
              .expect("an encoder holds its command buffer's recording until it ends");
 -        if self.inputs.is_none() {
 -            let set = building.input_set(core)?;
--            // Binding `c` the view of colour `c` (including second planes below `IN_PLACE_COLORS`)
--            // where the pass renders it as its own input, in the layout it renders it in; the
--            // others stay unwritten, as no read takes them (a partially bound binding).
--            let views = self
--                .pass
--                .input_colors()
--                .enumerate()
--                .filter_map(|(color, t)| {
--                    let t = t.filter(|t| crate::render_pass::own_input(t))?;
--                    Some((color as u32, t.attachment.view, t.layout))
--                });
+-            // Keep the holes in the pass's colours, including through its second planes.
+-            let views = self.pass.input_colors().map(|target| {
+-                target
+-                    .filter(|t| crate::render_pass::own_input(t))
+-                    .map(|t| (t.attachment.view, t.layout))
+-            });
 -            with_input_writes(set, views, |writes| {
--                // SAFETY: the set is the command buffer's, which no pending work names; each view
--                // is a colour attachment's, kept by the command buffer until it retires.
+-                // SAFETY: the set is the command buffer's, which no pending work names. It keeps
+-                // the pass's attachments and their views until it retires.
 -                unsafe { core.device.update_descriptor_sets(writes, &[]) };
 +        let set = building.input_set(core)?;
 +        let wanted = written | read;
@@ -265,10 +250,9 @@ index e902c83d2f9fe02bad88b6ebf15ee08f916f8d0e..eacdacd659bef15ce042538d8bb636c4
 +            .pass
 +            .input_colors()
 +            .enumerate()
-+            .filter(|&(color, _)| wanted & 1 << color != 0)
-+            .filter_map(|(color, t)| {
-+                let t = t.filter(|t| crate::render_pass::own_input(t))?;
-+                Some((color as u32, t.attachment.view, t.layout))
++            .map(|(color, t)| {
++                let t = t.filter(|t| wanted & 1u8.checked_shl(color as u32).unwrap_or(0) != 0 && crate::render_pass::own_input(t))?;
++                Some((t.attachment.view, t.layout))
              });
 -            self.inputs = Some(set);
 -            self.inputs_bound = false;
@@ -284,35 +268,25 @@ index e902c83d2f9fe02bad88b6ebf15ee08f916f8d0e..eacdacd659bef15ce042538d8bb636c4
          Ok(())
      }
  
-@@ -5491,7 +5517,7 @@ impl RenderCommandEncoder {
+@@ -6537,6 +6567,7 @@ impl RenderCommandEncoder {
          let color_writes = (compiled.sets_color_writes()).then_some(!state.inner.unwritten);
          let planes = draws.planes;
          let inputs = draws.inputs && own_inputs;
--        let in_place_colors = draws.in_place_colors != 0;
-+        let in_place_colors = draws.in_place_colors;
++        let in_place_colors = draws.in_place_colors.iter().fold(0u8, |bits, &c| bits | 1u8.checked_shl(c).unwrap_or(0));
          let building = (self.building.as_deref())
              .expect("an encoder holds its command buffer's recording until it ends");
-         // An execution's shape and its preprocess region, before anything is recorded.
-@@ -5563,7 +5589,7 @@ impl RenderCommandEncoder {
-         }
-         // The first input-attachment barrier belongs to the subpass, after the load.
-         self.rendering()?;
--        if self.in_place.reads() || (inputs && in_place_colors) {
-+        if self.in_place.reads() || (inputs && in_place_colors != 0) {
-             if self.core.tile_reads(self.pass.samples.as_raw()) {
-                 // A coherent tile-image read is already ordered after earlier colour writes.
-                 self.building().count(Metric::AttachmentInPlaceReads);
-@@ -5572,7 +5598,8 @@ impl RenderCommandEncoder {
-             }
-         }
+         // How an execution draws its commands, with a generated one's preprocess region, before
+@@ -6656,7 +6687,8 @@ impl RenderCommandEncoder {
+         self.read_alone |= fetched;
+         self.sampled_alone |= sampled;
          if inputs {
 -            self.inputs_written()?;
 +            let read = self.inputs_read(in_place_colors, commands);
 +            self.inputs_written(read)?;
          }
-         // The draw writes the pass's attachments, where it rasterizes: an execution's commands
-         // may each set a pipeline of their own.
-@@ -5834,7 +5861,7 @@ impl RenderCommandEncoder {
+         // The rendering begins at the encoder's first draw, after what that draw records outside
+         // it first. Only a draw can need a secondary. An early interruption and a pass
+@@ -6964,7 +6996,7 @@ impl RenderCommandEncoder {
              // Set 3 after sets 1 and 2, whose binds may leave it unbound, for every pipeline
              // that takes it, with the device's layout of those pipelines, whose sets 0 to 2 and
              // push range are those of the device's other layouts (`Core::inputs_layout`).
@@ -321,8 +295,8 @@ index e902c83d2f9fe02bad88b6ebf15ee08f916f8d0e..eacdacd659bef15ce042538d8bb636c4
                  (inputs, self.inputs_bound, self.inputs, core.inputs_layout)
              {
                  core.device.cmd_bind_descriptor_sets(
-@@ -7338,6 +7365,12 @@ impl RenderCommandEncoder {
-             || matches!(self.deferred, Some(Deferred::MayDiscard))
+@@ -8829,6 +8861,12 @@ impl RenderCommandEncoder {
+         !self.discard.is_empty() && (!self.begun || self.secondary)
      }
  
 +    /// The colours written into the pass's set 3 so far, one bit a binding.
@@ -335,10 +309,10 @@ index e902c83d2f9fe02bad88b6ebf15ee08f916f8d0e..eacdacd659bef15ce042538d8bb636c4
      pub(crate) fn interrupt_for_test(&mut self) -> Result<(), Error> {
          self.ordered()
 diff --git a/crates/metal2vulkan-runtime/src/tests/in_place_reads.rs b/crates/metal2vulkan-runtime/src/tests/in_place_reads.rs
-index e483d52b33885eae63c3583fa3bb8259949ba15e..fdd73c56da0a7675e5a813f6288fc71a6a3f3774 100644
+index 17d4a4c58c7f231ee51bd1e55eb6281d272221fe..30c47805f791602a8844f572231a528f4bacedbd 100644
 --- a/crates/metal2vulkan-runtime/src/tests/in_place_reads.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/in_place_reads.rs
-@@ -146,6 +146,78 @@ mod on_device {
+@@ -286,6 +286,78 @@ mod on_device {
          });
      }
  
@@ -418,18 +392,18 @@ index e483d52b33885eae63c3583fa3bb8259949ba15e..fdd73c56da0a7675e5a813f6288fc71a
      /// takes the input attachment usage where the device's query gives it, colour 1 a texture over
      /// a Shared buffer laid in place as a linear image whose linear query refuses that usage (the
 diff --git a/crates/metal2vulkan-runtime/src/tests/labels.rs b/crates/metal2vulkan-runtime/src/tests/labels.rs
-index c289184b8c08ed1d6db6a9dc404a9d4d799fe4db..1b0d45ccad148b6f73e69e385c7be24c81e47479 100644
+index 5034fa2bbe9d0fc9f9e1584f4315cc97346d8e77..93cad70984dd189626ff54266223fe1b60959647 100644
 --- a/crates/metal2vulkan-runtime/src/tests/labels.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
-@@ -685,6 +685,7 @@ labels! {
-     ImportViewDmaBufsTime = "import_view_dma_bufs_time",
+@@ -831,6 +831,7 @@ labels! {
+     ImportTexture = "import_texture",
      ImportedAliases = "imported_aliases",
      InPlaceReads = "in_place_reads",
 +    InputsWritten = "inputs_written",
      InPlaceReadsBlended = "in_place_reads_blended",
      InPlaceReadsBeyond = "in_place_reads_beyond",
-     InPlaceViews = "in_place_views",
-@@ -795,6 +796,7 @@ labels! {
+     InPlaceReadsUnordered = "in_place_reads_unordered",
+@@ -968,6 +969,7 @@ labels! {
      MemorylessTransient = "memoryless_transient",
      MemorylessTransientFetch = "memoryless_transient_fetch",
      MemorylessTransientFetchWithoutLoop = "memoryless_transient_fetch_without_loop",
@@ -438,10 +412,10 @@ index c289184b8c08ed1d6db6a9dc404a9d4d799fe4db..1b0d45ccad148b6f73e69e385c7be24c
      MeshCosts = "mesh_costs",
      MeshDepthRange = "mesh_depth_range",
 diff --git a/crates/metal2vulkan-runtime/src/tests/memoryless.rs b/crates/metal2vulkan-runtime/src/tests/memoryless.rs
-index 5d7e8a3756cddd3298aa273b12c055f7f7c97d6f..ca1147f451a558cc274ac1902f8e1d103fad6ee3 100644
+index 41bd2bcaaf887be383d42cfa61cb71767a5df4ce..0d0a82ec16123a6d6c0348ab3f3d05fbdcc982ec 100644
 --- a/crates/metal2vulkan-runtime/src/tests/memoryless.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/memoryless.rs
-@@ -407,6 +407,136 @@ mod on_device {
+@@ -409,6 +409,136 @@ mod on_device {
          });
      }
  
@@ -579,18 +553,18 @@ index 5d7e8a3756cddd3298aa273b12c055f7f7c97d6f..ca1147f451a558cc274ac1902f8e1d10
      /// stencil dropped, defers their stores to drop them at its end, in two layers as in one, and
      /// over a 2D texture; one of the same samples in `Private` storage stores them. Each device
 diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
-index 2020a38ccfa35e143366c1599acca0aa0769212b..bcb3403159a20c7079dcbbf33b39253bc4c88695 100644
+index 38daa4f23f9204883aa4a48d7ab4578f39025e35..0ac869d621019badf094106cc6b759dc1268206a 100644
 --- a/crates/metal2vulkan-runtime/src/texture.rs
 +++ b/crates/metal2vulkan-runtime/src/texture.rs
-@@ -63,6 +63,7 @@ use crate::shadow::{self, Area};
- use crate::staging::{self, Band};
- use crate::submit::Held;
- use crate::tiled::Fill;
+@@ -38,6 +38,7 @@
+ //! buffer that presents it moves it from home to the present layout at its end
+ //! ([`CommandBuffer::present_drawable`](crate::CommandBuffer::present_drawable)).
+ 
 +use crate::transient::Form as TargetForm;
  use crate::ImportHandle;
  use crate::PlaneLayout;
- use ash::vk;
-@@ -4239,10 +4240,14 @@ pub(crate) fn linear_losses(
+ use crate::alias::{Homed, Moved, Placement};
+@@ -4664,10 +4665,14 @@ pub(crate) fn linear_losses(
  /// `texture`'s own (`vkGetDeviceMemoryCommitment`); `None` for a texture in any other memory.
  #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
  pub(crate) fn lazy_commitment(core: &Core, texture: &Texture) -> Option<u64> {
@@ -607,7 +581,7 @@ index 2020a38ccfa35e143366c1599acca0aa0769212b..bcb3403159a20c7079dcbbf33b39253b
      // SAFETY: the memory is the live texture's, of the lazily allocated type.
      Some(unsafe { core.device.get_device_memory_commitment(memory) })
  }
-@@ -7061,6 +7066,20 @@ impl Made {
+@@ -7654,6 +7659,20 @@ impl Made {
              Bind::InPlace { handle, .. } => linear_info(info, plan, handle, &mut external),
              Bind::Pooled | Bind::Transient | Bind::Heap { .. } => info,
          };
@@ -628,7 +602,7 @@ index 2020a38ccfa35e143366c1599acca0aa0769212b..bcb3403159a20c7079dcbbf33b39253b
          let started = crate::host_time();
          let (image, laid) = match planes {
              // SAFETY: the caller's contract: the device's queries offer the modifier's image; its
-@@ -7198,6 +7217,10 @@ impl Made {
+@@ -7792,6 +7811,10 @@ impl Made {
              core.counters.rise_by(Gauge::SpilledBytes, spilled);
              core.counters
                  .rise_by(Gauge::TextureOwnBytes, requirements.size);
@@ -639,7 +613,7 @@ index 2020a38ccfa35e143366c1599acca0aa0769212b..bcb3403159a20c7079dcbbf33b39253b
              (Backing::Own(memory, requirements.size, spilled), memory, 0)
          };
          self.backing = Some(backing);
-@@ -7275,6 +7298,7 @@ impl Made {
+@@ -7869,6 +7892,7 @@ impl Made {
                  device.destroy_image_view(view, None);
              }
              if let Some(image) = self.image {

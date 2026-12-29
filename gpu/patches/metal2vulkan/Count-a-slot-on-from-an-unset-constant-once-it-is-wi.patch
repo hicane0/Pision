@@ -26,10 +26,10 @@ Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
  2 files changed, 73 insertions(+), 8 deletions(-)
 
 diff --git a/crates/metal2vulkan-air/src/canon/static_init.rs b/crates/metal2vulkan-air/src/canon/static_init.rs
-index ae6b4d243963adfcf6a53f837e7e62a8166bc522..d406790171989664fa7e7a9f73b72bf3761687a7 100644
+index 0adda8c656f1d4d355ce123b7cf95a7aa42835d9..98697426d82fc1b86a74948fc955d1f551ec293d 100644
 --- a/crates/metal2vulkan-air/src/canon/static_init.rs
 +++ b/crates/metal2vulkan-air/src/canon/static_init.rs
-@@ -32,7 +32,11 @@
+@@ -33,7 +33,11 @@
  //! unsupplied constant takes its false way, a `select` on one is its false arm, and an `and` with
  //! zero, an `or` with all ones and a `mul` by zero are that constant whatever the other operand
  //! holds, as SCCP's are; a branch on `undef` is `UndefCondition`, and a call cycle is
@@ -42,7 +42,7 @@ index ae6b4d243963adfcf6a53f837e7e62a8166bc522..d406790171989664fa7e7a9f73b72bf3
  //! leaves undefined, is undefined the same way ([`Undefined::Ir`]), naming no constant. Metal makes
  //! the pipeline and drops its kernel's stores of the quotient and of a value computed from it,
  //! and every store of a kernel whose loop a quotient computed from it bounds (an Apple M3 Max
-@@ -636,6 +640,12 @@ impl<'a> Eval<'a> {
+@@ -711,6 +715,12 @@ impl<'a> Eval<'a> {
                  let reinterpret = matches!(op, CastOp::Bitcast | CastOp::AddrSpaceCast);
                  match v {
                      SVal::Ptr(..) if reinterpret => v,
@@ -55,7 +55,7 @@ index ae6b4d243963adfcf6a53f837e7e62a8166bc522..d406790171989664fa7e7a9f73b72bf3
                      SVal::Fc(i) => SVal::Fc(i),
                      SVal::Opaque => SVal::Opaque,
                      SVal::C(c) => match self.ptr_of(c, &at)? {
-@@ -801,6 +811,10 @@ impl<'a> Eval<'a> {
+@@ -880,6 +890,10 @@ impl<'a> Eval<'a> {
          }
      }
  
@@ -67,10 +67,10 @@ index ae6b4d243963adfcf6a53f837e7e62a8166bc522..d406790171989664fa7e7a9f73b72bf3
          self.folder.consts.intern(
              Constant {
 diff --git a/crates/metal2vulkan-air/src/canon/tests.rs b/crates/metal2vulkan-air/src/canon/tests.rs
-index 5212eaa9fe4a6a489dd8c942ad701abffdac2bf5..a2b1ee414e416bf40f364f5e59b3ff8cf207cca7 100644
+index 68ec602acc940d6a54225509f9bd7acaa4ed0758..b882aeabead3867891ddd411dcebc8b1cfe5d3d8 100644
 --- a/crates/metal2vulkan-air/src/canon/tests.rs
 +++ b/crates/metal2vulkan-air/src/canon/tests.rs
-@@ -2817,6 +2817,59 @@ fn an_unevaluable_static_initializer_is_refused_typed() {
+@@ -2954,6 +2954,59 @@ fn an_unevaluable_static_initializer_is_refused_typed() {
      assert_eq!(u.feature, Feature::Recursion);
  }
  
@@ -130,7 +130,7 @@ index 5212eaa9fe4a6a489dd8c942ad701abffdac2bf5..a2b1ee414e416bf40f364f5e59b3ff8c
  /// A static initializer's branch on an unsupplied constant takes its false way: the store it
  /// guards does not run.
  #[test]
-@@ -2924,7 +2977,8 @@ fn derived_or() -> (Module, AirAbi, GlobalId) {
+@@ -3061,7 +3114,8 @@ fn derived_or() -> (Module, AirAbi, GlobalId) {
  }
  
  /// A supplied `generic` decides `generic || ...` over the unsupplied `count`; unset, the `or` is
@@ -140,7 +140,7 @@ index 5212eaa9fe4a6a489dd8c942ad701abffdac2bf5..a2b1ee414e416bf40f364f5e59b3ff8c
  #[test]
  fn a_supplied_operand_decides_an_or_over_an_unsupplied_one() {
      let (module, abi, has) = derived_or();
-@@ -2939,12 +2993,9 @@ fn a_supplied_operand_decides_an_or_over_an_unsupplied_one() {
+@@ -3076,12 +3130,9 @@ fn a_supplied_operand_decides_an_or_over_an_unsupplied_one() {
          );
          assert_eq!(got.unwrap(), [Ok(u64::from(generic))]);
          let e = specialize(module.clone(), &abi, &request(&supplied), &mut meter()).unwrap();
