@@ -22,7 +22,8 @@ no promise of when they are read, or that they are taken.
    headset; if you have none, say so.
 4. If an AI helped, name it. You answer for what you send.
 5. Sign off every commit and put the licence line into new files (both below). `python3 scripts/check-pr-hygiene.py --base origin/dev`
-   checks that. Unlike what the text below says, merge commits need no sign-off; the commits they bring in do.
+   checks that. Unlike what the text below says, merge commits need no sign-off; the commits they bring in do, but for
+   iDroid's own in a merge of its release.
 
 [AGENTS.md](AGENTS.md) has the code boundaries and the commands, [docs/dev-setup.md](docs/dev-setup.md) the build. No personal data in
 issues, logs or code: no serial numbers, addresses, accounts or pictures of people. Security faults go [here](SECURITY.md).

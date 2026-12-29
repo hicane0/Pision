@@ -200,6 +200,30 @@ class PrHygieneTest(unittest.TestCase):
         self.commit("unsigned after the merge", signoff=False)
         self.assert_fails("--base", self.base, contains="unsigned after the merge")
 
+    def upstream(self, *, named: str | None = None) -> str:
+        """iDroid's unsigned commit, and the commit that scripts/upstream.sh makes from it."""
+        self.git("checkout", "-q", "-b", "idroid", self.base)
+        self.write("kernel/idroid.cpp", "// SPDX-License-Identifier: GPL-3.0-or-later\nint i;\n")
+        theirs = self.commit("idroid commit", signoff=False)
+        self.git("checkout", "-q", "main")
+        self.git("merge", "--no-ff", "-m", f"upstream: iDroid v1 ({(named or theirs)[:8]}), as Pision's tree wants it", "idroid")
+        return theirs
+
+    def test_dco_leaves_out_idroids_commits(self):
+        self.upstream()
+        self.commit("signed after it", signoff=True)
+        self.assertIn("DCO: ok (1 commit(s)", self.assert_ok("--base", self.base, "--head", "HEAD"))
+
+    def test_dco_checks_what_no_release_names(self):
+        self.upstream(named="0" * 40)
+        self.assert_fails("--base", self.base, contains="idroid commit")
+
+    def test_dco_checks_ours_beside_idroids(self):
+        self.upstream()
+        self.commit("unsigned beside it", signoff=False)
+        out = self.assert_fails("--base", self.base, contains="unsigned beside it")
+        self.assertNotIn("idroid commit", out)
+
     def test_spdx_sees_what_a_merge_commit_adds_by_hand(self):
         self.merge(side_signed=True)
         self.write("kernel/by_hand.cpp", "int h;\n")

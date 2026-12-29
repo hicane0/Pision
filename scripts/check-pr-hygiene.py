@@ -6,7 +6,8 @@
 Checks:
   1. DCO sign-off (`Signed-off-by: Name <email>`) on every commit in BASE..HEAD
      but merge commits: GitHub's site makes those without the line. What a merge
-     brings in is checked commit by commit.
+     brings in is checked commit by commit, except for iDroid's own commits
+     up to the release that a commit of scripts/upstream.sh names.
   2. SPDX-License-Identifier header (and license zone) on newly added source,
      script, and app/res XML files in BASE...HEAD, on a modified or renamed file
      that no longer carries the header it had at the merge base, plus newly added
@@ -24,6 +25,9 @@ import re
 import subprocess
 import sys
 
+
+# The title of a commit that scripts/upstream.sh makes.
+UPSTREAM_RE = re.compile(r"^upstream: iDroid \S+ \(([0-9a-f]{8,40})\), ")
 
 # CONTRIBUTING.md: Signed-off-by: Your Name <you@example.com>
 DCO_LINE_RE = re.compile(
@@ -379,6 +383,17 @@ def parse_patch_new_files(patch_text: str) -> list[tuple[str, list[str]]]:
     return results
 
 
+def idroid_releases(repo: Path, base: str, head: str) -> list[str]:
+    """iDroid's commits that scripts/upstream.sh made its commits from: the second parent, which the title names."""
+    found = []
+    for line in run_git(repo, ["log", "--merges", "--format=%P%x1f%s", f"{base}..{head}", "--"]).splitlines():
+        parents, _, subject = line.partition("\x1f")
+        named = UPSTREAM_RE.match(subject)
+        if named and len(parents.split()) == 2 and parents.split()[1].startswith(named[1]):
+            found.append(parents.split()[1])
+    return found
+
+
 def check_dco(repo: Path, base: str, head: str) -> tuple[int, list[str]]:
     raw = run_git(
         repo,
@@ -388,6 +403,7 @@ def check_dco(repo: Path, base: str, head: str) -> tuple[int, list[str]]:
             "--no-merges",
             "--format=%H%x1f%s%x1f%(trailers:key=Signed-off-by,only=true)%x1e",
             f"{base}..{head}",
+            *(f"^{sha}" for sha in idroid_releases(repo, base, head)),
             "--",
         ],
     )
