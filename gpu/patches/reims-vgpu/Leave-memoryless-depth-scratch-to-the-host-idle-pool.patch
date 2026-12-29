@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Cane <13256051+hicane0@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 04:49:07 +0800
+Subject: [PATCH] Leave memoryless depth scratch to the host idle pool on
+ completion
+
+Preserve reuse within a command buffer. A global reference after it retires pins a transient image above the runtime idle list, where its backing cannot be reclaimed under pressure. Keep the global pool for private images and buffers.
+
+Upstream-Status: Pending
+Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
+---
+ guest/bundle/src/RgfxSeparateDepthStencil.mm | 16 ++++++++++++++--
+ 1 file changed, 14 insertions(+), 2 deletions(-)
+
+diff --git a/guest/bundle/src/RgfxSeparateDepthStencil.mm b/guest/bundle/src/RgfxSeparateDepthStencil.mm
+index 5c8a3216403decfa9a9ebf6dcba68d73440f9723..6839912035114767eda58cc475db64bb7d229708 100644
+--- a/guest/bundle/src/RgfxSeparateDepthStencil.mm
++++ b/guest/bundle/src/RgfxSeparateDepthStencil.mm
+@@ -121,7 +121,7 @@ void rgfxUnifyDepthStencilFormats(MTLPixelFormat depth, MTLPixelFormat stencil,
+ @end
+ 
+ // Scratch textures and buffers held by a command buffer: reusable across sequential passes in the
+-// same command buffer, and returned to the bounded global free-list once the command buffer retires.
++// same command buffer. Only ordinary resources return to the global pool on completion.
+ @interface RgfxDepthStencilCmdScratch : NSObject
+ @property(nonatomic, strong) NSMutableArray<id<MTLTexture>> *idleTextures;
+ @property(nonatomic, strong) NSMutableArray<id<MTLBuffer>> *idleBuffers;
+@@ -145,6 +145,16 @@ constexpr NSUInteger kMaxPooledTextures = 8;
+ constexpr NSUInteger kMaxPooledBuffers = 8;
+ const char kCmdScratchKey = 0;
+ 
++// A memoryless target already has an idle pool on the host. Holding the wrapper here
++// would keep even a one-off depth spill live through an allocation under pressure.
++constexpr bool poolAfterCompletion(MTLStorageMode storage)
++{
++	return storage != MTLStorageModeMemoryless;
++}
++
++static_assert(poolAfterCompletion(MTLStorageModePrivate));
++static_assert(!poolAfterCompletion(MTLStorageModeMemoryless));
++
+ // A completion can return a texture or a buffer to the pool as the process exits.
+ std::mutex &gPoolLock = *new std::mutex();
+ NSMutableArray<id<MTLTexture>> *gFreeTextures = nil;
+@@ -175,6 +185,8 @@ RgfxDepthStencilCmdScratch *scratchForCommandBuffer(id<MTLCommandBuffer> buffer)
+ 		if (gFreeTextures == nil)
+ 			gFreeTextures = [NSMutableArray array];
+ 		for (id<MTLTexture> tex in s.idleTextures) {
++			if (!poolAfterCompletion(tex.storageMode))
++				continue;
+ 			if (gFreeTextures.count >= kMaxPooledTextures)
+ 				[gFreeTextures removeObjectAtIndex:0];
+ 			[gFreeTextures addObject:tex];
+@@ -208,7 +220,7 @@ id<MTLTexture> acquireCombinedTexture(id<MTLCommandBuffer> buffer, NSUInteger wi
+ 			return cand;
+ 		}
+ 	}
+-	{
++	if (poolAfterCompletion(storage)) {
+ 		std::lock_guard<std::mutex> hold(gPoolLock);
+ 		for (NSUInteger i = 0; gFreeTextures != nil && i < gFreeTextures.count; i++) {
+ 			id<MTLTexture> cand = gFreeTextures[i];

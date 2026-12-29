@@ -40,8 +40,8 @@ So an experiment that fills memory stops at 2300 available when worn, 3100 when 
 - **`gpu-host.log`** (`files/vision/`): `graphics memory` (all that Vulkan allocated), `graphics balance` (what the kernel driver
   counts against what Vulkan knows), `rt clients` and `rt shapes` (by guest program and by size), `surface RAM`. The detailed
   gauges are on with `IDROID_VULKAN_HIDE_EXTENSIONS=VK_PISION_none` and `REIMS_VGPU_LOG=info,reims_vgpu::rt_gauges=debug`.
-  `rt gauges` separates held texture blocks, used Private units and staging. `rt large piece` counts allocations still
-  using each oversized Shared piece. `rt transient` splits live from idle lazy images. Live requested bytes can exceed
+  `rt gauges` separates held texture blocks, used Private units and staging.
+  `rt transient` splits live from idle lazy images. Live requested bytes can exceed
   backing, and `live_full` counts only backing known to be full. Idle MSAA bytes are part of idle bytes.
 - **`dumpsys gpu --gpumem`** counts a shared picture once for every program that has it. `/sys/class/kgsl/kgsl/proc/PID/kernel`
   and `imported_mem` tell them apart.
@@ -78,7 +78,10 @@ So an experiment that fills memory stops at 2300 available when worn, 3100 when 
   pipeline is made (`.cache/reims-vgpu-rt/driver-pipelines`; off with `M2V_PIPELINE_FILES=0`). `gpu-host` has 324 to 329 of private
   memory at rest with it, 467 without.
 - **Memoryless multisampled targets** are counted whole by Vulkan although the driver backs only a part, 107 to 211. Frames in
-  flight share one. The driver allocates such an image once *per thread* that uses it first at the same moment, and loses the extra
+  flight can share a large colour image even before submission. The first surviving user moves it to its home layout.
+  Attachments in the same pass stay separate. The bundle reuses combined memoryless depth and stencil scratch within
+  a command buffer. At completion the host alone caches its backing, so it can release it under memory pressure.
+  The driver allocates such an image once *per thread* that uses it first at the same moment, and loses the extra
   copies. A patch in `gpu/patches/` lets one thread do it. `graphics balance` shows such copies as the difference between the kernel's
   count and Vulkan's.
 

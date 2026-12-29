@@ -1,0 +1,311 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Cane <13256051+hicane0@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 04:51:17 +0800
+Subject: [PATCH] Probe depth reuse and the compression of sampled colour
+ targets
+
+Keep image views and pass contents unchanged. Compare the driver reports for actual and unbound reference images. Bound the optional depth trial so a recurring spill cannot turn into an allocation on every frame.
+
+Upstream-Status: Pending
+Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
+---
+ .../src/attachment_probe.rs                   | 179 ++++++++++++++++++
+ crates/metal2vulkan-runtime/src/device.rs     |  16 +-
+ crates/metal2vulkan-runtime/src/lib.rs        |   1 +
+ crates/metal2vulkan-runtime/src/texture.rs    |   5 +-
+ crates/metal2vulkan-runtime/src/transient.rs  |   5 +-
+ 5 files changed, 196 insertions(+), 10 deletions(-)
+ create mode 100644 crates/metal2vulkan-runtime/src/attachment_probe.rs
+
+diff --git a/crates/metal2vulkan-runtime/src/attachment_probe.rs b/crates/metal2vulkan-runtime/src/attachment_probe.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..d5265fcff3bdb13bf697f349c8ca5b3689e7589e
+--- /dev/null
++++ b/crates/metal2vulkan-runtime/src/attachment_probe.rs
+@@ -0,0 +1,179 @@
++// SPDX-License-Identifier: GPL-2.0-or-later OR LGPL-3.0-or-later
++//! Opt-in checks for the backing of render targets. Never change a live image's views.
++use crate::{device::Core, facts::ImageQuery};
++use ash::vk;
++use std::io::Write;
++use std::sync::atomic::{AtomicU32, Ordering};
++use std::sync::{Mutex, OnceLock};
++
++pub(crate) fn enabled() -> bool {
++    static ON: OnceLock<bool> = OnceLock::new();
++    *ON.get_or_init(|| std::env::var("M2V_PROBE_ATTACHMENTS").as_deref() == Ok("1"))
++}
++
++// Stop if the driver repeatedly backs a discarded depth target. The next pass
++// may need that backing again, and allocating it every frame can stall the GPU.
++pub(crate) fn discard_depth(usage: vk::ImageUsageFlags, committed: u64, limit: u64) -> bool {
++    static SEEN: AtomicU32 = AtomicU32::new(0);
++    if !enabled() {
++        return false;
++    }
++    let Some(n) = depth_trial(usage, committed, limit, &SEEN) else {
++        return false;
++    };
++    let _ = writeln!(
++        std::io::stderr().lock(),
++        "m2v-depth bytes={committed} attempt={} discard={}",
++        n + 1,
++        n < 8
++    );
++    n < 8
++}
++
++fn depth_trial(
++    usage: vk::ImageUsageFlags,
++    committed: u64,
++    limit: u64,
++    seen: &AtomicU32,
++) -> Option<u32> {
++    if committed <= limit || !usage.contains(vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT) {
++        return None;
++    }
++    seen.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
++        (n <= 8).then_some(n + 1)
++    })
++    .ok()
++}
++
++#[test]
++fn depth_trial_leaves_colour_and_small_targets_alone_and_stops() {
++    let seen = AtomicU32::new(0);
++    let ds = vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT;
++    assert_eq!(
++        depth_trial(vk::ImageUsageFlags::COLOR_ATTACHMENT, 132, 64, &seen),
++        None
++    );
++    assert_eq!(depth_trial(ds, 64, 64, &seen), None);
++    for n in 0..=8 {
++        assert_eq!(depth_trial(ds, 132, 64, &seen), Some(n));
++    }
++    assert_eq!(depth_trial(ds, 132, 64, &seen), None);
++}
++
++fn ordinary(info: &vk::ImageCreateInfo<'_>) -> bool {
++    info.image_type == vk::ImageType::TYPE_2D
++        && info.tiling == vk::ImageTiling::OPTIMAL
++        && info.flags == vk::ImageCreateFlags::MUTABLE_FORMAT
++        && info.samples == vk::SampleCountFlags::TYPE_1
++        && info.mip_levels == 1
++        && info
++            .usage
++            .contains(vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::SAMPLED)
++        && !info.usage.contains(vk::ImageUsageFlags::STORAGE)
++        && matches!(
++            info.format,
++            vk::Format::B8G8R8A8_SRGB | vk::Format::R8G8B8A8_SRGB
++        )
++}
++
++// None means the device does not expose the query. DEFAULT leaves the actual
++// compression ratio to the implementation. DISABLED explicitly rules it out.
++fn compression(core: &Core, image: vk::Image) -> Option<u32> {
++    if !core.compression_control {
++        return None;
++    }
++    let ext = ash::ext::image_compression_control::Device::new(core.instance.vk(), &core.device);
++    let sub = vk::ImageSubresource2EXT::default().image_subresource(
++        vk::ImageSubresource::default().aspect_mask(vk::ImageAspectFlags::COLOR),
++    );
++    let mut props = vk::ImageCompressionPropertiesEXT::default();
++    let mut layout = vk::SubresourceLayout2EXT::default().push_next(&mut props);
++    // SAFETY: The extension and feature are enabled. The live 2D colour image has
++    // a first layer and level. No pitches of the optimal image are read.
++    unsafe { ext.get_image_subresource_layout2(image, &sub, &mut layout) };
++    Some(props.image_compression_flags.as_raw())
++}
++
++// An unbound reference image. It never has any guest view or command.
++fn reference(core: &Core, info: &vk::ImageCreateInfo<'_>) -> Option<(u64, Option<u32>)> {
++    let query = ImageQuery {
++        format: info.format,
++        ty: info.image_type,
++        tiling: info.tiling,
++        usage: info.usage,
++        flags: info.flags,
++        view_formats: vec![],
++    };
++    let limits = core.image_format_properties(&query)?;
++    if info.extent.width > limits.max_extent.width
++        || info.extent.height > limits.max_extent.height
++        || info.array_layers > limits.max_array_layers
++        || !limits.sample_counts.contains(info.samples)
++    {
++        return None;
++    }
++    // SAFETY: supported single-level 2D colour image, no view list. The optional
++    // compression control lives through the call. No work ever refers to this image.
++    unsafe {
++        let image = core.device.create_image(info, None).ok()?;
++        let bytes = core.device.get_image_memory_requirements(image).size;
++        let flags = compression(core, image);
++        core.device.destroy_image(image, None);
++        Some((bytes, flags))
++    }
++}
++
++pub(crate) fn inspect(core: &Core, info: &vk::ImageCreateInfo<'_>, image: vk::Image, bytes: u64) {
++    if bytes < 8 << 20 || !enabled() || !ordinary(info) {
++        return;
++    }
++    type Key = (u32, u32, u32, i32, u32);
++    static SEEN: Mutex<Vec<Key>> = Mutex::new(Vec::new());
++    let key = (
++        info.extent.width,
++        info.extent.height,
++        info.array_layers,
++        info.format.as_raw(),
++        info.usage.as_raw(),
++    );
++    {
++        let mut seen = crate::device::lock(&SEEN);
++        if seen.len() >= 32 || seen.contains(&key) {
++            return;
++        }
++        seen.push(key);
++    }
++    let flags = compression(core, image);
++    let mut plain = *info;
++    plain.p_next = std::ptr::null();
++    plain.flags = vk::ImageCreateFlags::empty();
++    let fixed = reference(core, &plain);
++    let disabled = if core.compression_control {
++        let mut control =
++            vk::ImageCompressionControlEXT::default().flags(vk::ImageCompressionFlagsEXT::DISABLED);
++        reference(core, &plain.push_next(&mut control))
++    } else {
++        None
++    };
++    let _ = writeln!(std::io::stderr().lock(),
++        "m2v-attachment shape={key:?} actual=({bytes}, {flags:?}) immutable={fixed:?} disabled={disabled:?}");
++}
++
++#[test]
++fn probe_only_compares_ordinary_sampled_colour_targets() {
++    let info = vk::ImageCreateInfo::default()
++        .image_type(vk::ImageType::TYPE_2D)
++        .format(vk::Format::B8G8R8A8_SRGB)
++        .flags(vk::ImageCreateFlags::MUTABLE_FORMAT)
++        .array_layers(2)
++        .mip_levels(1)
++        .samples(vk::SampleCountFlags::TYPE_1)
++        .usage(vk::ImageUsageFlags::from_raw(0x97));
++    assert!(ordinary(&info));
++    assert!(ordinary(&info.array_layers(1)));
++    assert!(!ordinary(&info.samples(vk::SampleCountFlags::TYPE_4)));
++    assert!(!ordinary(
++        &info.usage(info.usage | vk::ImageUsageFlags::STORAGE)
++    ));
++    assert!(!ordinary(&info.flags(vk::ImageCreateFlags::empty())));
++}
+diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
+index 029c0bcbcdb4e04178b0daadd3089072e4a8017f..6aa4577f08e7b955981eedb58b14271cfaa571bb 100644
+--- a/crates/metal2vulkan-runtime/src/device.rs
++++ b/crates/metal2vulkan-runtime/src/device.rs
+@@ -426,10 +426,10 @@ pub(crate) struct Core {
+     /// `OPTIMAL` images opt out of AFBC (via `VK_EXT_image_compression_control` when supported,
+     /// otherwise by probing `EXTENDED_USAGE | MUTABLE_FORMAT | STORAGE`).
+     pub(crate) avoid_optimal_color_afbc: bool,
+-    /// `VK_EXT_image_compression_control` is enabled on this device for `avoid_optimal_color_afbc`,
++    /// `VK_EXT_image_compression_control` is enabled on this device for the probe or AFBC workaround,
+     /// allowing `VK_IMAGE_COMPRESSION_DISABLED_EXT` without adding `MUTABLE_FORMAT | STORAGE`
+     /// (which would also disable Mali Transaction Elimination / CRC on PanVK).
+-    pub(crate) avoid_optimal_color_afbc_via_ext: bool,
++    pub(crate) compression_control: bool,
+     /// `DriverBug::ListedViewChannels` applies to this device's driver: an image of
+     /// `A2R10G10B10_UNORM_PACK32` with views of another format is made without its format list
+     /// (`crate::texture`).
+@@ -1267,8 +1267,8 @@ impl Device {
+             .contains(&floor::DriverBug::OptimalColorAfbc);
+         let mut image_compression_control =
+             vk::PhysicalDeviceImageCompressionControlFeaturesEXT::default();
+-        let mut avoid_optimal_color_afbc_via_ext = false;
+-        if avoid_optimal_color_afbc
++        let mut compression_control = false;
++        if (avoid_optimal_color_afbc || crate::attachment_probe::enabled())
+             && listed.iter().any(|ext| {
+                 ext.extension_name_as_c_str().ok()
+                     == Some(ash::ext::image_compression_control::NAME)
+@@ -1282,15 +1282,15 @@ impl Device {
+             unsafe { vk_instance.get_physical_device_features2(raw, &mut queried_features) };
+             if queried.image_compression_control == vk::TRUE {
+                 image_compression_control.image_compression_control = vk::TRUE;
+-                avoid_optimal_color_afbc_via_ext = true;
++                compression_control = true;
+             }
+         }
+-        if avoid_optimal_color_afbc_via_ext {
++        if compression_control {
+             features = features.push_next(&mut image_compression_control);
+         }
+         let mut pointers: Vec<*const c_char> =
+             extensions.iter().map(|name| name.as_ptr()).collect();
+-        if avoid_optimal_color_afbc_via_ext
++        if compression_control
+             && !extensions
+                 .iter()
+                 .any(|name| name.as_c_str() == ash::ext::image_compression_control::NAME)
+@@ -1677,7 +1677,7 @@ impl Device {
+             multisample_stencil_copy: (capabilities.driver_bugs)
+                 .contains(&DriverBug::MultisampleStencilCopy),
+             avoid_optimal_color_afbc,
+-            avoid_optimal_color_afbc_via_ext,
++            compression_control,
+             unlists_bgr10: capabilities
+                 .driver_bugs
+                 .contains(&floor::DriverBug::ListedViewChannels),
+diff --git a/crates/metal2vulkan-runtime/src/lib.rs b/crates/metal2vulkan-runtime/src/lib.rs
+index 133f13e67575adb138d63807e4b2bcaee8e7f306..2c071483d386e821d8dd1919f5578184cf9d1fda 100644
+--- a/crates/metal2vulkan-runtime/src/lib.rs
++++ b/crates/metal2vulkan-runtime/src/lib.rs
+@@ -9,6 +9,7 @@
+ #![warn(missing_docs)]
+ 
+ mod alias;
++mod attachment_probe;
+ mod arena;
+ mod arrays;
+ mod away;
+diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
+index 48640196841b3d39be716e1e66cf5029dc610527..e829014745dbe814e0bd005b90b645b36b796f96 100644
+--- a/crates/metal2vulkan-runtime/src/texture.rs
++++ b/crates/metal2vulkan-runtime/src/texture.rs
+@@ -7768,7 +7768,7 @@ impl Made {
+             && info.samples == vk::SampleCountFlags::TYPE_1
+             && plan.aspects == vk::ImageAspectFlags::COLOR
+         {
+-            if core.avoid_optimal_color_afbc_via_ext {
++            if core.compression_control {
+                 info = info.push_next(&mut compression);
+             } else if core
+                 .format_features(info.format)
+@@ -7843,6 +7843,9 @@ impl Made {
+         unsafe { device.get_image_memory_requirements2(&of, &mut needs) };
+         let requirements = needs.memory_requirements;
+         (core.counters).timed(Part::ImageCreate, requirements.size, created, false);
++        if matches!(bind, Bind::Pooled) && !core.avoid_optimal_color_afbc {
++            crate::attachment_probe::inspect(core, &info, image, requirements.size);
++        }
+         let bits = requirements.memory_type_bits;
+         // A place in a texture block where the image takes the blocks' memory type and the device
+         // does not require an allocation of its own for it (preferring one is no reason): one of
+diff --git a/crates/metal2vulkan-runtime/src/transient.rs b/crates/metal2vulkan-runtime/src/transient.rs
+index add13f624ca6ceb90d7034336f85c6333d095cea..8cc84fa33cba61dd35c61390528a50281f8fc4ac 100644
+--- a/crates/metal2vulkan-runtime/src/transient.rs
++++ b/crates/metal2vulkan-runtime/src/transient.rs
+@@ -324,7 +324,10 @@ impl Targets {
+             .pool
+             .idle_long
+             .load(std::sync::atomic::Ordering::Relaxed);
+-        if single && committed > bound && bound < IDLE_BYTES {
++        if bound < IDLE_BYTES
++            && ((single && committed > bound)
++                || (!single && crate::attachment_probe::discard_depth(form.usage, committed, bound)))
++        {
+             return false;
+         }
+         // The gauge counts what textures hold: it rises again where one takes the target.
