@@ -188,6 +188,12 @@ Counts and times only: none of these logs holds a pose or a pixel.
   A restart can store and reload them again. Timings include stalls and overlap where a render pass includes tile work
   and dispatches. For fragment counts, add `--env` and `M2V_TRACE_RUNS=1` on a separate run. Queries cost time and
   may run out, so compare counts only where draws and reports match.
+- `M2V_PROBE_ATTACHMENTS=1` in gpu-host checks large sampled sRGB colour targets. `m2v-attachment` gives
+  width, height, layers, Vulkan format and usage, then bytes and compression flags for the real image and unbound
+  reference images with a fixed format and, where supported, compression disabled. `None` means unavailable.
+  A default flag does not measure a compression ratio. The same switch tests reuse of multisample depth backing
+  larger than the host's idle limit. `m2v-depth` reports up to eight returns without caching. A ninth means the driver
+  keeps allocating backing and normal caching resumes. Off by default.
 - `gpu/perf/pace_rule.py`: the loop's rule over a log; `--waits` reads an `ikernel` started with `--trace-waits backboardd`.
 - `gpu/perf/gpu_account.py`, `gpu_batches.py`, `frame_sched.py` read perfetto traces: whose work the GPU did, what a pass waited
   for, what a thread did. The configuration is in each script.
