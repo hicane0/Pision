@@ -68,6 +68,10 @@ So an experiment that fills memory stops at 2300 available when worn, 3100 when 
 - **Private memory** uses 16 MiB units and one free reserve unit with the app's tight budget (`M2V_IDLE_LONG_MIB=64`).
   Large textures already have blocks of their own on this setting. The standard 64 MiB unit packs several large render
   targets together on hosts with a larger budget.
+- **Idle command pools** can keep the driver's backing for secondary command buffers even after their handles
+  are freed. The device normally trims this storage when quiet. On the app's tight budget the same count also
+  limits idle pools to 256 spare buffers between frames. The reaper destroys surplus pools, starting with the
+  least likely to be reused. The limit leaves room for a burst of more than 200 passes.
 - **The staging buffer** for uploads comes in up to four pieces of 16, because a single one keeps two buffers of 26 that are empty
   most of the time. An idle piece of 64 or more is given back after one second (`M2V_IDLE_LONG_MIB`).
 - **The app draws its copy of a picture.** `vkCmdCopyImage` from a UNORM to an sRGB image costs 105 for each command buffer in PICO's
@@ -80,7 +84,9 @@ So an experiment that fills memory stops at 2300 available when worn, 3100 when 
 - **Memoryless multisampled targets** are counted whole by Vulkan although the driver backs only a part, 107 to 211. Frames in
   flight can share a large colour image even before submission. The first surviving user moves it to its home layout.
   Attachments in the same pass stay separate. The bundle reuses combined memoryless depth and stencil scratch within
-  a command buffer. At completion the host alone caches its backing, so it can release it under memory pressure.
+  a command buffer. At completion the host alone caches its backing. On a tight budget the host releases an isolated
+  multisample depth allocation above the idle limit. A second such return within 250 ms goes into the usual cache,
+  so sustained use can reuse the same backing.
   The driver allocates such an image once *per thread* that uses it first at the same moment, and loses the extra
   copies. A patch in `gpu/patches/` lets one thread do it. `graphics balance` shows such copies as the difference between the kernel's
   count and Vulkan's.

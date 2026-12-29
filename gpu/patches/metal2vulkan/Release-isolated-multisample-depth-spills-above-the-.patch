@@ -1,0 +1,128 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Cane <13256051+hicane0@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 05:55:22 +0800
+Subject: [PATCH] Release isolated multisample depth spills above the host idle
+ limit
+
+A single backed depth target can circulate through otherwise tile-only passes long after a spill. Drop it on return to a tight pool. Repeated returns within the existing idle age still go to the cache so continued demand does not allocate each frame. Leave colour and the standard idle limit unchanged.
+
+Upstream-Status: Pending
+Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
+---
+ crates/metal2vulkan-runtime/src/transient.rs | 77 ++++++++++++++++++--
+ 1 file changed, 70 insertions(+), 7 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/src/transient.rs b/crates/metal2vulkan-runtime/src/transient.rs
+index add13f624ca6ceb90d7034336f85c6333d095cea..f75b2be5c7bf039a21e0346daabe9c556921bf98 100644
+--- a/crates/metal2vulkan-runtime/src/transient.rs
++++ b/crates/metal2vulkan-runtime/src/transient.rs
+@@ -152,6 +152,8 @@ struct State {
+     parted: Vec<Form>,
+     /// Those none holds, the oldest first.
+     idle: Vec<Target>,
++    /// Last return of oversized multisample depth backing, on the pool's idle clock.
++    last_depth_spill: Option<u64>,
+     /// For the device tests: how often a texture took an idle one.
+     #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
+     taken: u64,
+@@ -161,6 +163,28 @@ struct State {
+ }
+ 
+ impl State {
++    /// On a tight host a single spill can pin a large depth image as subsequent passes
++    /// take it again, even if they could run entirely in tile memory. Give it back once.
++    /// A second oversized depth return within the idle age suggests sustained demand.
++    /// In that case keep using the normal cache, even for alternating depth formats.
++    fn declines(&mut self, form: &Form, committed: u64, bound: u64, now: u64) -> bool {
++        if bound >= IDLE_BYTES || committed <= bound {
++            return false;
++        }
++        if form.samples == vk::SampleCountFlags::TYPE_1 {
++            return true;
++        }
++        if !form
++            .usage
++            .contains(vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT)
++        {
++            return false;
++        }
++        self.last_depth_spill
++            .replace(now)
++            .is_none_or(|last| now.saturating_sub(last) >= memory::IDLE_AGE_NANOS)
++    }
++
+     /// One texture lets go of `image`: the target where it was the last (`Some(Some)`), none where
+     /// another holds it still (`Some(None)`); `None` for an image that is no target.
+     fn let_go(&mut self, image: vk::Image) -> Option<Option<Held>> {
+@@ -318,21 +342,21 @@ impl Targets {
+         }
+         // A stream of small single-sample attachments of different sizes can fill the
+         // entire cache. Honour the host's lower bound for these without evicting the
+-        // multisample image a frame needs again (its first descriptor write is costly).
++        // multisample colour a frame needs again (its first descriptor write is costly).
+         let single = form.samples == vk::SampleCountFlags::TYPE_1;
+         let bound = core
+             .pool
+             .idle_long
+             .load(std::sync::atomic::Ordering::Relaxed);
+-        if single && committed > bound && bound < IDLE_BYTES {
+-            return false;
+-        }
+-        // The gauge counts what textures hold: it rises again where one takes the target.
+-        core.counters.fall_by(Gauge::TextureOwnBytes, bytes);
+-        let idle_since = core.pool.stamp();
+         let mut gone = Vec::new();
+         {
+             let mut state = lock(&self.0);
++            let idle_since = core.pool.stamp();
++            if state.declines(&form, committed, bound, idle_since.at) {
++                return false;
++            }
++            // The gauge counts what textures hold: it rises again where one takes the target.
++            core.counters.fall_by(Gauge::TextureOwnBytes, bytes);
+             state.idle.push(Target {
+                 commitment,
+                 image,
+@@ -491,3 +515,42 @@ fn layered_msaa_before_submission_has_one_home_move_and_one_backing() {
+     assert!(targets.take(&form).is_none(), "same-pass conflict");
+     assert!(!targets.forget(peer.image));
+ }
++
++#[test]
++fn release_isolated_depth_spills_but_cache_repeated_ones() {
++    let mut state = State::default();
++    let make = |usage, samples| {
++        Form::of(
++            &vk::ImageCreateInfo::default()
++                .usage(usage | vk::ImageUsageFlags::TRANSIENT_ATTACHMENT)
++                .samples(samples)
++                .array_layers(2),
++            &[],
++        )
++    };
++    let depth = make(
++        vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT,
++        vk::SampleCountFlags::TYPE_4,
++    );
++    let colour = make(
++        vk::ImageUsageFlags::COLOR_ATTACHMENT,
++        vk::SampleCountFlags::TYPE_4,
++    );
++    let single = make(
++        vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT,
++        vk::SampleCountFlags::TYPE_1,
++    );
++    let (large, bound) = (138_936_320, 64 << 20);
++    assert!(!state.declines(&depth, large, IDLE_BYTES, 0));
++    assert!(!state.declines(&colour, large, bound, 1));
++    assert!(!state.declines(&depth, bound, bound, 2));
++    assert!(state.declines(&single, large, bound, 3));
++    assert!(
++        state.declines(&depth, large, bound, 4),
++        "first oversized depth"
++    );
++    for frame in 1..=100 {
++        assert!(!state.declines(&depth, large, bound, frame * 16_000_000));
++    }
++    assert!(state.declines(&depth, large, bound, 1_600_000_000 + memory::IDLE_AGE_NANOS));
++}
