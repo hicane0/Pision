@@ -65,3 +65,4 @@ Make-the-form-asked-for-alone-where-the-consumer-s-m.patch
 Name-the-passes-of-a-command-buffer-that-has-not-ret.patch
 Remember-the-layout-an-imported-drawable-returns-in.patch
 Back-tile-colours-with-images-that-permit-the-copies.patch
+Restore-the-colour-mask-of-a-saved-store-only-pipeli.patch

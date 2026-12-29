@@ -1,0 +1,526 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Cane <13256051+hicane0@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 21:29:54 +0800
+Subject: [PATCH] Restore the colour mask of a saved store-only pipeline
+
+Persisting variants made a warm link pair the zero-output function with
+the original empty write mask. Rebuild its unblended static mask on a
+record hit as on a miss and disable the writes at draw time. This keeps
+the fragment stores on drivers that would otherwise discard them.
+
+Plan and encode zero for single-plane XR10 as for another float output.
+Test cold and warm links with two views, including the ColorWrites
+refusal without the repair, and test both layers on a device. Keep
+REIMS_VGPU_OLD_STORES=1 for the comparison run.
+
+Upstream-Status: Pending
+Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
+---
+ crates/metal2vulkan-runtime/src/device.rs     |   4 +
+ crates/metal2vulkan-runtime/src/render.rs     |  37 +++-
+ .../src/tests/stores_alone.rs                 | 174 +++++++++++++++---
+ crates/metal2vulkan/src/lower/stage_io/mod.rs |  11 +-
+ .../metal2vulkan/src/lower/stage_io/plan.rs   |  18 +-
+ .../src/pipeline/compile/tests.rs             |  44 +++++
+ 6 files changed, 248 insertions(+), 40 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
+index 1f175a6e06b9cec58dfbdfffc481046a13583e68..5a4d83050544e964ef2b39ac8b22e8d4f3fc3180 100644
+--- a/crates/metal2vulkan-runtime/src/device.rs
++++ b/crates/metal2vulkan-runtime/src/device.rs
+@@ -438,6 +438,7 @@ pub(crate) struct Core {
+     /// are all it does writes zero to a colour, its colour writes off at the draw
+     /// (`crate::render`, `stores_kept_by`).
+     pub(crate) drops_lone_stores: bool,
++    pub(crate) old_stores: bool,
+     /// `DriverBug::DrawlessDepthClear` applies to this device's driver
+     /// ([`clears_depth_inside`](Self::clears_depth_inside)).
+     faults_at_depth_clears: bool,
+@@ -1594,6 +1595,8 @@ impl Device {
+                 false => 0,
+             },
+         );
++        let old_stores = std::env::var_os("REIMS_VGPU_OLD_STORES").is_some_and(|v| v == "1");
++        eprintln!("metal2vulkan: REIMS_VGPU_OLD_STORES={}", u8::from(old_stores));
+         let separate_input_stores = capabilities
+             .driver_bugs
+             .contains(&DriverBug::InputAttachmentReads);
+@@ -1675,6 +1678,7 @@ impl Device {
+             unlists_bgr10: capabilities
+                 .driver_bugs
+                 .contains(&floor::DriverBug::ListedViewChannels),
++            old_stores,
+             drops_lone_stores: capabilities
+                 .driver_bugs
+                 .contains(&floor::DriverBug::DroppedStores),
+diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
+index 28a8328f3e467266a29cb7f42d3b6948599c6eac..4cc2abdb5356b869d964c151abec27d5e5d03647 100644
+--- a/crates/metal2vulkan-runtime/src/render.rs
++++ b/crates/metal2vulkan-runtime/src/render.rs
+@@ -2145,7 +2145,7 @@ fn render_pipeline_state(
+                     );
+                     (&variant_digest, false)
+                 };
+-                let record = recorded(core, descriptor, content);
++                let record = recorded(core, descriptor, content, zeroed);
+                 let made_for: MadeFor = (arrays, words, aliases.clone(), chroma, amplified, zeroed);
+                 // The lowerings a record names, or those made now, kept in its record, its no
+                 // inputs form's fragment lowering with them where it needs one ([`Bare`]) and
+@@ -2314,7 +2314,14 @@ fn stores_kept_by(core: &Core, descriptor: &RenderPipelineDescriptor) -> Vec<u8>
+         && !descriptor.private.logic_operation_enabled
+         && !descriptor.support_indirect_command_buffers
+         && matches!(descriptor.fragment, Some(StageSource::Function(_)));
+-    let attached = descriptor.color_attachments.iter().map(Option::is_some);
++    let attached = descriptor.color_attachments.iter().map(|slot| {
++        slot.is_some_and(|c| {
++            use crate::PixelFormat::*;
++            // The previous translator refused a synthetic output for these formats.
++            !core.old_stores || !matches!(c.pixel_format,
++                BGRA10XR | BGR10XR | BGRA10XRSRGB | BGR10XRSRGB)
++        })
++    });
+     (0..)
+         .zip(attached)
+         .filter(|&(_, attached)| able && attached)
+@@ -3376,16 +3383,14 @@ fn lowered_content(
+     variant.one_sample_fetches = core.one_sample_fetches();
+     variant.direct_varyings = core.direct_varyings();
+     // The translator zeroes a colour its pipeline lacks, and links the function with it attached.
+-    let mut own = std::borrow::Cow::Borrowed(descriptor);
+-    let mut lacking = own.clone();
++    let mut lacking = std::borrow::Cow::Borrowed(descriptor);
+     if let Some(at) = zeroed.map(usize::from) {
+         if let Some(color) = lacking.to_mut().color_attachments[at].take() {
+             variant.zeroed_colors.insert(at as u32, color.pixel_format);
+-            own.to_mut().color_attachments[at] =
+-                Some(crate::ColorAttachmentDescriptor::new(color.pixel_format));
+         }
+     }
+-    let descriptor = &*own;
++    let own = zeroed.map(|at| record_descriptor(descriptor, Some(at)));
++    let descriptor = own.as_ref().unwrap_or(descriptor);
+     let mut stages = translating(core, TranslatorCall::Render, || {
+         (core.translator).render_stage_inputs(&lacking, &variant, budget, entries)
+     })
+@@ -3447,6 +3452,21 @@ fn lowered_content(
+     lowered
+ }
+ 
++/// The static write mask and blend must agree with the synthetic output even on a record hit.
++/// Only the draw disables writes. Rebuild this before cloning the bare form too.
++pub(crate) fn record_descriptor(
++    d: &RenderPipelineDescriptor,
++    zeroed: Option<u8>,
++) -> RenderPipelineDescriptor {
++    let mut lowered = d.clone();
++    if let Some(at) = zeroed.map(usize::from) {
++        if let Some(color) = &mut lowered.color_attachments[at] {
++            *color = crate::ColorAttachmentDescriptor::new(color.pixel_format);
++        }
++    }
++    lowered
++}
++
+ /// `descriptor` with each `Function` stage the lowering its content's record names, where the
+ /// cache directory holds the record of `content`, the descriptor's key and whether the content
+ /// holds the map of extended-range textures (`Kinds::maps`), and every lowering it
+@@ -3463,6 +3483,7 @@ fn recorded(
+     core: &Core,
+     descriptor: &RenderPipelineDescriptor,
+     (content, extended): (&Hash256, bool),
++    zeroed: Option<u8>,
+ ) -> Option<(
+     RenderPipelineDescriptor,
+     Option<RenderPipelineDescriptor>,
+@@ -3493,7 +3514,7 @@ fn recorded(
+         core.counters.count(Metric::RenderRecordsStale);
+         return None;
+     }
+-    let mut lowered = descriptor.clone();
++    let mut lowered = record_descriptor(descriptor, zeroed.filter(|_| !core.old_stores));
+     if let Some(Some(vertex)) = vertex {
+         lowered.vertex = StageSource::Compiled(vertex);
+     }
+diff --git a/crates/metal2vulkan-runtime/src/tests/stores_alone.rs b/crates/metal2vulkan-runtime/src/tests/stores_alone.rs
+index 5f1836fc85929471a4c6b37de3dbab8562fe4eca..f9be9c784c7c07be7dc8c3edd8674fca2e1df54f 100644
+--- a/crates/metal2vulkan-runtime/src/tests/stores_alone.rs
++++ b/crates/metal2vulkan-runtime/src/tests/stores_alone.rs
+@@ -44,12 +44,20 @@ mod on_device {
+     }
+ 
+     /// A target of `samples` samples.
+-    fn target(name: &str, device: &Device, samples: u32) -> crate::Texture {
+-        let kind = match samples {
+-            1 => TextureType::Type2D,
+-            _ => TextureType::Type2DMultisample,
++    fn target(name: &str, device: &Device, samples: u32, stereo: bool) -> crate::Texture {
++        let kind = match (samples, stereo) {
++            (1, false) => TextureType::Type2D,
++            (1, true) => TextureType::Type2DArray,
++            (_, false) => TextureType::Type2DMultisample,
++            (_, true) => TextureType::Type2DMultisampleArray,
+         };
+-        let mut d = TextureDescriptor::new(kind, PixelFormat::RGBA8Unorm, SIDE, SIDE);
++        let format = if stereo {
++            PixelFormat::BGR10XR
++        } else {
++            PixelFormat::RGBA8Unorm
++        };
++        let mut d = TextureDescriptor::new(kind, format, SIDE, SIDE);
++        d.array_length = if stereo { 2 } else { 1 };
+         d.sample_count = samples;
+         d.usage = TextureUsage::RENDER_TARGET;
+         d.storage_mode = StorageMode::Private;
+@@ -64,6 +72,7 @@ mod on_device {
+         (library, vertex, fragment): (&Library, &str, &str),
+         mask: ColorWriteMask,
+         samples: u32,
++        stereo: bool,
+     ) -> (Vec<u32>, [Vec<u8>; 2]) {
+         let ok = |result: Result<(), Error>| result.unwrap_or_else(|e| panic!("{name}: {e}"));
+         let stage = |function| {
+@@ -75,9 +84,18 @@ mod on_device {
+         d.fragment = Some(stage(fragment));
+         d.raster_sample_count = samples;
+         let mut pass = RenderPassDescriptor::default();
+-        let resolved = [(); 2].map(|()| target(name, device, 1));
++        let format = if stereo {
++            PixelFormat::BGR10XR
++        } else {
++            PixelFormat::RGBA8Unorm
++        };
++        if stereo {
++            d.max_vertex_amplification_count = 2;
++            pass.render_target_array_length = 2;
++        }
++        let resolved = [(); 2].map(|()| target(name, device, 1, stereo));
+         for (at, resolved) in resolved.iter().enumerate() {
+-            let mut color = ColorAttachmentDescriptor::new(PixelFormat::RGBA8Unorm);
++            let mut color = ColorAttachmentDescriptor::new(format);
+             color.write_mask = mask;
+             d.color_attachments[at] = Some(color);
+             let c = &mut pass.color_attachments[at];
+@@ -87,7 +105,7 @@ mod on_device {
+                 c.texture = Some(resolved.clone());
+                 c.store_action = StoreAction::Store;
+             } else {
+-                c.texture = Some(target(name, device, samples));
++                c.texture = Some(target(name, device, samples, stereo));
+                 c.resolve_texture = Some(resolved.clone());
+                 c.store_action = StoreAction::MultisampleResolve;
+             }
+@@ -104,7 +122,8 @@ mod on_device {
+         let mut buffers = Buffers::new(device);
+         let texels = (SIDE * SIDE) as usize;
+         let runs = buffers.of(device, &vec![0; 4 * 2 * STRIDE * SIDE as usize]);
+-        let out = [(); 2].map(|()| buffers.of(device, &vec![0xee; 4 * texels]));
++        let layers = if stereo { 2 } else { 1 };
++        let out = [(); 2].map(|()| buffers.of(device, &vec![0xee; 4 * texels * layers as usize]));
+ 
+         let queue = device.new_command_queue(4).expect("a queue");
+         let command_buffer = queue.command_buffer().expect("a command buffer");
+@@ -112,22 +131,31 @@ mod on_device {
+             .unwrap_or_else(|e| panic!("{name}: {e}"));
+         ok(encoder.set_render_pipeline_state(&state));
+         ok(encoder.set_fragment_buffer(Some(&runs), 0, 0));
++        if stereo {
++            let views = [0, 1].map(|layer| crate::VertexAmplificationViewMapping {
++                viewport_array_index_offset: 0,
++                render_target_array_index_offset: layer,
++            });
++            ok(encoder.set_vertex_amplification_count(2, Some(&views)));
++        }
+         ok(encoder.draw_primitives(PrimitiveType::Triangle, 0, 3, 1, 0));
+         encoder.end_encoding();
+         let mut blit =
+             (command_buffer.blit_command_encoder()).unwrap_or_else(|e| panic!("{name}: {e}"));
+         for (texture, out) in resolved.iter().zip(&out) {
+-            let place = TexturePlace {
+-                slice: 0,
+-                level: 0,
+-                origin: [0; 3],
+-            };
+-            let tight = BufferLayout {
+-                offset: 0,
+-                bytes_per_row: 4 * u64::from(SIDE),
+-                bytes_per_image: 4 * u64::from(SIDE * SIDE),
+-            };
+-            ok(blit.copy_from_texture_to_buffer(texture, place, [SIDE, SIDE, 1], out, tight));
++            for slice in 0..layers {
++                let place = TexturePlace {
++                    slice,
++                    level: 0,
++                    origin: [0; 3],
++                };
++                let tight = BufferLayout {
++                    offset: u64::from(slice) * 4 * u64::from(SIDE * SIDE),
++                    bytes_per_row: 4 * u64::from(SIDE),
++                    bytes_per_image: 4 * u64::from(SIDE * SIDE),
++                };
++                ok(blit.copy_from_texture_to_buffer(texture, place, [SIDE, SIDE, 1], out, tight));
++            }
+         }
+         blit.end_encoding();
+         command_buffer.commit().expect("a commit");
+@@ -142,6 +170,24 @@ mod on_device {
+     /// Every function runs for every pixel, and writes the colours its mask keeps and no other.
+     fn runs_for_its_stores(name: &str, device: &Device, [psc, cfb]: [&Library; 2]) {
+         let texels = (SIDE * SIDE) as usize;
++        // Both eyes must run the counter and preserve exactly the same clear as the untouched
++        // second target. The single-plane XR10 format occupies four bytes like RGBA8.
++        let (words, colors) = drawn(
++            name,
++            device,
++            (psc, "psc_vertex", "psc_counter"),
++            ColorWriteMask::NONE,
++            4,
++            true,
++        );
++        for (at, pixel) in words.chunks_exact(2).enumerate() {
++            if at % STRIDE < SIDE as usize {
++                assert!(pixel[0] >= 2, "{name}: XR10 pixel {at}: {pixel:?}");
++                assert_eq!(pixel[1], 15, "{name}: XR10 sample coverage at {at}");
++            }
++        }
++        assert_eq!(colors[0], colors[1], "{name}: unchanged XR10 layers");
++        assert_ne!(colors[0], vec![0xee; 8 * texels], "{name}: XR10 readback");
+         let functions = [
+             (psc, "psc_vertex", "psc_counter"),
+             (cfb, "cfb_dn_full", "cfb_dn_count"),
+@@ -151,7 +197,7 @@ mod on_device {
+             for mask in [ColorWriteMask::ALL, ColorWriteMask::NONE] {
+                 for samples in [1, 4] {
+                     let what = format!("{name}: {} under {mask:?} at {samples}", function.2);
+-                    let (words, colors) = drawn(name, device, function, mask, samples);
++                    let (words, colors) = drawn(name, device, function, mask, samples, false);
+                     let returns = function.2 != "psc_counter";
+                     if returns {
+                         assert!(words[0] >= texels as u32, "{what}: {} runs", words[0]);
+@@ -195,3 +241,89 @@ mod on_device {
+         });
+     }
+ }
++
++/// Link the same precompiled functions as a render record. Its original descriptor had all
++/// colour writes masked out. Both cold and warm links must keep the static mask enabled.
++#[test]
++fn stores_alone_survive_a_render_record() {
++    use crate::{
++        ColorAttachmentDescriptor, FunctionDescriptor, Library, PixelFormat,
++        RenderPipelineDescriptor, StageSource,
++    };
++    use metal2vulkan::cache::VariantKey;
++    use metal2vulkan::device::{Device, DeviceDescription};
++    use metal2vulkan::metal::ColorWriteMask;
++    use metal2vulkan::pipeline::{AmplificationDraws, StageEntries};
++    use metal2vulkan::Budget;
++    use metal2vulkan_devtools::{engine_dir, llvm_assemble, validation_dir, AssembleError};
++
++    let bc = match llvm_assemble(&engine_dir().join("psc_sample_coverage.ll")) {
++        Ok(b) => b,
++        Err(AssembleError::Missing(why)) => {
++            eprintln!("SKIPPED: {why}");
++            return;
++        }
++        Err(AssembleError::Rejected(why)) => panic!("{why}"),
++    };
++    let lib = Library::from_air(&bc).expect("library");
++    let function = |name| FunctionDescriptor::new(lib.function(name).unwrap());
++    let vertex = function("psc_vertex");
++    let fragment = function("psc_counter");
++    let path = validation_dir().join("profiles/lavapipe.json");
++    let text = std::fs::read_to_string(path).unwrap();
++    let dev =
++        Device::from_queries(DeviceDescription::from_khronos_json(&text, None).unwrap()).unwrap();
++    let budget = Budget::standard();
++    for format in [
++        PixelFormat::RGBA8Unorm,
++        PixelFormat::BGRA10XR,
++        PixelFormat::BGR10XR,
++        PixelFormat::BGRA10XRSRGB,
++        PixelFormat::BGR10XRSRGB,
++    ] {
++        for samples in [1, 4] {
++            let mut d = RenderPipelineDescriptor::new(StageSource::Function(vertex.clone()));
++            d.fragment = Some(StageSource::Function(fragment.clone()));
++            d.raster_sample_count = samples;
++            d.max_vertex_amplification_count = 2;
++            let mut v = VariantKey::new();
++            v.zeroed_colors.insert(0, format);
++            v.amplification_draws = Some(AmplificationDraws::new(true, false));
++            let inputs = dev
++                .render_stage_inputs(&d, &v, &budget, &StageEntries::new())
++                .unwrap();
++            let vs = dev
++                .compile_function(&vertex, &inputs.vertex.unwrap(), &budget)
++                .unwrap();
++            let mut inputs = inputs.fragment.unwrap();
++            inputs.push_base = vs.fragment_push_base();
++            let fs = dev.compile_function(&fragment, &inputs, &budget).unwrap();
++            d.vertex = StageSource::Compiled(vs);
++            d.fragment = Some(StageSource::Compiled(fs));
++            let mut color = ColorAttachmentDescriptor::new(format);
++            color.write_mask = ColorWriteMask::NONE;
++            d.color_attachments[0] = Some(color);
++            if format == PixelFormat::RGBA8Unorm {
++                let original = crate::render::record_descriptor(&d, None);
++                let err = dev.compile_render_pipeline(&original, &budget).unwrap_err();
++                assert_eq!(
++                    err,
++                    metal2vulkan::error::Error::NeedsInput(
++                        metal2vulkan::error::RuntimeInput::ColorWrites
++                    )
++                );
++            }
++            let restored = crate::render::record_descriptor(&d, Some(0));
++            dev.compile_render_pipeline(&restored, &budget)
++                .unwrap_or_else(|e| panic!("{format:?}, {samples} samples: {e}"));
++            assert_eq!(
++                restored.color_attachments[0].unwrap().write_mask,
++                ColorWriteMask::ALL
++            );
++            assert_eq!(
++                d.color_attachments[0].unwrap().write_mask,
++                ColorWriteMask::NONE
++            );
++        }
++    }
++}
+diff --git a/crates/metal2vulkan/src/lower/stage_io/mod.rs b/crates/metal2vulkan/src/lower/stage_io/mod.rs
+index 7a467bfcf7a536a42e5d3827bf101c772e0080c4..0ea1c0a5ae5351d7967c63f3f5cbd78b7ded62ed 100644
+--- a/crates/metal2vulkan/src/lower/stage_io/mod.rs
++++ b/crates/metal2vulkan/src/lower/stage_io/mod.rs
+@@ -356,7 +356,7 @@ pub struct StageIoPlan {
+     /// beyond its own: `Layer` and `ViewportIndex` from the amplification's offsets where it
+     /// writes no such index.
+     pub amplified: Vec<AmplifiedOutput>,
+-    pub zeroed: Vec<Link>,
++    pub zeroed: Vec<(u32, Link)>,
+     /// A vertex function compiled under `LoweringInputs::region_viewports` that returns outputs:
+     /// its `DrawIndex` input, which it stores to its `ViewportIndex` output at every return.
+     pub region_viewport: Option<RegionViewport>,
+@@ -1881,12 +1881,15 @@ pub fn emit_return(
+     if let (Some(_), Some(p)) = (v, primitive_id) {
+         store_primitive_id(cx, fb, p)?;
+     }
+-    // The indices a draw of one amplification stores though the function writes none.
+     let zeroed = cx.plan.families.stage_io.zeroed.clone();
+-    for link in &zeroed {
+-        let zero = ops::splat(fb, link.form, 0)?;
++    for &(color, ref link) in &zeroed {
++        let mut zero = ops::splat(fb, link.form, 0)?;
++        if let Some(&e) = cx.plan.families.stage_io.extended_unorm.get(&color) {
++            zero = extended_unorm_color::encode(cx, fb, color, e, link.form, zero)?;
++        }
+         store(cx, fb, link, zero)?;
+     }
++    // The indices a draw of one amplification stores though the function writes none.
+     let amplified = cx.plan.families.stage_io.amplified.clone();
+     for o in &amplified {
+         let part = cx.push_field(fb, o.offset)?;
+diff --git a/crates/metal2vulkan/src/lower/stage_io/plan.rs b/crates/metal2vulkan/src/lower/stage_io/plan.rs
+index c888e41c1f0bbb65add62d02ad79cc2331b85770..e7883dceb0b48db45699513996780543157d64d1 100644
+--- a/crates/metal2vulkan/src/lower/stage_io/plan.rs
++++ b/crates/metal2vulkan/src/lower/stage_io/plan.rs
+@@ -1133,8 +1133,8 @@ fn amplified_output(cx: &mut SelectCx<'_>, index: AmplifiedIndex) -> Result<(),
+ /// color attachment `color` of pixel format `format`, which its Metal pipeline lacks: an output
+ /// variable at that color of the format's numeric class, four lanes, stored zero at every return
+ /// (`StageIoPlan::zeroed`). Its interface lists it as the color's output, so link gives the
+-/// attachment a write of every channel. Zero is every format's zero code, so no lane rounds; the
+-/// map of the attachment's color writes is recorded as a written attachment's is. What the
++/// attachment a write of every channel. XR10 encodes zero in its own channels. The map of
++/// the attachment's color writes is recorded as a written attachment's is. What the
+ /// function writes to `color` itself is stored nowhere: plain Metal stores the zero there all the
+ /// same (a Metal probe). A function that declares a color input at `color`, read or not, is no
+ /// pipeline's: plain Metal refuses its pipeline whether or not the body reads the input
+@@ -1157,10 +1157,10 @@ fn zeroed_output(
+     if reads {
+         return Err(refuse(StageIoCause::ZeroedColorInput));
+     }
+-    // What Metal stores into an extended-range attachment the pipeline lacks is unmeasured (its
+-    // tile holds decoded values, not the raw texel's bytes).
++    // A single-plane XR10 target takes an ordinary float output through its code conversion.
++    // Raw integer targets and an extra alpha plane need different output variables.
+     if crate::metal::format::ExtendedRange::of(format).is_some()
+-        || crate::metal::format::extended_unorm(format)
++        || crate::metal::format::second_plane(format).is_some()
+     {
+         return Err(Unsupported::not_implemented(Feature::Format).into());
+     }
+@@ -1211,6 +1211,10 @@ fn zeroed_output(
+             .color_writes
+             .insert(color, rules);
+     }
++    if crate::metal::format::extended_unorm(format) {
++        super::extended_unorm_color::plan(cx, color, 0, form)?
++            .ok_or_else(|| Unsupported::not_implemented(Feature::Format))?;
++    }
+     let key = VaryingKey::color(color, 0);
+     let sp = &mut cx.families.stage_io;
+     let object = user(sp, key.clone(), IoDir::Output, io, IoDecor::default())?;
+@@ -1225,11 +1229,11 @@ fn zeroed_output(
+             ty: io,
+         },
+     );
+-    sp.zeroed.push(Link {
++    sp.zeroed.push((color, Link {
+         object,
+         place: Place::Whole,
+         form,
+-    });
++    }));
+     cx.descriptors.color_attachments = cx.descriptors.color_attachments.saturating_add(1);
+     Ok(())
+ }
+diff --git a/crates/metal2vulkan/src/pipeline/compile/tests.rs b/crates/metal2vulkan/src/pipeline/compile/tests.rs
+index 72cc357b01dfaa70c6cc7dfaed58cfd291f18247..55c8e55f3b9b86fa9ef30b7ccb8162460f17dcf2 100644
+--- a/crates/metal2vulkan/src/pipeline/compile/tests.rs
++++ b/crates/metal2vulkan/src/pipeline/compile/tests.rs
+@@ -3674,3 +3674,47 @@ fn a_filter_of_decoded_texels_passes_no_stage_bound() {
+     let kept = compiled(weight - 1);
+     assert!(kept < weight, "{kept} beside {weight}");
+ }
++
++/// A fragment function kept for its buffer stores must link with its synthetic output,
++/// including the amplified form of a two-layer, four-sample pass.
++#[test]
++fn stores_alone_link_with_a_disabled_color() {
++    use metal::PixelFormat::*;
++    let Some(bc) = fixture("psc_sample_coverage") else {
++        return;
++    };
++    let lib = Library::from_air(&bc).expect("library");
++    let stage = |name| StageSource::Function(FunctionDescriptor::new(lib.function(name).unwrap()));
++    let dev = device("lavapipe");
++    let budget = Budget::standard();
++    let mut errors = Vec::new();
++    for format in [
++        RGBA8Unorm,
++        BGRA8Unorm,
++        RGBA16Float,
++        R8Unorm,
++        BGR10XR,
++        BGRA10XR,
++        BGR10XRSRGB,
++        BGRA10XRSRGB,
++    ] {
++        for samples in [1, 4] {
++            let mut d = RenderPipelineDescriptor::new(stage("psc_vertex"));
++            d.fragment = Some(stage("psc_counter"));
++            d.raster_sample_count = samples;
++            d.max_vertex_amplification_count = 2;
++            let mut v = crate::cache::VariantKey::new();
++            v.zeroed_colors.insert(0, format);
++            v.amplification_draws = Some(crate::pipeline::AmplificationDraws::new(true, false));
++            match dev.compile_render_variant(&d, &v, &budget) {
++                Ok(pipe) => {
++                    for stage in &pipe.stages {
++                        l3(&stage.spirv, &pipe.requirements, &dev);
++                    }
++                }
++                Err(e) => errors.push(format!("{format:?} {samples}: {e}")),
++            }
++        }
++    }
++    assert!(errors.is_empty(), "{errors:#?}");
++}
