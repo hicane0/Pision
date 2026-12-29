@@ -3,6 +3,7 @@
 """Runs tools/vision_tour.py against a visionOS and a headset that are none: a panel link that draws a
 Home View and windows as plain shapes, and an `adb` whose files are in a scratch directory. The parts run side by side, about a minute."""
 
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -72,8 +73,11 @@ class VisionOS(threading.Thread):
         self.down = None
         self.typed, self.heads, self.opened = 0, [], []
         self.seq, self.cut_at, self.cut = 0, None, 0
+        self.closing = threading.Event()
+        self.clients, self.windows = [], []
         self.save()
         self.server = socket.create_server(("127.0.0.1", port))
+        self.server.settimeout(0.05)
 
     def save(self):
         kill = Path(self.d, "kill")
@@ -128,7 +132,8 @@ class VisionOS(threading.Thread):
         self.view, self.window = "app", None
 
         def later():
-            time.sleep(1.0)
+            if self.closing.wait(1):
+                return
             with self.lock:
                 self.window = name
                 self.log("gpu-host.log", f"gpu-host: the GPU: 101 backboardd: 60 command buffers in 1.00 s, 400.0 ms of the GPU's time (longest 9.0)")
@@ -137,17 +142,21 @@ class VisionOS(threading.Thread):
                 if name == "Safari":
                     self.free = 1500
             if name == "Music":
-                time.sleep(3)
+                if self.closing.wait(3):
+                    return
                 with self.lock:
                     self.ps.pop(pid, None)
                     self.view, self.page = "home", "page1"
                     self.log("ikernel.log", f"ikernel: guest process ends on signal 5 (/private/x/Music.app/Music pid 77)")
             if name == "Siri":
-                time.sleep(1)
+                if self.closing.wait(1):
+                    return
                 with self.lock:
                     self.ps.pop("101", None)
                     self.spawn("backboardd")
-        threading.Thread(target=later, daemon=True).start()
+        window = threading.Thread(target=later, daemon=True)
+        self.windows.append(window)
+        window.start()
 
     def release(self, x, y, dx):
         if self.view != "home":
@@ -201,6 +210,8 @@ class VisionOS(threading.Thread):
             raise AssertionError(hex(magic))
 
     def serve(self, s):
+        disconnected = threading.Event()
+
         def reader():
             try:
                 while True:
@@ -209,31 +220,58 @@ class VisionOS(threading.Thread):
                         self.record(magic, s)
             except (EOFError, OSError):
                 pass
-        threading.Thread(target=reader, daemon=True).start()
+            finally:
+                disconnected.set()
+
+        incoming = threading.Thread(target=reader, daemon=True)
+        incoming.start()
         last, cut = None, self.cut
         try:
-            while True:
+            # A still picture sends nothing, so a write cannot tell us that the client has gone.
+            while not self.closing.is_set() and not disconnected.is_set():
                 if self.cut != cut:
-                    s.shutdown(socket.SHUT_RDWR)
                     return
                 with self.lock:
-                    self.save()
                     px = self.picture()
                 if px != last:
                     self.seq += 1
                     s.sendall(struct.pack("<4I", tour.panel.FRAME, W, H, self.seq) + px)
                     last = px
-                time.sleep(0.05)
+                disconnected.wait(0.05)
         except OSError:
             pass
+        finally:
+            with contextlib.suppress(OSError):
+                s.shutdown(socket.SHUT_RDWR)
+            incoming.join()
+            s.close()
 
     def run(self):
-        while True:
-            try:
-                s, _ = self.server.accept()
-            except OSError:
-                return
-            threading.Thread(target=self.serve, args=(s,), daemon=True).start()
+        with self.server:
+            while not self.closing.is_set():
+                # The fake device still handles shell commands between panel connections.
+                with self.lock:
+                    self.save()
+                try:
+                    s, _ = self.server.accept()
+                except socket.timeout:
+                    continue
+                worker = threading.Thread(target=self.serve, args=(s,), daemon=True)
+                self.clients.append((s, worker))
+                worker.start()
+
+    def close(self):
+        # A reader can be waiting for the rest of a record with the lock that save() needs.
+        self.closing.set()
+        for s, _ in self.clients:
+            with contextlib.suppress(OSError):
+                s.shutdown(socket.SHUT_RDWR)
+        # Finish accepting before joining the workers. Their readers can still start a window.
+        self.join()
+        for _, worker in self.clients:
+            worker.join()
+        for window in self.windows:
+            window.join()
 
 
 class Rehearsal(unittest.TestCase):
@@ -268,13 +306,25 @@ class Rehearsal(unittest.TestCase):
     def guest(self):
         g = VisionOS(self.d, self.port)
         g.start()
-        self.addCleanup(g.server.close)
+        self.addCleanup(g.close)
         self.tool("map")
         return g
 
     def tour(self, *apps, **options):
         said = self.tool("tour", "--plan", str(self.plan), "--open-wait", "4", "--guard-every", "0.5", *apps, **options)
         return said, json.loads((self.out / "result.json").read_text())
+
+    def test_disconnect_after_a_still_picture(self):
+        guest = VisionOS(self.d, 0)
+        guest.start()
+        self.addCleanup(guest.close)
+        with socket.create_connection(guest.server.getsockname(), timeout=5) as client:
+            tour.panel.recv_exact(client, 16 + W * H * 4)
+        # Nobody will change the picture to provoke a failed send. EOF alone must end the writer.
+        connection, writer = guest.clients[0]
+        writer.join(2)
+        self.assertFalse(writer.is_alive())
+        self.assertEqual(connection.fileno(), -1)
 
     def test_steps_and_an_app_that_ends(self):
         guest = self.guest()
@@ -320,7 +370,10 @@ class Rehearsal(unittest.TestCase):
     def test_start_memory_stop(self):
         # start: the app's own files are others for this start only
         Path(self.d, "state.json").write_text('{"free": 6000, "ps": {}}')
-        threading.Timer(3, lambda: (self.files / "root/private/var/idroid/home-ready").write_text("")).start()
+        ready = threading.Timer(3, lambda: (self.files / "root/private/var/idroid/home-ready").write_text(""))
+        ready.start()
+        self.addCleanup(ready.join)
+        self.addCleanup(ready.cancel)
         self.tool("start", "--boot-wait", "20")
         self.assertIn("--panel-port\n27042", (self.files / "ikernel.args").read_text())
         self.assertEqual((self.files / "gpu-host.args").read_text(), "-v\n")
