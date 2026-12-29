@@ -31,6 +31,7 @@ Pision 是一个基于 [iDroid](https://github.com/tiann/iDroid) 开发的 Andro
 - 支持声音、网络和拼音键盘。
 
 不支持 App Store、iCloud、推送、麦克风、外接键盘和游戏手柄。
+TV 应用可以打开，但[无法播放受 FairPlay 保护的影片](docs/vision/apps.md#apples-apps)。
 
 ## 设备要求
 
