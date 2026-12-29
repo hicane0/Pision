@@ -12,7 +12,7 @@ FLAGS=
 if [ "$PISION_RELEASE" = 1 ]; then
   O=build/android-release
   . scripts/release-paths.sh
-  FLAGS="$(release_c_flags "$PWD=/pision" "$NDK=/ndk")"
+  FLAGS="$(release_c_flags "$PWD=/pision" "$NDK=/ndk") -DPISION_RELEASE"  # TEMPORARY: no --gpu-one-lane (kernel/gpu.h)
 fi
 cmake -S . -B $O -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo ${FLAGS:+"-DCMAKE_CXX_FLAGS=$FLAGS" "-DCMAKE_ASM_FLAGS=$FLAGS"} \
   -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \

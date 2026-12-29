@@ -43,6 +43,9 @@ bool has_host();
 bool is_host_pidfd(int fd);
 // Any long-lived GPU-internal descriptor (host pidfd or cached surface RAM fd).
 bool is_internal_fd(int fd);
+// TEMPORARY (Pision), for test packages, out again before the merge into dev: --gpu-one-lane puts
+// the calls that wait back on the shared lane, as in iDroid 0.13.0.
+void one_lane();
 // --gpu-only NAME (repeatable): only these programs may see an accelerator.
 void allow_only(const char* program);
 bool restricted();

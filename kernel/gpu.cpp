@@ -1334,6 +1334,23 @@ bool is_tracked_queue_locked(uint64_t obj_id) {
 
 void forget_queue_locked(uint64_t obj_id) { std::erase(g_queues, obj_id); }
 
+// TEMPORARY (Pision), out again before the merge into dev: --gpu-one-lane, and the calls that
+// were on the lane in iDroid 0.13.0.
+bool g_one_lane = false;
+bool on_the_one_lane(uint32_t selector, const std::string& struct_in) {
+  if (!g_one_lane) return false;
+  if (selector == kRgfxSelSurfaceBlockRelease || selector == kRgfxSelSharedTextureExport ||
+      selector == kRgfxSelSharedTextureImport || selector == kRgfxSelAlloc || selector == kRgfxSelFree)
+    return true;
+  uint32_t type = 0;
+  if (selector != kRgfxSelSubmit || struct_in.size() < sizeof type) return false;
+  memcpy(&type, struct_in.data(), sizeof type);
+  return type == kRgfxCmdTileRenderPipelineCreate || type == kRgfxCmdArgumentLayout ||
+         type == kRgfxCmdTextureFromIOSurface || type == kRgfxCmdFunctionHandleCreate ||
+         type == kRgfxCmdRenderFunctionHandleCreate || type == kRgfxCmdFunctionTableCreate ||
+         type == kRgfxCmdIcbWrite || type == kRgfxCmdIcbSlots || type == kRgfxCmdIcbSlotsInPages;
+}
+
 // The calls whose answer can wait for the GPU, for another process or for a compile: each takes a
 // connection of its own. On the ordered lane one of them would hold up every other thread's
 // calls, among them the one its answer waits for: a block's release is answered once the command
@@ -1341,6 +1358,7 @@ void forget_queue_locked(uint64_t obj_id) { std::erase(g_queues, obj_id); }
 // another thread is about to set.
 bool is_long_blocking_call(gpulink::Op op, uint32_t selector, const std::string& struct_in) {
   if (op == gpulink::kEventExport || op == gpulink::kEventImport) return true;
+  if (on_the_one_lane(selector, struct_in)) return false;  // TEMPORARY (Pision)
   switch (selector) {
     case kRgfxSelTakeAnswers:
     case kRgfxSelSurfaceBlock:
@@ -2029,6 +2047,11 @@ void write_corevideo_alignment() {
 
 void keep_from(const char* program) {
   if (g_nkept < kMaxKept) snprintf(g_kept[g_nkept++], sizeof g_kept[0], "%s", program);
+}
+
+void one_lane() {
+  g_one_lane = true;
+  logf("ikernel: --gpu-one-lane: the GPU calls that wait share the lane of the short ones");
 }
 
 void allow_only(const char* program) {
