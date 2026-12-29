@@ -66,6 +66,12 @@ public final class DownloadService extends Service {
         FirmwareInstall i = installing;
         return localRun && i != null && i.held();
     }
+
+    /** The guide and the notification agree while a local install stands still. */
+    static String installDetail(Context c) {
+        return localHeld() ? c.getString(R.string.firmware_paused) : FirmwareInstall.progressDetail(c);
+    }
+
     // Started from the guide on screen, so a plain start is allowed; the service then puts itself
     // in the foreground, and a phone that refuses that leaves no foreground owed (see onStartCommand).
     static void startLocal(Context c, Uri uri) {
@@ -223,7 +229,7 @@ public final class DownloadService extends Service {
         } else if (install) {
             FirmwareInstall.Status i = FirmwareInstall.status;
             permille = (int) (i.done * 1000 / FirmwareInstall.total());
-            text = SetupActivity.installStep(this) + " · " + permille / 10 + " % · " + FirmwareInstall.progressDetail(this);
+            text = SetupActivity.installStep(this) + " · " + permille / 10 + " % · " + installDetail(this);
         } else if (localRun) {
             permille = 0;
             text = Device.current(this).words(getString(R.string.local_install)).toString();
