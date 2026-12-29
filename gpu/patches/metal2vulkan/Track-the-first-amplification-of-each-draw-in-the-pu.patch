@@ -1,0 +1,199 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Cane <13256051+hicane0@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 21:31:40 +0800
+Subject: [PATCH] Track the first amplification of each draw in the push cache
+
+The command buffer compares only words marked since its last push.
+Restoring the first eye without marking those words left the last
+eye on the GPU for both draws whenever the argument block stayed
+valid. Track every amplification at the write and keep the partial
+comparison for unrelated fields.
+
+Reproduce the stale words across consecutive draws and narrow offset
+changes. Split the device test across two scissors so a missed layer
+shows up in the resolve. REIMS_VGPU_OLD_EYE_PUSH=1 restores the old
+behaviour for comparison.
+
+Upstream-Status: Pending
+Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
+---
+ crates/metal2vulkan-runtime/src/command.rs    | 17 ++++--
+ crates/metal2vulkan-runtime/src/device.rs     |  4 ++
+ .../src/render_encoder.rs                     | 55 +++++++++++++++++--
+ .../src/tests/amplification.rs                | 12 +++-
+ 4 files changed, 75 insertions(+), 13 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/src/command.rs b/crates/metal2vulkan-runtime/src/command.rs
+index 69ad7c94023e6d9eaec1a17806e0cbf371955bc9..484ee4ffd4ba531dbd8c1561d1c4f7db5023f814 100644
+--- a/crates/metal2vulkan-runtime/src/command.rs
++++ b/crates/metal2vulkan-runtime/src/command.rs
+@@ -528,6 +528,16 @@ pub(crate) struct Pushed {
+ }
+ 
+ impl Pushed {
++    /// Compare only words marked since the last draw if no other push intervened.
++    pub(crate) fn update_draw(&mut self, last: &mut LastDraw, push: &[u8]) -> Option<Range<usize>> {
++        let range = match last.push == Some(self.changes) {
++            true => self.draw_range_in(push, last.moved.clone()),
++            false => self.draw_range(push),
++        };
++        (last.push, last.moved) = (Some(self.changes), 0..0);
++        range
++    }
++
+     /// Whether `push`, written from offset 0, changes the bytes held; they are `push` from now,
+     /// with the held bytes past its end kept.
+     pub(crate) fn needed(&mut self, push: &[u8]) -> bool {
+@@ -3197,12 +3207,7 @@ impl Building {
+         if push.is_empty() {
+             return;
+         }
+-        let last = &mut self.last_draw;
+-        let range = match last.push == Some(self.pushed.changes) {
+-            true => self.pushed.draw_range_in(push, last.moved.clone()),
+-            false => self.pushed.draw_range(push),
+-        };
+-        (last.push, last.moved) = (Some(self.pushed.changes), 0..0);
++        let range = self.pushed.update_draw(&mut self.last_draw, push);
+         self.tally.count(match range {
+             Some(_) => Metric::Pushes,
+             None => Metric::PushesHeld,
+diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
+index 5a4d83050544e964ef2b39ac8b22e8d4f3fc3180..208be403785808ba0f7ac3f5eb77d04e8def25f0 100644
+--- a/crates/metal2vulkan-runtime/src/device.rs
++++ b/crates/metal2vulkan-runtime/src/device.rs
+@@ -439,6 +439,7 @@ pub(crate) struct Core {
+     /// (`crate::render`, `stores_kept_by`).
+     pub(crate) drops_lone_stores: bool,
+     pub(crate) old_stores: bool,
++    pub(crate) old_eye_push: bool,
+     /// `DriverBug::DrawlessDepthClear` applies to this device's driver
+     /// ([`clears_depth_inside`](Self::clears_depth_inside)).
+     faults_at_depth_clears: bool,
+@@ -1595,6 +1596,8 @@ impl Device {
+                 false => 0,
+             },
+         );
++        let old_eye_push = std::env::var_os("REIMS_VGPU_OLD_EYE_PUSH").is_some_and(|v| v == "1");
++        eprintln!("metal2vulkan: REIMS_VGPU_OLD_EYE_PUSH={}", u8::from(old_eye_push));
+         let old_stores = std::env::var_os("REIMS_VGPU_OLD_STORES").is_some_and(|v| v == "1");
+         eprintln!("metal2vulkan: REIMS_VGPU_OLD_STORES={}", u8::from(old_stores));
+         let separate_input_stores = capabilities
+@@ -1679,6 +1682,7 @@ impl Device {
+                 .driver_bugs
+                 .contains(&floor::DriverBug::ListedViewChannels),
+             old_stores,
++            old_eye_push,
+             drops_lone_stores: capabilities
+                 .driver_bugs
+                 .contains(&floor::DriverBug::DroppedStores),
+diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
+index c5cff4388ae2bdd9c01ac5a7a27bf59e3a5802e7..857cf059ad5138dafa5e9c58e771e77d5efc58e1 100644
+--- a/crates/metal2vulkan-runtime/src/render_encoder.rs
++++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
+@@ -368,7 +368,14 @@ impl Amplification {
+ 
+     /// Writes amplification `at`'s words into the push bytes `push` at `places`
+     /// (`Draws::amplification`).
+-    fn write(&self, at: u32, places: &[(u32, AmplificationWord)], push: &mut [u8]) {
++    fn write(
++        &self,
++        at: u32,
++        places: &[(u32, AmplificationWord)],
++        push: &mut [u8],
++        last: &mut LastDraw,
++        track: bool,
++    ) {
+         let mapping = self.mappings[at as usize];
+         for &(offset, word) in places {
+             let word = match word {
+@@ -378,6 +385,39 @@ impl Amplification {
+             };
+             let offset = offset as usize;
+             push[offset..offset + 4].copy_from_slice(&word.to_le_bytes());
++            if track {
++                last.pushes(offset, 4);
++            }
++        }
++    }
++}
++
++/// Reusing a pipeline and argument bindings leaves the last eye's words on the GPU.
++/// A narrow buffer update between two draws does not cover any of them either.
++#[test]
++fn a_repeated_amplified_draw_restores_its_first_eye() {
++    use crate::command::Pushed;
++    use AmplificationWord::{Id, Layer, Viewport};
++
++    let mut views = Amplification { count: 2, mappings: Default::default() };
++    views.mappings[1].render_target_array_index_offset = 1;
++    views.mappings[1].viewport_array_index_offset = 1;
++    let places = [(8, Id), (16, Layer), (20, Viewport)];
++    let mut last = LastDraw::default();
++    let mut held = Pushed::default();
++    let mut push = [0u8; 24];
++    let mut gpu = [0u8; 24];
++    for draw in 0..3 {
++        if draw == 2 {
++            push[0] = 16;
++            last.pushes(0, 8);
++        }
++        for eye in [0, 1] {
++            views.write(eye, &places, &mut push, &mut last, true);
++            if let Some(range) = held.update_draw(&mut last, &push) {
++                gpu[range.clone()].copy_from_slice(&push[range]);
++            }
++            assert_eq!(gpu, push, "draw {draw}, eye {eye}");
+         }
+     }
+ }
+@@ -7219,7 +7259,11 @@ impl RenderCommandEncoder {
+             let places = (self.pipeline.as_ref())
+                 .map_or(&[][..], |state| &state.inner.compiled.draws.amplification);
+             let mut pushed = self.regions[0].amplification;
+-            self.amplification.write(pushed, places, &mut self.push);
++            // The previous draw can have left the last eye in the command buffer. Restoring
++            // the first is a push change too, even where all argument bindings stayed put.
++            self.amplification.write(
++                pushed, places, &mut self.push, &mut building.last_draw, !core.old_eye_push,
++            );
+             building.push_draw(core, command, &self.push);
+             let mut runs = None;
+             if let Some(trace) = building.pass_trace() {
+@@ -7280,10 +7324,9 @@ impl RenderCommandEncoder {
+                     let of = region.amplification;
+                     if of != pushed {
+                         pushed = of;
+-                        self.amplification.write(of, places, &mut self.push);
+-                        for &(offset, _) in places {
+-                            building.last_draw.pushes(offset as usize, 4);
+-                        }
++                        self.amplification.write(
++                            of, places, &mut self.push, &mut building.last_draw, true,
++                        );
+                         building.push_draw(core, command, &self.push);
+                     }
+                     if !unseen && self.amplification.any() {
+diff --git a/crates/metal2vulkan-runtime/src/tests/amplification.rs b/crates/metal2vulkan-runtime/src/tests/amplification.rs
+index 91c11f3e4bf236416452a43e409ceffb8ec7b796..c54f2f7001fd0ba0e838f311602d8fbaa644c33b 100644
+--- a/crates/metal2vulkan-runtime/src/tests/amplification.rs
++++ b/crates/metal2vulkan-runtime/src/tests/amplification.rs
+@@ -653,7 +653,17 @@ mod on_device {
+                     ok(encoder.set_viewports(&eyes));
+                     let maps = views.map(mapping);
+                     ok(encoder.set_vertex_amplification_count(2, Some(&maps)));
+-                    ok(encoder.draw_primitives(PrimitiveType::Triangle, 0, 3, 1, 0));
++                    // Change only the scissor between draws. If the last eye stays pushed,
++                    // the first eye keeps the clear over the entire bottom half.
++                    for y in [0, SIDE / 2] {
++                        encoder.set_scissor_rect(ScissorRect {
++                            x: 0,
++                            y: u64::from(y),
++                            width: u64::from(W),
++                            height: u64::from(SIDE / 2),
++                        });
++                        ok(encoder.draw_primitives(PrimitiveType::Triangle, 0, 3, 1, 0));
++                    }
+                     // Both layers' samples outlive a rendering that ends inside the encoder.
+                     if interrupted {
+                         ok(encoder.interrupt_for_test());
