@@ -42,6 +42,9 @@ to an app, but QuartzCore ends its process when a pipeline of its own is refused
   depth values in memoryless `RG16Float` and `R16Float` colours. Together they need about 0.79 MiB of ordinary texels per
   live pass before alignment. The two-layer, four-sample eye pass is separate.
 - **Function tables in render pipelines,** which RealityKit's materials call through to fetch their attributes.
+- **Stereo draws.** Each amplification sets its eye, layer and viewport, including the first one after the previous
+  draw ended on the other eye. `REIMS_VGPU_OLD_EYE_PUSH=1` leaves the first update unmarked for comparison.
+  The GPU host logs this setting when it opens the device.
 - **Visibility queries.** A fragment function whose only effect is a buffer store can disappear on Qualcomm's driver.
   Give it an output, including on XR10, and disable colour writes at the draw. A saved shader needs the same static
   write mask as a fresh one. For comparison, `REIMS_VGPU_OLD_STORES=1` restores the old record handling and skips
