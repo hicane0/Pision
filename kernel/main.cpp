@@ -418,7 +418,9 @@ int main(int argc, char** argv) {
   fsevents::init();
   if (darwin::g_macos_ssv) tcp_endpoints::init();
   memobj::init();
-  kcdata::init();
+  // Pision: visionOS gets no data of its crashed programs. The job that writes Apple's reports, osanalyticshelper, does not
+  // run there (tools/fwprep/vision_services.go), so ReportCrash would start for nothing. ikernel's log has the crash.
+  if (!identity::vision()) kcdata::init();
   if (first_pid == 1) memobj::start_collector();
   iosurface::init();
   iokit::init_input();

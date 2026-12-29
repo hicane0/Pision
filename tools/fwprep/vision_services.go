@@ -39,7 +39,7 @@ var visionSparedLabels = []string{
 	// Statistics and diagnostics for Apple.
 	"com.apple.analyticsd",                          // usage statistics
 	"com.apple.analyticsagent",                      // the same, the user's
-	"com.apple.osanalytics.osanalyticshelper",       // crash and diagnostic reports, their upload
+	"com.apple.osanalytics.osanalyticshelper",       // crash and diagnostic reports, their upload; back in, also main.cpp's kcdata::init
 	"com.apple.osanalytics.osanalyticshelper.agent", // the same, the user's
 	"com.apple.symptomsd",                           // faults of the network and of power use
 	"com.apple.symptomsd-diag",                      // the same, their reports
