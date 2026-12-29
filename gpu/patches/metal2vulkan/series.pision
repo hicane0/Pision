@@ -72,3 +72,4 @@ Count-live-and-idle-transient-image-backing-separate.patch
 Share-large-memoryless-colours-before-the-first-subm.patch
 Release-isolated-multisample-depth-spills-above-the-.patch
 Keep-the-shared-colour-transition-test-independent-o.patch
+Bound-idle-command-pool-backing-while-a-compact-devi.patch

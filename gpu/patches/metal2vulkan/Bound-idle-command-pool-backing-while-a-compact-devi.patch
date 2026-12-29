@@ -1,0 +1,132 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Cane <13256051+hicane0@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 05:57:05 +0800
+Subject: [PATCH] Bound idle command pool backing while a compact device is
+ busy
+
+A continuously rendering client never reaches the quiet cut. Large passes can leave hundreds of freed secondary buffers backed in each idle pool. Use the existing spare count and cold-first choice for both limits. Retire the oldest surplus pools off the completion thread. Preserve the normal quiet trim and the standard device policy.
+
+Upstream-Status: Pending
+Signed-off-by: Cane <13256051+hicane0@users.noreply.github.com>
+---
+ crates/metal2vulkan-runtime/src/record.rs | 87 +++++++++++++++++++----
+ 1 file changed, 75 insertions(+), 12 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/src/record.rs b/crates/metal2vulkan-runtime/src/record.rs
+index 31793859c83174df622b28bfb244ae3c0339540b..ecc658bfa6feade0e7dcc6f69a4dc61bad8ecbde 100644
+--- a/crates/metal2vulkan-runtime/src/record.rs
++++ b/crates/metal2vulkan-runtime/src/record.rs
+@@ -558,6 +558,35 @@ struct Idle {
+     cold: Vec<Recorder>,
+ }
+ 
++impl Idle {
++    // A busy display can keep the device from ever going quiet. On a tight host,
++    // allow one large burst to stay warm across the whole idle list.
++    // Each recorded command buffer costs about 272 KiB on Adreno 840. The driver
++    // can keep its storage even after vkFreeCommandBuffers.
++    fn take_active(&mut self, compact: bool) -> Option<Recorder> {
++        const ACTIVE_SPARE: usize = 256;
++        if !compact {
++            return None;
++        }
++        self.take_over(ACTIVE_SPARE).map(|(recorder, ..)| recorder)
++    }
++
++    /// Take the least likely to be used again among those contributing to the excess.
++    fn take_over(&mut self, limit: usize) -> Option<(Recorder, bool, usize, usize)> {
++        let spare = self.warm.iter().chain(&self.cold).map(Recorder::spare);
++        let over = spare.sum::<usize>().saturating_sub(limit);
++        if over == 0 {
++            return None;
++        }
++        for (list, warm) in [(&mut self.cold, false), (&mut self.warm, true)] {
++            if let Some(at) = list.iter().position(|r| r.spare() > 0) {
++                return Some((list.remove(at), warm, at, over));
++            }
++        }
++        None
++    }
++}
++
+ impl Recorders {
+     /// The recorders of queue family `family`, whose pools keep their memory for fewer than
+     /// `renderings_max` dynamic renderings where there is such a bound ([`RENDERINGS_MAX`]).
+@@ -692,6 +721,20 @@ impl Recorders {
+         };
+         // Takes and give-backs meanwhile were at the list's end.
+         list.insert(at.map_or(list.len(), |at| at.min(list.len())), recorder);
++
++        // A normal return can increase the total. Retire whole surplus pools on
++        // the reaper: a trim is advisory, and must not stall the completing thread.
++        if at.is_none() {
++            let mut gone = Vec::new();
++            while let Some(old) = idle.take_active(core.pool.compact) {
++                (core.counters).fall_by(Gauge::IdleRecorderCommandBuffers, old.held());
++                gone.push(old);
++            }
++            drop(idle);
++            for old in gone {
++                retire(core, old);
++            }
++        }
+     }
+ 
+     /// One pass of the quiet device's cut, on the block-maker thread (`crate::memory`'s
+@@ -705,20 +748,9 @@ impl Recorders {
+     pub(crate) fn cut_idle(&self, core: &Core) -> bool {
+         let (mut recorder, warm, at, over) = {
+             let mut idle = lock(&self.idle);
+-            let spare = (idle.warm.iter().chain(&idle.cold)).map(Recorder::spare);
+-            let Some(over @ 1..) = spare.sum::<usize>().checked_sub(QUIET_SPARE) else {
++            let Some((recorder, warm, at, over)) = idle.take_over(QUIET_SPARE) else {
+                 return false;
+             };
+-            let last = |recorders: &[Recorder]| recorders.iter().position(|r| r.spare() > 0);
+-            let (recorder, warm, at) = match last(&idle.cold) {
+-                Some(at) => (idle.cold.remove(at), false, at),
+-                None => {
+-                    let Some(at) = last(&idle.warm) else {
+-                        return false;
+-                    };
+-                    (idle.warm.remove(at), true, at)
+-                }
+-            };
+             (core.counters).fall_by(Gauge::IdleRecorderCommandBuffers, recorder.held());
+             (recorder, warm, at, over)
+         };
+@@ -819,3 +851,34 @@ impl Recorders {
+         }
+     }
+ }
++
++#[test]
++fn a_busy_compact_pool_bounds_idle_backing_including_freed_secondaries() {
++    let buffers = |held, freed| Buffers {
++        pool: vk::CommandPool::null(),
++        buffers: vec![vk::CommandBuffer::null(); held],
++        used: 0,
++        freed,
++        renderings: 0,
++    };
++    let recorder = |primary, freed| Recorder {
++        primaries: buffers(primary, 0),
++        secondaries: Some(Box::new(buffers(1, freed))),
++        hazards: Hazards::default(),
++    };
++    let mut idle = Idle::default();
++    idle.cold.push(recorder(1, 0));
++    idle.warm.push(recorder(1, 180));
++    idle.warm.push(recorder(1, 76));
++    assert!(idle.take_active(true).is_none(), "at budget");
++    idle.warm.push(recorder(2, 0));
++    assert!(idle.take_active(false).is_none(), "standard pool");
++    assert_eq!(idle.take_active(true).expect("one over").spare(), 180);
++    assert_eq!(idle.cold.len(), 1, "a small pool has no spare backing");
++    for _ in 0..48 {
++        idle.warm.push(recorder(1, 211));
++        while idle.take_active(true).is_some() {}
++        assert!(idle.warm.iter().map(Recorder::spare).sum::<usize>() <= 256);
++        assert_eq!(idle.warm.last().unwrap().spare(), 211);
++    }
++}
